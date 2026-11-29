@@ -49,6 +49,7 @@ from synthesis.service import (
     build_voice_registry,
     cleanup_paths,
     detect_routing_language,
+    normalize_language_key,
     synthesize_text,
 )
 
@@ -730,9 +731,15 @@ class WyomingSttEventHandler(AsyncEventHandler):
             requested_voice = None
             requested_language = None
             speech_result = None
-            if synthesize.voice is not None:
-                requested_voice = synthesize.voice.name
-                requested_language = synthesize.voice.language
+            # Read the raw voice dict: wyoming's SynthesizeVoice.from_dict turns
+            # {"language": "de"} into name="de".
+            raw_voice = (event.data or {}).get("voice")
+            if isinstance(raw_voice, dict):
+                name = raw_voice.get("name")
+                language = raw_voice.get("language")
+                requested_voice = name if isinstance(name, str) else None
+                requested_language = language if isinstance(language, str) else None
+            requested_voice = wyoming_tts_voice(requested_voice, requested_language)
             params = SynthesizeParams(
                 request_model="auto",
                 voice=requested_voice,
@@ -1048,6 +1055,24 @@ def _apply_pcm16_gain(audio: bytes, gain: float) -> bytes:
     if sys.byteorder != "little":
         scaled.byteswap()
     return scaled.tobytes()
+
+
+def wyoming_tts_voice(voice: str | None, language: str | None) -> str | None:
+    """Pick the voice for a Wyoming TTS request that may name none.
+
+    A named voice wins. Without one, a requested language uses its
+    VOXHELM_TTS_LANGUAGE_VOICES entry, else VOXHELM_WYOMING_TTS_DEFAULT_VOICE
+    applies; with neither the backend default stays. Short texts skip language
+    routing, so without this they came out in the English Piper default voice.
+    """
+    if voice and voice.strip():
+        return voice
+    if language and language.strip():
+        wanted = normalize_language_key(language)
+        for key, mapped in settings.VOXHELM_TTS_LANGUAGE_VOICES.items():
+            if normalize_language_key(key) == wanted and mapped.strip():
+                return mapped.strip()
+    return settings.VOXHELM_WYOMING_TTS_DEFAULT_VOICE or None
 
 
 def normalize_loudness(audio: bytes, *, width: int, target_dbfs: float | None) -> bytes:

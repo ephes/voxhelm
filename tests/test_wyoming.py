@@ -15,7 +15,7 @@ from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.error import Error
 from wyoming.event import Event, read_event, write_event
 from wyoming.info import Describe, Info
-from wyoming.tts import Synthesize
+from wyoming.tts import Synthesize, SynthesizeVoice
 
 from synthesis.service import SynthesizeParams
 from transcriptions.service import TranscribeParams, TranscriptionResult
@@ -25,6 +25,7 @@ from transcriptions.wyoming import (
     build_wyoming_info,
     get_wyoming_stt_config,
     warm_up_stt,
+    wyoming_tts_voice,
 )
 
 
@@ -702,6 +703,47 @@ def test_wyoming_handler_passes_stripped_text_to_synthesis(monkeypatch, settings
     asyncio.run(run_flow())
 
     assert calls == ["hello"]
+
+
+@pytest.mark.parametrize(
+    ("voice", "expected"),
+    [
+        (None, "kokoro-martin"),
+        (SynthesizeVoice(language="de"), "kokoro-martin"),
+        (SynthesizeVoice(language="en"), "kokoro-af_heart"),
+        (SynthesizeVoice(name="de_DE-thorsten-high"), "de_DE-thorsten-high"),
+    ],
+)
+def test_wyoming_handler_fills_in_a_missing_voice(monkeypatch, settings, voice, expected) -> None:
+    """A request without a voice uses the language voice or the Wyoming default voice."""
+    settings.VOXHELM_TTS_LANGUAGE_VOICES = {"de": "kokoro-martin", "en": "kokoro-af_heart"}
+    settings.VOXHELM_WYOMING_TTS_DEFAULT_VOICE = "kokoro-martin"
+    config = limit_config()
+    voices: list[str | None] = []
+
+    def fake_synthesize(text: str, params: SynthesizeParams):
+        voices.append(params.voice)
+        raise RuntimeError("stop after capturing the voice")
+
+    monkeypatch.setattr("transcriptions.wyoming.synthesize_text", fake_synthesize)
+
+    async def run_flow() -> None:
+        handler = WyomingSttEventHandler(
+            config, build_wyoming_info(config), asyncio.StreamReader(), DummyWriter()
+        )
+        await handler.handle_event(Synthesize(text="Ich bin noch dran.", voice=voice).event())
+
+    asyncio.run(run_flow())
+
+    assert voices == [expected]
+
+
+def test_wyoming_tts_voice_keeps_backend_default_without_settings(settings) -> None:
+    settings.VOXHELM_TTS_LANGUAGE_VOICES = {}
+    settings.VOXHELM_WYOMING_TTS_DEFAULT_VOICE = ""
+
+    assert wyoming_tts_voice(None, None) is None
+    assert wyoming_tts_voice(None, "de") is None
 
 
 # --- Per-event size limits (bounded reader) ---------------------------------------------

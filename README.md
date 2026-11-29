@@ -522,6 +522,9 @@ export VOXHELM_WYOMING_MAX_INFERENCE_THREADS="4"
 export VOXHELM_WYOMING_STT_WARMUP="true"
 # RMS target for Wyoming TTS (-96 to 0 dBFS, inclusive); empty disables it.
 export VOXHELM_WYOMING_TTS_TARGET_DBFS="-19"
+# Voice for Wyoming TTS requests that name none; a language-only request uses
+# its VOXHELM_TTS_LANGUAGE_VOICES entry first. Empty keeps the backend default.
+export VOXHELM_WYOMING_TTS_DEFAULT_VOICE=""
 # Temporary STT comparison: keep the newest N voice turns (WAV + transcript).
 export VOXHELM_WYOMING_STT_RECORD_DIR=""
 export VOXHELM_WYOMING_STT_RECORD_MAX="40"

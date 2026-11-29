@@ -520,6 +520,11 @@ except ValueError as exc:
     raise ImproperlyConfigured(
         "VOXHELM_WYOMING_TTS_TARGET_DBFS must be empty or a finite number from -96 to 0."
     ) from exc
+# Voice for Wyoming TTS requests that name no voice (Home Assistant sends none
+# for a plain tts.speak or a media-source TTS URL without voice=). A request
+# with only a language gets that language's VOXHELM_TTS_LANGUAGE_VOICES entry
+# first. Empty keeps the backend default voice.
+VOXHELM_WYOMING_TTS_DEFAULT_VOICE = os.getenv("VOXHELM_WYOMING_TTS_DEFAULT_VOICE", "").strip()
 # Temporary STT comparison: keep each Wyoming turn's audio and transcript in
 # this owner-only directory (newest VOXHELM_WYOMING_STT_RECORD_MAX turns).
 # Empty (the default) records nothing. Household speech: delete after use.
