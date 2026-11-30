@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 from wyoming.asr import Transcript
-from wyoming.audio import AudioStart, AudioStop
+from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.error import Error
 from wyoming.info import Describe
 from wyoming.tts import Synthesize
@@ -784,8 +784,6 @@ def test_slow_recording_keeps_listener_responsive_and_drains_admitted_work(monke
 def test_tts_measurement_keeps_listener_responsive_and_streams_one_gain(
     monkeypatch, settings, tmp_path
 ):
-    from wyoming.audio import AudioChunk
-
     from tests.test_wyoming_voice_quality import tone
 
     samples = tone(1500, 17000) + tone(12000, 17000)
@@ -834,6 +832,80 @@ def test_tts_measurement_keeps_listener_responsive_and_streams_one_gain(
         samples, width=2, target_dbfs=-19
     )
     assert max(read_sizes) < len(samples) // 4
+
+
+def test_tts_measures_the_open_wav_after_path_replacement(monkeypatch, settings, tmp_path):
+    from tests.test_wyoming_voice_quality import tone
+
+    settings.VOXHELM_WYOMING_TTS_TARGET_DBFS = -19
+    path = tmp_path / "speech.wav"
+    replacement = tmp_path / "replacement.wav"
+    samples = tone(1500, 2048)
+    for file, audio in [(path, samples), (replacement, tone(18000, 2048))]:
+        with wave.open(str(file), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            wav.writeframes(audio)
+
+    original_measure = wyoming_module._measure_wav_gain
+
+    def replace_before_measure(source, target):
+        replacement.replace(path)
+        return original_measure(source, target)
+
+    monkeypatch.setattr(wyoming_module, "_measure_wav_gain", replace_before_measure)
+    writer = ClosingWriter()
+
+    async def flow():
+        await make_handler(asyncio.StreamReader(), writer)._write_synthesized_audio(path)
+
+    asyncio.run(flow())
+    events = decode_all_events(writer)
+    assert events[-1].type == "audio-stop"
+    streamed = b"".join(AudioChunk.from_event(event).audio for event in events[1:-1])
+    assert streamed == wyoming_module.normalize_loudness(samples, width=2, target_dbfs=-19)
+
+
+def test_cancelled_tts_measurement_retires_the_reader_after_the_worker(
+    monkeypatch, settings, tmp_path
+):
+    settings.VOXHELM_WYOMING_TTS_TARGET_DBFS = -19
+    path = tmp_path / "speech.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\x01\x00" * 32)
+    monkeypatch.setattr(
+        wyoming_module, "synthesize_text", lambda *args: SimpleNamespace(audio_path=path)
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    measured: list[wave.Wave_read] = []
+    original_measure = wyoming_module._measure_wav_gain
+
+    def block_measure(reader, target):
+        measured.append(reader)
+        entered.set()
+        assert release.wait(3)
+        return original_measure(reader, target)
+
+    monkeypatch.setattr(wyoming_module, "_measure_wav_gain", block_measure)
+    writer = ClosingWriter()
+
+    async def flow():
+        speaker = make_handler(asyncio.StreamReader(), writer)
+        speech = asyncio.create_task(speaker.handle_event(Synthesize(text="Hello").event()))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            speech.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await speech
+            assert measured[0].getfp() is not None
+            assert not path.exists()
+        finally:
+            release.set()
+
+    asyncio.run(flow())
+    assert measured[0].getfp() is None
+    assert decode_all_events(writer) == []
 
 
 def test_listener_shutdown_accounts_for_blocked_warm_up(monkeypatch, caplog):

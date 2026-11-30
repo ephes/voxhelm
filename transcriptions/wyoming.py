@@ -359,20 +359,20 @@ class _OwnedResult:
         self.result: object | None = None
 
 
-async def run_owned_inference[T](
-    admission: WyomingAdmission,
+async def _run_owned_worker[T](
     func: Callable[[], T],
     *,
+    admission: WyomingAdmission | None = None,
     cleanup: Callable[[T], None] | None = None,
 ) -> T:
-    """Run ``func`` in a thread after admission; never leak its result on cancellation.
+    """Run ``func`` in a thread and retire abandoned results on cancellation.
 
     Cancellation cannot stop the thread. If the awaiting request is cancelled first,
     the thread cleans up its own result when it finishes; if the thread finished
     first, the cancelled request cleans it up. Cleanup never depends on the event
     loop still running.
     """
-    if not admission.try_start_inference():
+    if admission is not None and not admission.try_start_inference():
         raise WyomingInferenceBusy
     owned = _OwnedResult()
 
@@ -387,7 +387,8 @@ async def run_owned_inference[T](
                 cleanup(result)
             return result
         finally:
-            admission.finish_inference()
+            if admission is not None:
+                admission.finish_inference()
 
     try:
         return await asyncio.to_thread(call)
@@ -748,9 +749,9 @@ class WyomingSttEventHandler(AsyncEventHandler):
                 scheduler_lane=LANE_INTERACTIVE,
             )
             try:
-                speech_result = await run_owned_inference(
-                    self.admission,
+                speech_result = await _run_owned_worker(
                     lambda: synthesize_text(text, params),
+                    admission=self.admission,
                     cleanup=_cleanup_speech_result,
                 )
                 await self._write_synthesized_audio(speech_result.audio_path)
@@ -843,9 +844,9 @@ class WyomingSttEventHandler(AsyncEventHandler):
             audio_bytes = self.audio_buffer.getvalue()
             try:
                 started_at = time.monotonic()
-                result = await run_owned_inference(
-                    self.admission,
+                result = await _run_owned_worker(
                     lambda: self._transcribe_current_audio(audio_bytes),
+                    admission=self.admission,
                 )
                 raw_transcript = result.text
                 if settings.VOXHELM_WYOMING_STT_NORMALIZE_TRANSCRIPT:
@@ -915,15 +916,19 @@ class WyomingSttEventHandler(AsyncEventHandler):
         )
 
     async def _write_synthesized_audio(self, audio_path: Path) -> None:
-        with wave.open(str(audio_path), "rb") as wav_reader:
+        target = settings.VOXHELM_WYOMING_TTS_TARGET_DBFS
+        if target is None:
+            reader, gain = wave.open(str(audio_path), "rb"), 1.0
+        else:
+            reader, gain = await _run_owned_worker(
+                lambda: _open_measured_wav(audio_path, target),
+                cleanup=lambda result: result[0].close(),
+            )
+
+        with reader as wav_reader:
             rate = wav_reader.getframerate()
             width = wav_reader.getsampwidth()
             channels = wav_reader.getnchannels()
-
-            target = settings.VOXHELM_WYOMING_TTS_TARGET_DBFS
-            gain = 1.0
-            if target is not None and width == 2:
-                gain = await asyncio.to_thread(_measure_wav_gain, audio_path, target)
 
             await self.write_event(
                 AudioStart(
@@ -1042,16 +1047,27 @@ def _loudness_gain(*, peak: int, squares: int, count: int, target_dbfs: float) -
     return min(10 ** (gain_db / 20), _TTS_PEAK_CEILING * 32767 / peak)
 
 
-def _measure_wav_gain(audio_path: Path, target_dbfs: float) -> float:
+def _open_measured_wav(audio_path: Path, target_dbfs: float) -> tuple[wave.Wave_read, float]:
+    reader = wave.open(str(audio_path), "rb")
+    try:
+        gain = 1.0
+        if reader.getsampwidth() == 2:
+            gain = _measure_wav_gain(reader, target_dbfs)
+            reader.rewind()
+        return reader, gain
+    except BaseException:
+        reader.close()
+        raise
+
+
+def _measure_wav_gain(reader: wave.Wave_read, target_dbfs: float) -> float:
     peak = squares = count = 0
-    # This reader belongs to the worker even if its awaiting client disconnects.
-    with wave.open(str(audio_path), "rb") as reader:
-        frames = max(1, _TTS_MEASUREMENT_BLOCK_BYTES // (2 * reader.getnchannels()))
-        while audio := reader.readframes(frames):
-            samples = _pcm16_samples(audio)
-            peak = max(peak, max(map(abs, samples), default=0))
-            squares += sum(sample * sample for sample in samples)
-            count += len(samples)
+    frames = max(1, _TTS_MEASUREMENT_BLOCK_BYTES // (2 * reader.getnchannels()))
+    while audio := reader.readframes(frames):
+        samples = _pcm16_samples(audio)
+        peak = max(peak, max(map(abs, samples), default=0))
+        squares += sum(sample * sample for sample in samples)
+        count += len(samples)
     return _loudness_gain(peak=peak, squares=squares, count=count, target_dbfs=target_dbfs)
 
 

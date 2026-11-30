@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Measure Wyoming TTS loudness and stream PCM from the same open WAV.
 - Report truncated synthesized WAVs as Wyoming synthesis failures without a success stop.
 
 ## 0.1.16 (2026-12-01)

@@ -613,7 +613,9 @@ On shutdown the listener closes connections, signals warm-up cancellation and
 waits up to two seconds for the worker to finish. An unfinished native load is
 logged as detached and can finish in the background while the process is alive.
 
-Wyoming TTS measures RMS and peak in bounded blocks on a worker thread. One gain
+Wyoming TTS measures RMS and peak in bounded blocks on a worker thread, then
+rewinds the same open WAV for streaming. If the client disconnects during
+measurement, the worker closes its reader when measurement ends. One gain
 applies across the streamed reply, limited to ±8 dB with peak protection near
 −1 dBFS. An empty target skips measurement and streams the original PCM.
 Wyoming TTS sends `audio-stop` only after streaming the WAV's declared number of
