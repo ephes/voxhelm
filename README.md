@@ -635,6 +635,8 @@ in this namespace. A turn becomes visible by directory rename after both files
 close. The writer retires interrupted staging directories on its next write.
 Retention scans newest first and keeps complete turns that fit both the count
 and aggregate WAV-plus-JSON budget (positive integer bytes, default 160 MiB).
+The writer assigns a name that sorts after existing complete turns even if the
+system clock moves backward.
 A turn larger than the entire budget is skipped before staging. Allow disk space
 for one staged turn during publication. Recorder failure warnings omit audio,
 transcripts, file paths and exception details. Metadata version 2 preserves

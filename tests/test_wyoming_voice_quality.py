@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import array
+import json
 import math
 from pathlib import Path
 
@@ -288,6 +289,26 @@ def test_recording_publishes_complete_turn_and_recovers_pending(settings, tmp_pa
     assert len(list(root.glob("[0-9]*/metadata.json"))) == 2
 
 
+def test_recording_retains_latest_turn_after_clock_moves_backwards(settings, tmp_path, monkeypatch):
+    settings.VOXHELM_WYOMING_STT_RECORD_DIR = str(tmp_path)
+    settings.VOXHELM_WYOMING_STT_RECORD_MAX = 1
+    root = tmp_path / "voxhelm-turns"
+    record = wyoming_module.record_voice_turn
+
+    monkeypatch.setattr(wyoming_module.time, "time_ns", lambda: 100)
+    record(bytes(320), text="first", backend="b", language="de")
+    foreign = root / f"{900:020d}-{'a' * 32}"
+    foreign.mkdir()
+    record(bytes(320), text="second", backend="b", language="de")
+    monkeypatch.setattr(wyoming_module.time, "time_ns", lambda: 90)
+    record(bytes(320), text="third", backend="b", language="de")
+
+    (retained,) = root.glob("*/metadata.json")
+    assert json.loads(retained.read_bytes())["text"] == "third"
+    assert int(retained.parent.name.split("-")[0]) == 102
+    assert foreign.is_dir()
+
+
 def test_recording_retains_newest_complete_turns_within_byte_budget(settings, tmp_path, caplog):
     settings.VOXHELM_WYOMING_STT_RECORD_DIR = str(tmp_path)
     settings.VOXHELM_WYOMING_STT_RECORD_MAX = 10
@@ -297,8 +318,6 @@ def test_recording_retains_newest_complete_turns_within_byte_budget(settings, tm
 
     for name, size in [("first", 120), ("large", 440), ("newest", 460), ("oversized", 1100)]:
         record(bytes(size), text=name, backend="b", language="de")
-
-    import json
 
     files = sorted(root.glob("[0-9]*/metadata.json"))
     assert [json.loads(path.read_bytes())["text"] for path in files] == ["first", "newest"]

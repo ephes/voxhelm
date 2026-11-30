@@ -1199,7 +1199,13 @@ def _commit_recording(
         _prune_recordings(root, budget)
         return
 
-    name = f"{time.time_ns():020d}-{uuid4().hex}"
+    generation = max(0, time.time_ns())
+    latest = max(_complete_recordings(root), default=None)
+    if latest is not None:
+        generation = max(generation, int(latest.name.split("-", 1)[0]) + 1)
+    name = f"{generation:020d}-{uuid4().hex}"
+    if not _TURN_NAME.fullmatch(name):
+        raise OSError("Recording generation is out of range")
     stage = root / (_PENDING_PREFIX + name)
     stage.mkdir(mode=0o700)
     try:
@@ -1223,14 +1229,17 @@ def _commit_recording(
     _prune_recordings(root, budget)
 
 
-def _prune_recordings(root: Path, budget: int) -> None:
-    keep = max(1, settings.VOXHELM_WYOMING_STT_RECORD_MAX)
-    complete = sorted(
+def _complete_recordings(root: Path) -> list[Path]:
+    return [
         path
         for path in root.iterdir()
         if _TURN_NAME.fullmatch(path.name) and _is_owned_turn(path, complete=True)
-    )
-    for turn in reversed(complete):
+    ]
+
+
+def _prune_recordings(root: Path, budget: int) -> None:
+    keep = max(1, settings.VOXHELM_WYOMING_STT_RECORD_MAX)
+    for turn in sorted(_complete_recordings(root), reverse=True):
         size = sum((turn / name).stat().st_size for name in _TURN_FILES)
         if keep and size <= budget:
             keep -= 1

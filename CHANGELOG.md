@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep the newest Wyoming recording when the system clock moves backward.
 - Measure Wyoming TTS loudness and stream PCM from the same open WAV.
 - Report truncated synthesized WAVs as Wyoming synthesis failures without a success stop.
 
