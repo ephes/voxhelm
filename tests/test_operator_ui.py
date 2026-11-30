@@ -621,6 +621,25 @@ def test_form_counts_empty_upload_as_submitted_input(client):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({}, ["Provide exactly one input: audio URL, video URL, or uploaded audio file."]),
+        ({"audio_url": "not a url"}, []),
+    ],
+)
+def test_form_ignores_file_clear_checkbox_as_input(client, extra, expected):
+    operator = get_user_model().objects.create_user(username="synthetic-operator", is_staff=True)
+    client.force_login(operator)
+
+    response = client.post("/", data={"audio_file-clear": "on", **extra})
+
+    assert response.status_code == 200
+    assert not Job.objects.exists()
+    assert response.context["form"].non_field_errors() == expected
+
+
+@pytest.mark.django_db
 def test_bootstrap_operator_command_updates_existing_password(monkeypatch):
     monkeypatch.delenv("VOXHELM_BOOTSTRAP_OPERATOR_EMAIL", raising=False)
     user_model = get_user_model()

@@ -27,17 +27,19 @@ class TranscriptSubmissionForm(forms.Form):
             for field_name in ("audio_url", "video_url")
             if str(self[field_name].data or "").strip()
         ]
-        if self["audio_file"].data is not None:
+        # Count only an uploaded file, not the widget's clear checkbox value.
+        if self.files.get(self.add_prefix("audio_file")) is not None:
             submitted.append("audio_file")
-        if not submitted:
+        if len(submitted) > 1:
+            raise forms.ValidationError("Submit only one input at a time.")
+        source = submitted[0] if submitted else ""
+        if source and source in self.errors:
+            return cleaned_data
+        if not source or not cleaned_data.get(source):
             raise forms.ValidationError(
                 "Provide exactly one input: audio URL, video URL, or uploaded audio file."
             )
-        if len(submitted) > 1:
-            raise forms.ValidationError("Submit only one input at a time.")
-        source = submitted[0]
-        if cleaned_data.get(source):
-            cleaned_data["submission_type"] = source
+        cleaned_data["submission_type"] = source
         return cleaned_data
 
     def clean_audio_url(self) -> str:
