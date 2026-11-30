@@ -632,7 +632,10 @@ Each turn lives in a timestamped
 directory under `VOXHELM_WYOMING_STT_RECORD_DIR/voxhelm-turns/`, with owner-only
 `audio.wav` and `metadata.json` files. Count retention applies to complete pairs
 in this namespace. A turn becomes visible by directory rename after both files
-close. The writer retires interrupted staging directories on its next write.
+are flushed, synced and closed and the staging directory is synced. Before
+retiring older turns the worker syncs the recording namespace to persist the
+rename. A sync failure skips that pruning pass and logs a recorder warning.
+The writer retires interrupted staging directories on its next write.
 Retention scans newest first and keeps complete turns that fit both the count
 and aggregate WAV-plus-JSON budget (positive integer bytes, default 160 MiB).
 The writer assigns a name that sorts after existing complete turns even if the

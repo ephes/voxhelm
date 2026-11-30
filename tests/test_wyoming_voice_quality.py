@@ -3,6 +3,7 @@ from __future__ import annotations
 import array
 import json
 import math
+import os
 from pathlib import Path
 
 import pytest
@@ -307,6 +308,52 @@ def test_recording_retains_latest_turn_after_clock_moves_backwards(settings, tmp
     assert json.loads(retained.read_bytes())["text"] == "third"
     assert int(retained.parent.name.split("-")[0]) == 102
     assert foreign.is_dir()
+
+
+@pytest.mark.parametrize("fail_parent_sync", [False, True])
+def test_recording_syncs_published_turn_before_retirement(
+    settings, tmp_path, monkeypatch, caplog, fail_parent_sync
+):
+    settings.VOXHELM_WYOMING_STT_RECORD_DIR = str(tmp_path)
+    settings.VOXHELM_WYOMING_STT_RECORD_MAX = 1
+    root = tmp_path / "voxhelm-turns"
+    record = wyoming_module.record_voice_turn
+    record(bytes(320), text="old", backend="b", language="de")
+    (old,) = root.glob("[0-9]*")
+    root_inode = root.stat().st_ino
+    original_sync = os.fsync
+    original_rename = Path.rename
+    events: list[str] = []
+
+    def track_sync(fd):
+        inode = os.fstat(fd).st_ino
+        if inode == root_inode:
+            events.append("sync parent")
+            if fail_parent_sync:
+                raise OSError("simulated directory sync failure")
+        else:
+            (stage,) = root.glob(".pending-*")
+            entry = next(path for path in (stage, *stage.iterdir()) if path.stat().st_ino == inode)
+            events.append("sync stage" if entry == stage else f"sync {entry.name}")
+        original_sync(fd)
+
+    def track_rename(source, destination):
+        events.append("publish" if source.name.startswith(".pending-") else "retire")
+        return original_rename(source, destination)
+
+    monkeypatch.setattr(os, "fsync", track_sync)
+    monkeypatch.setattr(Path, "rename", track_rename)
+    record(bytes(320), text="new", backend="b", language="de")
+
+    if fail_parent_sync:
+        assert (old / "audio.wav").is_file()
+        assert (old / "metadata.json").is_file()
+        assert "Wyoming STT recording failed" in caplog.text
+        assert "simulated directory sync failure" not in caplog.text
+    else:
+        assert not old.exists()
+    expected = ["sync audio.wav", "sync metadata.json", "sync stage", "publish", "sync parent"]
+    assert events == (expected if fail_parent_sync else [*expected, "retire"])
 
 
 def test_recording_retains_newest_complete_turns_within_byte_budget(settings, tmp_path, caplog):

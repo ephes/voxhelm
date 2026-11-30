@@ -1182,6 +1182,14 @@ _PENDING_PREFIX = ".pending-"
 _PCM_WAV_HEADER_BYTES = 44
 
 
+def _sync_recording_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _commit_recording(
     root: Path, audio_bytes: bytes, metadata: dict[str, str | int | None]
 ) -> None:
@@ -1217,10 +1225,15 @@ def _commit_recording(
                 wav_file.setsampwidth(_CONVERTED_WIDTH)
                 wav_file.setnchannels(_CONVERTED_CHANNELS)
                 wav_file.writeframes(audio_bytes)
+            raw.flush()
+            os.fsync(raw.fileno())
         with open(
             os.open(stage / "metadata.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
         ) as handle:
             handle.write(metadata_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _sync_recording_directory(stage)
         stage.rename(root / name)
     finally:
         if stage.exists():
@@ -1238,6 +1251,8 @@ def _complete_recordings(root: Path) -> list[Path]:
 
 
 def _prune_recordings(root: Path, budget: int) -> None:
+    # An earlier publication may still need this barrier even if this turn was oversized.
+    _sync_recording_directory(root)
     keep = max(1, settings.VOXHELM_WYOMING_STT_RECORD_MAX)
     for turn in sorted(_complete_recordings(root), reverse=True):
         size = sum((turn / name).stat().st_size for name in _TURN_FILES)
