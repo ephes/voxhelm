@@ -415,6 +415,46 @@ def test_wyoming_handler_synthesizes_audio(monkeypatch, tmp_path: Path) -> None:
     assert calls[0][1].scheduler_lane == "interactive"
 
 
+@pytest.mark.parametrize("missing_bytes", [0, 2, 3])
+def test_wyoming_handler_requires_complete_synthesized_frames(
+    monkeypatch, settings, tmp_path: Path, missing_bytes: int
+) -> None:
+    settings.VOXHELM_WYOMING_SAMPLES_PER_CHUNK = 2
+    settings.VOXHELM_WYOMING_TTS_TARGET_DBFS = None
+    speech_path = tmp_path / "speech.wav"
+    with wave.open(str(speech_path), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        # The successful case explicitly covers a valid zero-frame WAV.
+        wav.writeframes(b"\x01\x00" * 4 if missing_bytes else b"")
+    if missing_bytes:
+        speech_path.write_bytes(speech_path.read_bytes()[:-missing_bytes])
+
+    monkeypatch.setattr(
+        "transcriptions.wyoming.synthesize_text",
+        lambda text, params: type("SpeechResult", (), {"audio_path": speech_path})(),
+    )
+    writer = DummyWriter()
+    config = limit_config()
+
+    async def run_flow() -> None:
+        handler = WyomingSttEventHandler(
+            config, build_wyoming_info(config), asyncio.StreamReader(), writer
+        )
+        await handler.handle_event(Synthesize(text="Hello world").event())
+
+    asyncio.run(run_flow())
+
+    events = decode_all_events(writer)
+    assert AudioStart.is_type(events[0].type)
+    if missing_bytes:
+        assert not any(AudioStop.is_type(event.type) for event in events)
+        assert Error.from_event(events[-1]).code == "synthesis_failed"
+        assert all(len(AudioChunk.from_event(event).audio) % 2 == 0 for event in events[1:-1])
+    else:
+        assert [event.type for event in events] == ["audio-start", "audio-stop"]
+    assert not speech_path.exists()
+
+
 def test_wyoming_handler_cleans_up_audio_after_synthesis_write_failure(
     monkeypatch, tmp_path: Path
 ) -> None:

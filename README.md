@@ -616,6 +616,9 @@ logged as detached and can finish in the background while the process is alive.
 Wyoming TTS measures RMS and peak in bounded blocks on a worker thread. One gain
 applies across the streamed reply, limited to ±8 dB with peak protection near
 −1 dBFS. An empty target skips measurement and streams the original PCM.
+Wyoming TTS sends `audio-stop` only after streaming the WAV's declared number of
+complete frames. A valid zero-frame WAV completes with no audio chunks. Premature
+EOF or a partial frame ends the reply with `synthesis_failed`.
 
 Wyoming STT comparison recordings are opt-in. One background writer processes
 captures, with up to four additional turns queued. Further captures are dropped

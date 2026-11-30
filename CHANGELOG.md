@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report truncated synthesized WAVs as Wyoming synthesis failures without a success stop.
+
 ## 0.1.16 (2026-12-01)
 
 Published to PyPI for the remote transcription workers (`atlas`, `studio`),

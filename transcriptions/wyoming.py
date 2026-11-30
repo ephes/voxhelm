@@ -934,7 +934,13 @@ class WyomingSttEventHandler(AsyncEventHandler):
             )
 
             frames_per_chunk = settings.VOXHELM_WYOMING_SAMPLES_PER_CHUNK
+            frame_size = width * channels
+            frames_read = 0
             while audio := wav_reader.readframes(frames_per_chunk):
+                frames, remainder = divmod(len(audio), frame_size)
+                if remainder:
+                    raise wave.Error("Synthesized WAV contains a partial frame")
+                frames_read += frames
                 await self.write_event(
                     AudioChunk(
                         audio=_apply_pcm16_gain(audio, gain),
@@ -943,6 +949,8 @@ class WyomingSttEventHandler(AsyncEventHandler):
                         channels=channels,
                     ).event()
                 )
+            if frames_read != wav_reader.getnframes():
+                raise wave.Error("Synthesized WAV frame count does not match its header")
 
         await self.write_event(AudioStop().event())
 
