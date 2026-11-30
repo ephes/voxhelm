@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlparse
@@ -37,6 +39,8 @@ from transcriptions.input_media import (
 
 from . import login_throttle
 from .forms import LoginForm, TranscriptSubmissionForm
+
+logger = logging.getLogger(__name__)
 
 
 @require_http_methods(["GET", "POST"])
@@ -171,7 +175,7 @@ def handle_submission(*, request: HttpRequest, form: TranscriptSubmissionForm) -
                 language=language,
             )
         finally:
-            temp_path.unlink(missing_ok=True)
+            _remove_sync_audio(temp_path)
     if submission_type == "video_url":
         source_url = str(form.cleaned_data["video_url"])
         job, _created = create_job_from_payload_for_actor(
@@ -207,7 +211,15 @@ def handle_submission(*, request: HttpRequest, form: TranscriptSubmissionForm) -
             language=language,
         )
     finally:
-        temp_path.unlink(missing_ok=True)
+        _remove_sync_audio(temp_path)
+
+
+def _remove_sync_audio(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        with suppress(Exception):
+            logger.warning("Could not remove temporary operator transcription audio.")
 
 
 def build_download_links(job: Job | None) -> list[dict[str, str]]:

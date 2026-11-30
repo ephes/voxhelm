@@ -17,6 +17,7 @@ from django_tasks import task_backends
 from jobs.artifacts import get_artifact_store
 from jobs.media import DownloadedMedia
 from jobs.models import Job, JobArtifact
+from transcriptions.errors import TranscriptionError
 from transcriptions.service import TranscribeParams, TranscriptionResult, TranscriptionSegment
 
 
@@ -135,6 +136,59 @@ def test_audio_url_submission_runs_sync_path(client, monkeypatch):
     job = Job.objects.get(operator=user)
     assert job.dispatch_mode == Job.DispatchMode.SYNC
     assert job.input_data["url"] == "https://media.example.com/episode.mp3"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("source", ["audio_url", "audio_file"])
+@pytest.mark.parametrize("transcription_fails", [False, True])
+def test_sync_submission_preserves_outcome_when_temp_cleanup_fails(
+    client, monkeypatch, tmp_path, caplog, source, transcription_fails
+):
+    operator = get_user_model().objects.create_user(username="synthetic-operator", is_staff=True)
+    client.force_login(operator)
+    temp_audio = tmp_path / "synthetic.mp3"
+    temp_audio.write_bytes(b"mp3-bytes")
+    data: dict[str, str | SimpleUploadedFile]
+    if source == "audio_url":
+        data = {"audio_url": "https://media.example.test/synthetic.mp3"}
+        monkeypatch.setattr(
+            "operators.views.download_allowed_url_to_tempfile", lambda **_: temp_audio
+        )
+    else:
+        data = {"audio_file": SimpleUploadedFile("synthetic.mp3", b"mp3-bytes", "audio/mpeg")}
+        monkeypatch.setattr("operators.views.write_upload_to_tempfile", lambda *_, **__: temp_audio)
+
+    unlink = Path.unlink
+
+    def fail_audio_unlink(path, missing_ok=False):
+        if path == temp_audio:
+            raise PermissionError(f"Cannot remove {path}")
+        return unlink(path, missing_ok=missing_ok)
+
+    def transcribe(audio_path, params):
+        assert audio_path == temp_audio
+        if transcription_fails:
+            raise TranscriptionError("Synthetic transcription failed.")
+        return DummyBackend().transcribe(audio_path, params)
+
+    monkeypatch.setattr(Path, "unlink", fail_audio_unlink)
+    monkeypatch.setattr("jobs.services.transcribe_audio", transcribe)
+
+    response = client.post("/", data=data)
+
+    job = Job.objects.get(operator=operator)
+    if transcription_fails:
+        assert job.state == Job.State.FAILED
+        assert response.status_code == 200
+        assert response.context["form"].non_field_errors() == ["Synthetic transcription failed."]
+    else:
+        assert job.state == Job.State.SUCCEEDED
+        assert response.status_code == 302
+        assert response.headers["Location"] == f"/?job={job.id}"
+    assert temp_audio.exists()
+    assert [
+        record.getMessage() for record in caplog.records if record.name == "operators.views"
+    ] == ["Could not remove temporary operator transcription audio."]
 
 
 @pytest.mark.django_db

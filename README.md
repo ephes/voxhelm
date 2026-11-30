@@ -21,6 +21,11 @@ temporary copy after every write reports its full byte count and the file
 closes successfully. A failed copy attempts to remove the incomplete file.
 Secondary close or removal failures add fixed diagnostics to the original error.
 
+After synchronous transcription of an audio URL or upload in the operator UI,
+a temporary audio removal failure preserves the job redirect or the original
+transcription error. Voxhelm attempts one fixed warning without the file path
+or exception details. The temporary audio may require operator cleanup.
+
 `whisper.cpp` inputs are normalized through `ffmpeg` to 16 kHz mono PCM WAV before
 inference so AAC/M4A and other container/codec quirks do not leak into the backend.
 The normalizer runs ffmpeg at error log level in its own process group: a 2 KiB
