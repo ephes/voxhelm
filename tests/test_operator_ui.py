@@ -100,10 +100,11 @@ def test_uploaded_audio_submission_runs_sync_path(client, monkeypatch):
     monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
     upload = SimpleUploadedFile("operator.mp3", b"mp3-bytes", content_type="audio/mpeg")
 
-    response = client.post("/", data={"audio_file": upload}, follow=True)
+    response = client.post("/", data={"audio_file": upload, "video_url": " \t"}, follow=True)
 
     assert response.status_code == 200
     job = Job.objects.get(operator=user)
+    assert response.redirect_chain == [(f"/?job={job.id}", 302)]
     assert job.dispatch_mode == Job.DispatchMode.SYNC
     assert job.input_data["kind"] == "upload"
     body = response.content.decode()
@@ -581,6 +582,42 @@ def test_form_rejects_multiple_inputs(client):
     assert response.status_code == 200
     assert "Submit only one input at a time." in response.content.decode()
     assert Job.objects.count() == 0
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("with_upload", [False, True])
+def test_form_counts_invalid_video_url_as_submitted_input(client, with_upload):
+    operator = get_user_model().objects.create_user(username="synthetic-operator", is_staff=True)
+    client.force_login(operator)
+    data: dict[str, str | SimpleUploadedFile] = {"video_url": "https://"}
+    if with_upload:
+        data["audio_file"] = SimpleUploadedFile("synthetic.mp3", b"mp3-bytes", "audio/mpeg")
+
+    response = client.post("/", data=data)
+
+    assert response.status_code == 200
+    assert not Job.objects.exists()
+    form = response.context["form"]
+    assert form["video_url"].errors == ["Enter a valid URL."]
+    expected = ["Submit only one input at a time."] if with_upload else []
+    assert form.non_field_errors() == expected
+
+
+@pytest.mark.django_db
+def test_form_counts_empty_upload_as_submitted_input(client):
+    operator = get_user_model().objects.create_user(username="synthetic-operator", is_staff=True)
+    client.force_login(operator)
+    upload = SimpleUploadedFile("empty.mp3", b"", "audio/mpeg")
+
+    response = client.post(
+        "/", data={"audio_url": "https://media.example.test/synthetic.mp3", "audio_file": upload}
+    )
+
+    assert response.status_code == 200
+    assert not Job.objects.exists()
+    form = response.context["form"]
+    assert form["audio_file"].errors == ["The submitted file is empty."]
+    assert form.non_field_errors() == ["Submit only one input at a time."]
 
 
 @pytest.mark.django_db

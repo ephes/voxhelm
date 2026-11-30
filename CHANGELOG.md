@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Count submitted operator inputs even when field validation fails, so the one-input message appears only when the number of sources is wrong.
 - Preserve the synchronous operator job redirect or transcription error when temporary audio removal fails.
 - Wyoming TTS requests without a voice use `VOXHELM_WYOMING_TTS_DEFAULT_VOICE`, and language-only requests their `VOXHELM_TTS_LANGUAGE_VOICES` entry, instead of the backend default voice. Short German notices from Home Assistant (no voice, under the 20-character routing floor) came out in the English Piper voice. The voice is read from the raw event, because `SynthesizeVoice.from_dict` turns a language-only voice into a voice name.
 - Index pending artifact deletions by job for metadata pruning and explicit job deletion.

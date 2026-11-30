@@ -16,6 +16,11 @@ The current slice also adds the first Voxhelm-owned operator UI:
 - transcript downloads for `text`, `json`, `vtt`, `dote`, and `podlove`
 - staged batch uploads for oversized/private/local audio via `POST /v1/uploads`
 
+The operator form requires one audio URL, video URL, or audio file. It counts
+nonblank URL fields and any selected file as submitted inputs, including inputs
+that fail validation. A single invalid input shows its field error. Multiple
+inputs show the one-input message alongside any field errors.
+
 The synchronous API, operator uploads and batch staging take ownership of their
 temporary copy after every write reports its full byte count and the file
 closes successfully. A failed copy attempts to remove the incomplete file.
