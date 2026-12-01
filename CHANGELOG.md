@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show retry instructions in the operator form when temporary upload staging fails.
+
 - Show the same job state in the operator list and detail, with downloads from the same database snapshot.
 
 - Redirect to the completed synchronous operator job from its persisted success transition without a second job read.

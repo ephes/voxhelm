@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import tempfile
 from datetime import timedelta
 from io import StringIO
@@ -346,6 +347,26 @@ def selected_operator_job(client):
         ]
     )
     return job
+
+
+@pytest.mark.django_db
+def test_operator_upload_staging_error_renders_retry_instructions(
+    client, monkeypatch, selected_operator_job
+):
+    def fail_write(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "Synthetic disk full", "/private/synthetic-upload.mp3")
+
+    monkeypatch.setattr("operators.views.write_upload_to_tempfile", fail_write)
+    upload = SimpleUploadedFile("synthetic.mp3", b"mp3-bytes", "audio/mpeg")
+
+    response = client.post(f"/?job={selected_operator_job.pk}", {"audio_file": upload})
+
+    assert response.status_code == 200
+    body = response.content.decode()
+    assert "Select the audio file again and retry." in body
+    assert "/private/synthetic-upload.mp3" not in body
+    assert response.context["selected_job"] == selected_operator_job
+    assert list(Job.objects.all()) == [selected_operator_job]
 
 
 @pytest.mark.django_db

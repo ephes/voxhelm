@@ -37,6 +37,8 @@ The synchronous API, operator uploads and batch staging take ownership of their
 temporary copy after every write reports its full byte count and the file
 closes successfully. A failed copy attempts to remove the incomplete file.
 Secondary close or removal failures add fixed diagnostics to the original error.
+If the server cannot save an operator upload, the form asks the operator to
+select the file again and retry. The failed upload creates no job.
 
 After synchronous transcription of an audio URL or upload in the operator UI,
 a temporary audio removal failure preserves the job redirect or the original

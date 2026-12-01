@@ -196,7 +196,12 @@ def handle_submission(*, request: HttpRequest, form: TranscriptSubmissionForm) -
         return job
     audio_file = form.cleaned_data["audio_file"]
     suffix = detect_suffix(audio_file.name or "", getattr(audio_file, "content_type", "") or "")
-    temp_path = write_upload_to_tempfile(audio_file.chunks(), suffix=suffix)
+    try:
+        temp_path = write_upload_to_tempfile(audio_file.chunks(), suffix=suffix)
+    except OSError as exc:
+        raise ApiError(
+            "The server could not save the uploaded audio. Select the audio file again and retry."
+        ) from exc
     try:
         return create_operator_sync_transcription(
             operator=request.user,
