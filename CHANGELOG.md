@@ -2,12 +2,10 @@
 
 ## Unreleased
 
+- Remove staged upload rows for already-absent objects, and log deletion failures that leave rows for retry.
 - Show retry instructions in the operator form when temporary upload staging fails.
-
 - Show the same job state in the operator list and detail, with downloads from the same database snapshot.
-
 - Redirect to the completed synchronous operator job from its persisted success transition without a second job read.
-
 - Defer the operator job selection until rendering and load only its exposed transcript downloads.
 - Keep the operator's recent job list and default selection stable when creation times tie.
 - Count submitted operator inputs even when field validation fails, so the one-input message appears only when the number of sources is wrong. The file widget's clear checkbox no longer counts as an upload.

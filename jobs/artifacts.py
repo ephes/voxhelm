@@ -6,7 +6,7 @@ import os
 import shutil
 import stat
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from functools import lru_cache
@@ -15,6 +15,7 @@ from typing import Any, BinaryIO, Protocol
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
@@ -320,7 +321,12 @@ class S3ArtifactStore:
         )
 
     def delete(self, *, key: str) -> None:
-        self.client.delete_object(Bucket=self.bucket, Key=key)
+        try:
+            self.client.delete_object(Bucket=self.bucket, Key=key)
+        except ClientError as exc:
+            error = exc.response.get("Error")
+            if not isinstance(error, Mapping) or error.get("Code") != "NoSuchKey":
+                raise
 
     def list_keys(self, *, prefix: str) -> list[str]:
         keys: list[str] = []

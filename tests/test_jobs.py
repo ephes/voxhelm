@@ -14,6 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 from asgiref.local import Local
+from botocore.exceptions import ClientError, EndpointConnectionError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError, IntegrityError, connection, connections, transaction
 from django.db.migrations.executor import MigrationExecutor
@@ -24,7 +25,12 @@ from django_tasks import task_backends
 from jobs import media as jobs_media
 from jobs import services
 from jobs import staging as jobs_staging
-from jobs.artifacts import FilesystemArtifactStore, StoredArtifact, get_artifact_store
+from jobs.artifacts import (
+    FilesystemArtifactStore,
+    S3ArtifactStore,
+    StoredArtifact,
+    get_artifact_store,
+)
 from jobs.fingerprints import stored_job_request_fingerprint
 from jobs.media import DownloadedMedia
 from jobs.models import Job, JobArtifact, StagedMedia
@@ -856,6 +862,52 @@ def test_staging_rejects_wrong_store_receipt_size(
     assert stored_staged_objects(settings) == []
     assert not StagedMedia.objects.exists()
     assert [path.exists() for path in staging_temp_paths] == [False]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("backend", ["filesystem", "s3"])
+def test_staged_cleanup_retries_transport_failure_and_accepts_explicit_absence(
+    backend, monkeypatch, caplog
+):
+    staged = StagedMedia.objects.create(
+        producer="synthetic",
+        original_filename="input.mp3",
+        content_type="audio/mpeg",
+        storage_backend=backend,
+        storage_key="synthetic/input.mp3",
+        expires_at=timezone.now(),
+    )
+    staged_id = staged.pk
+    if backend == "s3":
+        store = object.__new__(S3ArtifactStore)
+        store.bucket = "synthetic"
+        store.client = Mock()
+        store.client.delete_object.side_effect = [
+            EndpointConnectionError(endpoint_url="https://synthetic-storage.example.test"),
+            ClientError({"Error": {"Code": "404"}}, "DeleteObject"),
+            ClientError({"Error": {"Code": "NoSuchKey"}}, "DeleteObject"),
+        ]
+    else:
+        store = Mock()
+        store.delete.side_effect = [
+            OSError("Synthetic storage unavailable"),
+            FileNotFoundError("Synthetic input already absent"),
+        ]
+    monkeypatch.setattr(jobs_staging, "get_artifact_store_for_identity", lambda identity: store)
+
+    for _ in range(2 if backend == "s3" else 1):
+        jobs_staging.delete_staged_media(staged=staged, missing_ok=True)
+        assert StagedMedia.objects.filter(pk=staged_id).exists()
+
+    jobs_staging.delete_staged_media(staged=staged, missing_ok=True)
+
+    assert not StagedMedia.objects.filter(pk=staged_id).exists()
+    diagnostics = [
+        record.getMessage() for record in caplog.records if record.name == "jobs.staging"
+    ]
+    assert diagnostics == [f"Could not remove staged upload {staged_id}; cleanup will retry."] * (
+        2 if backend == "s3" else 1
+    )
 
 
 @pytest.mark.django_db

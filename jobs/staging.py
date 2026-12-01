@@ -262,10 +262,17 @@ def materialize_staged_media(*, staged: StagedMedia) -> DownloadedMedia:
 
 def delete_staged_media(*, staged: StagedMedia, missing_ok: bool) -> None:
     try:
-        get_artifact_store_for_identity(staged.storage_identity).delete(key=staged.storage_key)
+        store = get_artifact_store_for_identity(staged.storage_identity)
+        try:
+            store.delete(key=staged.storage_key)
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
     except Exception:
         if not missing_ok:
             raise
+        with suppress(Exception):
+            logger.warning("Could not remove staged upload %s; cleanup will retry.", staged.pk)
         return
     staged.delete()
 

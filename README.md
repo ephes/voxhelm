@@ -1023,12 +1023,14 @@ after object deletion but before commit, the ownership row rolls back; the next
 prune treats the missing object as deleted and removes that row. Independently
 referenced objects remain protected across this retry.
 
-Remote success is committed before staged-input cleanup. If that cleanup fails,
-the committed result and staged ownership remain available: an identical completion
-retry from the same worker and lease retries cleanup without republishing the
-manifest or changing the finish time. Changed result metadata is refused with a
-conflict. `tests/test_remote_recovery_contracts.py` covers these boundaries with
-process death, reopened connections and a portable synthetic object store.
+Remote success is committed before staged-input cleanup. A store that confirms
+the object is already absent, for example with S3 `NoSuchKey`, lets cleanup remove
+the staged row. For transport or ambiguous deletion errors, Voxhelm logs the
+staged upload ID and keeps the row for retry. An identical completion request
+from the same worker and lease retries cleanup and preserves the committed
+manifest and finish time. Changed result metadata is refused with a conflict.
+`tests/test_remote_recovery_contracts.py` covers these boundaries with process
+death, reopened connections and a portable synthetic object store.
 
 After the artifacts (and the queued deletions), the same command deletes old
 job metadata: the `Job` row of a terminal job that finished more than
