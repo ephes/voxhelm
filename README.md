@@ -25,6 +25,10 @@ widget's clear checkbox alone does not count as an uploaded file.
 The operator console lists the ten newest transcription jobs for the signed-in
 operator, breaking creation-time ties by descending job ID. It selects the
 first listed job when no valid job is specified.
+Successful submissions redirect to the submitted job without loading the prior
+selection. If the form or submission returns an error, the console keeps a
+valid selection. When rendering the console, it loads only the selected job's
+exposed transcript downloads.
 
 The synchronous API, operator uploads and batch staging take ownership of their
 temporary copy after every write reports its full byte count and the file

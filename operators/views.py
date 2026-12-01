@@ -88,23 +88,23 @@ def operator_home(request: HttpRequest) -> HttpResponse:
     if not request.user.is_staff:
         return operator_access_forbidden()
     operator = cast(Any, request.user)
-    selected_job = get_selected_job(request)
     form = TranscriptSubmissionForm()
 
     if request.method == "POST":
         form = TranscriptSubmissionForm(request.POST, request.FILES)
         if form.is_valid():
             try:
-                selected_job = handle_submission(request=request, form=form)
+                submitted_job = handle_submission(request=request, form=form)
             except (ApiError, RuntimeError) as exc:
                 form.add_error(None, str(exc))
             else:
-                return HttpResponseRedirect(f"{reverse('root')}?job={selected_job.id}")
+                return HttpResponseRedirect(f"{reverse('root')}?job={submitted_job.id}")
 
+    selected_job = get_selected_job(request)
     recent_jobs = list(
-        Job.objects.filter(operator=operator, job_type=Job.JobType.TRANSCRIBE)
-        .prefetch_related("artifacts")
-        .order_by("-created_at", "-pk")[:10]
+        Job.objects.filter(operator=operator, job_type=Job.JobType.TRANSCRIBE).order_by(
+            "-created_at", "-pk"
+        )[:10]
     )
     if selected_job is None and recent_jobs:
         selected_job = recent_jobs[0]
@@ -151,7 +151,7 @@ def get_selected_job(request: HttpRequest) -> Job | None:
     if not raw_job_id:
         return None
     try:
-        return Job.objects.prefetch_related("artifacts").get(
+        return Job.objects.get(
             id=raw_job_id,
             operator=operator,
             job_type=Job.JobType.TRANSCRIBE,

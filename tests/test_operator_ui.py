@@ -12,7 +12,9 @@ from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django_tasks import task_backends
 
@@ -298,6 +300,78 @@ def test_recent_transcripts_break_creation_time_ties_by_primary_key(client):
     assert response.status_code == 200
     assert [job.pk for job in response.context["recent_jobs"]] == expected_ids
     assert response.context["selected_job"].pk == expected_ids[0]
+
+
+@pytest.fixture
+def selected_operator_job(client):
+    operator = get_user_model().objects.create_user(username="operator", is_staff=True)
+    client.force_login(operator)
+    job = Job.objects.create(
+        operator=operator, job_type=Job.JobType.TRANSCRIBE, input_data={}, state=Job.State.SUCCEEDED
+    )
+    JobArtifact.objects.bulk_create(
+        [
+            JobArtifact(
+                job=job, name=f"intermediate-{index}", kind=JobArtifact.Kind.SOURCE, exposed=False
+            )
+            for index in range(20)
+        ]
+        + [
+            JobArtifact(
+                job=job, name="transcript.txt", kind=JobArtifact.Kind.TRANSCRIPT_TEXT, format="text"
+            )
+        ]
+    )
+    return job
+
+
+@pytest.mark.django_db
+def test_successful_operator_submission_skips_selected_job_artifacts(
+    client, settings, selected_operator_job
+):
+    settings.VOXHELM_TRANSCRIPTION_EXECUTION_MODE = "remote_pull"
+    settings.VOXHELM_ALLOWED_URL_HOSTS = {"media.example.com"}
+
+    with CaptureQueriesContext(connection) as queries:
+        response = client.post(
+            f"/?job={selected_operator_job.pk}", {"video_url": "https://media.example.com/clip.mp4"}
+        )
+
+    job = Job.objects.exclude(pk=selected_operator_job.pk).get()
+    assert response.status_code == 302
+    assert response.url == f"/?job={job.pk}"
+    assert not [query for query in queries if 'FROM "jobs_jobartifact"' in query["sql"]]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("valid_form", [False, True])
+def test_rejected_operator_submission_keeps_selected_job_and_loads_only_downloads(
+    client, monkeypatch, selected_operator_job, valid_form
+):
+    Job.objects.create(
+        operator=selected_operator_job.operator, job_type=Job.JobType.TRANSCRIBE, input_data={}
+    )
+
+    def fail_submission(**kwargs):
+        raise RuntimeError("Synthetic submission failure")
+
+    monkeypatch.setattr("operators.views.handle_submission", fail_submission)
+    data = {"video_url": "https://media.example.com/clip.mp4"} if valid_form else {}
+
+    with CaptureQueriesContext(connection) as queries:
+        response = client.post(f"/?job={selected_operator_job.pk}", data)
+
+    assert response.status_code == 200
+    assert response.context["form"].errors
+    if valid_form:
+        assert "Synthetic submission failure" in response.context["form"].non_field_errors()
+    assert response.context["selected_job"] == selected_operator_job
+    assert [link["format"] for link in response.context["selected_job_artifacts"]] == ["text"]
+    artifact_queries = [
+        query["sql"] for query in queries if 'FROM "jobs_jobartifact"' in query["sql"]
+    ]
+    assert len(artifact_queries) == 1
+    assert '"jobs_jobartifact"."exposed"' in artifact_queries[0].split(" WHERE ", 1)[1]
 
 
 @pytest.mark.django_db
