@@ -330,7 +330,10 @@ def parakeet_payload_words(payload: dict[str, Any]) -> list[dict[str, Any]]:
     new word, any other token is appended to the current word and moves its end; ``c``
     is the mean confidence of the word's tokens, times and confidence rounded to 3
     decimals. Tokens are taken across sentence boundaries, as from the result's token
-    list, so a sentence split never splits a word. Malformed output fails the run.
+    list, so a sentence split never splits a word. A token whose start or end lies
+    before the previous token's is clamped onto it (and logged), so word times stay
+    nondecreasing; parakeet-mlx emits such tokens where it merges overlapping chunks.
+    Malformed output fails the run.
     """
     raw_sentences = payload.get("sentences")
     if not isinstance(raw_sentences, list):
@@ -340,6 +343,8 @@ def parakeet_payload_words(payload: dict[str, Any]) -> list[dict[str, Any]]:
     total = 0.0
     count = 0
     previous = (0.0, 0.0)
+    regressed = 0
+    largest = 0.0
 
     def finish() -> None:
         if fragments:
@@ -355,7 +360,13 @@ def parakeet_payload_words(payload: dict[str, Any]) -> list[dict[str, Any]]:
         for token in tokens:
             text, start, end, confidence = _token_fields(token)
             if start < previous[0] or end < previous[1]:
-                raise RuntimeError("Parakeet output has regressing token times.")
+                # parakeet-mlx merges overlapping chunks; tokens at a chunk seam
+                # can step back in time. Clamp them onto the previous token so
+                # words stay nondecreasing instead of failing the whole job.
+                regressed += 1
+                largest = max(largest, previous[0] - start, previous[1] - end)
+                start = max(start, previous[0])
+                end = max(end, previous[1], start)
             previous = (start, end)
             if not words or text.startswith(" "):
                 finish()
@@ -368,6 +379,12 @@ def parakeet_payload_words(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 total += confidence
                 count += 1
     finish()
+    if regressed:
+        LOGGER.warning(
+            "parakeet token times regressed; clamped tokens=%d max_seconds=%.3f",
+            regressed,
+            largest,
+        )
     return words
 
 

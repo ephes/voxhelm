@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Clamp Parakeet word tokens whose times step back behind the previous token, and log one warning per run, instead of failing the `ad-analysis-v1` job. Since the ordering check of 2026-11-16 reached the studio worker, every profile job there failed with "Parakeet output has regressing token times".
 - Remove staged upload rows for already-absent objects, and log deletion failures that leave rows for retry.
 - Show retry instructions in the operator form when temporary upload staging fails.
 - Show the same job state in the operator list and detail, with downloads from the same database snapshot.

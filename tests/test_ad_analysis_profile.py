@@ -4,6 +4,7 @@ words artifact and identity, remote workers, producer DELETE and the 7-day backs
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import threading
 from datetime import timedelta
@@ -1179,10 +1180,18 @@ def test_word_token_domain(changes):
         parakeet_payload_words({"sentences": [{"tokens": [token(" a", 0, 1, 0.5) | changes]}]})
 
 
-@pytest.mark.parametrize("start,end", [(0, 2), (2, 2.5)])
-def test_word_token_boundaries_cannot_regress(start, end):
-    with pytest.raises(RuntimeError):
-        parakeet_payload_words(
+@pytest.mark.parametrize(
+    "start,end,expected",
+    [
+        # Both times step back (a chunk seam): clamped onto the previous token.
+        (0, 2, {"w": "ab", "s": 1, "e": 3, "c": 0.5}),
+        # Only the end steps back (a token nested in the previous one).
+        (2, 2.5, {"w": "ab", "s": 1, "e": 3, "c": 0.5}),
+    ],
+)
+def test_regressing_token_times_are_clamped_not_fatal(start, end, expected, caplog):
+    with caplog.at_level(logging.WARNING, logger="transcriptions.profiles"):
+        words = parakeet_payload_words(
             {
                 "sentences": [
                     {
@@ -1194,6 +1203,37 @@ def test_word_token_boundaries_cannot_regress(start, end):
                 ]
             }
         )
+    assert words == [expected]
+    assert "clamped tokens=1" in caplog.text
+
+
+def test_clamped_word_times_stay_nondecreasing_across_a_chunk_seam():
+    # Shape of the 2026-11-30 failures: the next chunk's first words start a little
+    # before the end of the previous chunk's last word.
+    payload = {
+        "sentences": [
+            {"tokens": [token(" eins", 29.0, 29.6, 0.9), token(" zwei", 29.6, 30.2, 0.9)]},
+            {"tokens": [token(" drei", 29.4, 30.4, 0.8), token(" vier", 30.5, 31.0, 0.7)]},
+        ]
+    }
+
+    words = parakeet_payload_words(payload)
+
+    assert [word["w"] for word in words] == ["eins", "zwei", "drei", "vier"]
+    assert words[2] == {"w": "drei", "s": 29.6, "e": 30.4, "c": 0.8}
+    starts = [word["s"] for word in words]
+    ends = [word["e"] for word in words]
+    assert starts == sorted(starts)
+    assert ends == sorted(ends)
+    assert all(word["s"] <= word["e"] for word in words)
+
+
+def test_ordered_token_times_log_no_clamp_warning(caplog):
+    with caplog.at_level(logging.WARNING, logger="transcriptions.profiles"):
+        parakeet_payload_words(
+            {"sentences": [{"tokens": [token(" a", 0, 1, 0.5), token(" b", 1, 2, 0.5)]}]}
+        )
+    assert "clamped" not in caplog.text
 
 
 def test_word_assembly_joins_fragments_once():

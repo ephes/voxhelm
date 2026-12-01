@@ -1166,9 +1166,12 @@ curl -X POST http://127.0.0.1:8000/v1/jobs \
 - Backstop: `prune_job_artifacts` deletes every artifact and the row of an
   `ad-analysis-v1` job 7 days after it finished (see the retention section).
 
-Profile word tokens require finite confidence in [0, 1], nonnegative ordered
-intervals and nondecreasing starts and ends across sentences. Invalid evidence
-fails before words publication. Word fragments are joined once per word; confidence
+Profile word tokens require finite confidence in [0, 1] and nonnegative ordered
+intervals; invalid evidence fails before words publication. A token whose start
+or end lies before the previous token's (across sentences) is clamped onto the
+previous token and counted in one warning per run instead of failing the job:
+parakeet-mlx emits such tokens where it merges overlapping chunks, so word
+starts and ends stay nondecreasing. Word fragments are joined once per word; confidence
 uses a running sum/count with the existing three-decimal rounding.
 
 Profiles capture engine provenance before inference and recheck CLI, model directory,

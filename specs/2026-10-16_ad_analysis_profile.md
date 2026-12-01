@@ -121,8 +121,13 @@ the mean of the word's token confidences; times and `c` rounded to 3
 decimals. The CLI writes token confidences already rounded to 3 decimals, so
 `c` can differ from the research value (mean of unrounded confidences) by
 0.001; words and times are unaffected. Malformed output (missing tokens,
-times or confidences) fails the run. Tokens also require finite confidence in [0, 1],
-nonnegative ordered intervals, and nondecreasing starts and ends across sentences.
+times or confidences) fails the run. Tokens also require finite confidence in [0, 1] and
+nonnegative ordered intervals. A token whose start or end lies before the previous
+token's, across sentences, is clamped onto the previous token (start and end each
+raised to at least the previous value) and the run logs one warning with the count
+and the largest step back; it does not fail the run. parakeet-mlx emits such tokens
+where it merges overlapping chunks; failing on them failed every ad-analysis-v1 job
+on studio on 2026-11-30.
 Fragments are accumulated and joined once per word, with a running confidence sum/count.
 
 Remote completions of a profile job must include `words.json`; other jobs
