@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Redirect to the completed synchronous operator job from its persisted success transition without a second job read.
+
 - Defer the operator job selection until rendering and load only its exposed transcript downloads.
 - Keep the operator's recent job list and default selection stable when creation times tie.
 - Count submitted operator inputs even when field validation fails, so the one-input message appears only when the number of sources is wrong. The file widget's clear checkbox no longer counts as an upload.

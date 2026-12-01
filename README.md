@@ -26,7 +26,9 @@ The operator console lists the ten newest transcription jobs for the signed-in
 operator, breaking creation-time ties by descending job ID. It selects the
 first listed job when no valid job is specified.
 Successful submissions redirect to the submitted job without loading the prior
-selection. If the form or submission returns an error, the console keeps a
+selection. A synchronous transcription uses its persisted success transition
+to redirect to the job and its downloads without reading the job back.
+If the form or submission returns an error, the console keeps a
 valid selection. When rendering the console, it loads only the selected job's
 exposed transcript downloads.
 

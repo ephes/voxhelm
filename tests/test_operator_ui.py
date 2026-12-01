@@ -118,6 +118,27 @@ def test_uploaded_audio_submission_runs_sync_path(client, monkeypatch):
 
 
 @pytest.mark.django_db
+def test_operator_submission_redirects_without_reading_back_succeeded_job(client, monkeypatch):
+    operator = get_user_model().objects.create_user(username="synthetic-operator", is_staff=True)
+    client.force_login(operator)
+    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+
+    def fail_readback(self, *args, **kwargs):
+        raise RuntimeError("Synthetic job readback failed.")
+
+    monkeypatch.setattr(Job, "refresh_from_db", fail_readback)
+    upload = SimpleUploadedFile("synthetic.mp3", b"mp3-bytes", "audio/mpeg")
+
+    response = client.post("/", {"audio_file": upload}, follow=True)
+
+    job = Job.objects.get(operator=operator)
+    assert job.state == Job.State.SUCCEEDED
+    assert response.redirect_chain == [(f"/?job={job.pk}", 302)]
+    assert "Operator transcript" in response.content.decode()
+    assert f"/transcripts/{job.pk}/artifacts/by-name/transcript.txt" in response.content.decode()
+
+
+@pytest.mark.django_db
 def test_audio_url_submission_runs_sync_path(client, monkeypatch):
     user = get_user_model().objects.create_user(username="jochen", password="secret", is_staff=True)
     client.force_login(user)

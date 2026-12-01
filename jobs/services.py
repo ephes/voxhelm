@@ -406,11 +406,12 @@ def create_operator_sync_transcription(
             source_content_type=str(input_data.get("content_type") or ""),
         )
         persist_transcription_output_artifacts(job=job, result=result)
-        mark_job_succeeded(job=job, metadata=metadata, result_text=result.text)
-        job.refresh_from_db()
+        succeeded = mark_job_succeeded(job=job, metadata=metadata, result_text=result.text)
     except Exception as exc:
         mark_job_failed(job=job, exc=exc)
         raise
+    if not succeeded:
+        raise RuntimeError("The transcription job could not be marked as succeeded.")
     return job
 
 
@@ -1231,7 +1232,14 @@ def mark_job_succeeded(*, job: Job, metadata: dict[str, Any], result_text: str) 
         finished_at=now,
         updated_at=now,
     )
-    return updated == 1
+    if updated != 1:
+        return False
+    job.state = Job.State.SUCCEEDED
+    job.result_text = result_text
+    job.result_metadata = metadata
+    job.finished_at = now
+    job.updated_at = now
+    return True
 
 
 def mark_job_failed(*, job: Job, exc: Exception) -> None:
