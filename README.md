@@ -28,9 +28,10 @@ first listed job when no valid job is specified.
 Successful submissions redirect to the submitted job without loading the prior
 selection. A synchronous transcription uses its persisted success transition
 to redirect to the job and its downloads without reading the job back.
-If the form or submission returns an error, the console keeps a
-valid selection. When rendering the console, it loads only the selected job's
-exposed transcript downloads.
+If the form or submission returns an error, the console keeps a valid
+selection, including jobs older than the ten listed. The console uses one
+database snapshot for job state and the selected job's exposed transcript
+downloads.
 
 The synchronous API, operator uploads and batch staging take ownership of their
 temporary copy after every write reports its full byte count and the file

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tempfile
+from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 from typing import Any, cast
@@ -13,6 +14,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
+from django.db.models import QuerySet
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -344,6 +346,57 @@ def selected_operator_job(client):
         ]
     )
     return job
+
+
+@pytest.mark.django_db
+def test_operator_page_uses_one_generation_when_selected_job_completes(
+    client, monkeypatch, selected_operator_job
+):
+    job = selected_operator_job
+    Job.objects.filter(pk=job.pk).update(state=Job.State.QUEUED)
+    fetch_all = QuerySet._fetch_all
+    completed = False
+
+    def complete_after_first_job_read(queryset):
+        nonlocal completed
+        was_unread = queryset._result_cache is None
+        fetch_all(queryset)
+        if queryset.model is Job and was_unread and not completed:
+            completed = True
+            Job.objects.filter(pk=job.pk).update(
+                state=Job.State.SUCCEEDED, result_text="Synthetic transcript"
+            )
+
+    monkeypatch.setattr(QuerySet, "_fetch_all", complete_after_first_job_read)
+    response = client.get(f"/?job={job.pk}")
+
+    assert completed
+    assert response.context["selected_job"].state == response.context["recent_jobs"][0].state
+    assert not response.context["selected_job_artifacts"]
+
+    response = client.get(f"/?job={job.pk}")
+    assert response.context["selected_job"].state == Job.State.SUCCEEDED
+    assert response.context["recent_jobs"][0].state == Job.State.SUCCEEDED
+    assert [link["format"] for link in response.context["selected_job_artifacts"]] == ["text"]
+
+
+@pytest.mark.django_db
+def test_operator_page_can_select_a_job_outside_recent_list(client, selected_operator_job):
+    job = selected_operator_job
+    Job.objects.bulk_create(
+        [
+            Job(operator=job.operator, job_type=Job.JobType.TRANSCRIBE, input_data={})
+            for _ in range(10)
+        ]
+    )
+    Job.objects.filter(pk=job.pk).update(created_at=timezone.now() - timedelta(days=1))
+
+    response = client.get(f"/?job={job.pk}")
+
+    assert len(response.context["recent_jobs"]) == 10
+    assert job not in response.context["recent_jobs"]
+    assert response.context["selected_job"] == job
+    assert [link["format"] for link in response.context["selected_job_artifacts"]] == ["text"]
 
 
 @pytest.mark.django_db

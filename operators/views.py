@@ -10,7 +10,7 @@ from uuid import UUID
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import ValidationError
+from django.db import transaction
 from django.http import (
     Http404,
     HttpRequest,
@@ -100,19 +100,23 @@ def operator_home(request: HttpRequest) -> HttpResponse:
             else:
                 return HttpResponseRedirect(f"{reverse('root')}?job={submitted_job.id}")
 
-    selected_job = get_selected_job(request)
-    recent_jobs = list(
-        Job.objects.filter(operator=operator, job_type=Job.JobType.TRANSCRIBE).order_by(
-            "-created_at", "-pk"
-        )[:10]
-    )
-    if selected_job is None and recent_jobs:
-        selected_job = recent_jobs[0]
+    jobs = Job.objects.filter(operator=operator, job_type=Job.JobType.TRANSCRIBE)
+    # Keep the job and artifact reads in one SQLite snapshot. Render after releasing it.
+    with transaction.atomic():
+        recent_jobs = list(jobs.order_by("-created_at", "-pk")[:10])
+        selected_job = None
+        if job_id := get_requested_job_id(request):
+            selected_job = next((job for job in recent_jobs if job.pk == job_id), None)
+            if selected_job is None:
+                selected_job = jobs.filter(pk=job_id).first()
+        if selected_job is None and recent_jobs:
+            selected_job = recent_jobs[0]
+        selected_job_artifacts = build_download_links(selected_job)
 
     context = {
         "form": form,
         "selected_job": selected_job,
-        "selected_job_artifacts": build_download_links(selected_job),
+        "selected_job_artifacts": selected_job_artifacts,
         "recent_jobs": recent_jobs,
     }
     return render(request, "operators/root.html", context)
@@ -145,18 +149,13 @@ def operator_artifact(
     return artifact_response(request, artifact)
 
 
-def get_selected_job(request: HttpRequest) -> Job | None:
-    operator = cast(Any, request.user)
+def get_requested_job_id(request: HttpRequest) -> UUID | None:
     raw_job_id = (request.GET.get("job") or "").strip()
     if not raw_job_id:
         return None
     try:
-        return Job.objects.get(
-            id=raw_job_id,
-            operator=operator,
-            job_type=Job.JobType.TRANSCRIBE,
-        )
-    except Job.DoesNotExist, ValidationError, ValueError:
+        return UUID(raw_job_id)
+    except ValueError:
         return None
 
 
