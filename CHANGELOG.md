@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.1.16 (2026-12-01)
+
+Published to PyPI for the remote transcription workers (`atlas`, `studio`),
+which run 0.1.15. It carries the changes merged since 0.1.15, above all the
+Parakeet fix: since 0.1.15 every `ad-analysis-v1` job failed all its attempts
+with "Parakeet output has regressing token times" whenever parakeet-mlx put a
+token slightly behind the previous one at a chunk seam; such tokens are now
+clamped and logged. No dependency of the worker install changes (the new
+`parakeet` extra is for the Wyoming sidecar only). The workers pick it up only
+after the ops-control worker pin moves to 0.1.16 and they are redeployed.
+
 - Clamp Parakeet word tokens whose times step back behind the previous token, and log one warning per run, instead of failing the `ad-analysis-v1` job. Since the ordering check of 2026-11-16 reached the studio worker, every profile job there failed with "Parakeet output has regressing token times".
 - Remove staged upload rows for already-absent objects, and log deletion failures that leave rows for retry.
 - Show retry instructions in the operator form when temporary upload staging fails.
