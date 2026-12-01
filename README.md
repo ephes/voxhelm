@@ -22,6 +22,10 @@ that fail validation. A single invalid input shows its field error. Multiple
 inputs show the one-input message alongside any field errors. The file
 widget's clear checkbox alone does not count as an uploaded file.
 
+The operator console lists the ten newest transcription jobs for the signed-in
+operator, breaking creation-time ties by descending job ID. It selects the
+first listed job when no valid job is specified.
+
 The synchronous API, operator uploads and batch staging take ownership of their
 temporary copy after every write reports its full byte count and the file
 closes successfully. A failed copy attempts to remove the incomplete file.

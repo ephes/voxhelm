@@ -4,6 +4,7 @@ import tempfile
 from io import StringIO
 from pathlib import Path
 from typing import Any, cast
+from uuid import UUID
 
 import pytest
 from asgiref.local import Local
@@ -12,6 +13,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import Client
+from django.utils import timezone
 from django_tasks import task_backends
 
 from jobs.artifacts import get_artifact_store
@@ -275,6 +277,27 @@ def test_recent_transcripts_list_is_scoped_to_authenticated_operator(client):
     assert response.status_code == 200
     assert "jochen.mp3" in body
     assert "other.mp3" not in body
+
+
+@pytest.mark.django_db
+def test_recent_transcripts_break_creation_time_ties_by_primary_key(client):
+    operator = get_user_model().objects.create_user(username="operator", is_staff=True)
+    client.force_login(operator)
+    job_ids = [UUID(int=value) for value in (8, 1, 7, 4, 10, 11, 6, 9, 2, 5, 3)]
+    Job.objects.bulk_create(
+        [
+            Job(id=job_id, operator=operator, job_type=Job.JobType.TRANSCRIBE, input_data={})
+            for job_id in job_ids
+        ]
+    )
+    Job.objects.filter(operator=operator).update(created_at=timezone.now())
+    expected_ids = sorted(job_ids, reverse=True)[:10]
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert [job.pk for job in response.context["recent_jobs"]] == expected_ids
+    assert response.context["selected_job"].pk == expected_ids[0]
 
 
 @pytest.mark.django_db

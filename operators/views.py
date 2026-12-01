@@ -104,7 +104,7 @@ def operator_home(request: HttpRequest) -> HttpResponse:
     recent_jobs = list(
         Job.objects.filter(operator=operator, job_type=Job.JobType.TRANSCRIBE)
         .prefetch_related("artifacts")
-        .order_by("-created_at")[:10]
+        .order_by("-created_at", "-pk")[:10]
     )
     if selected_job is None and recent_jobs:
         selected_job = recent_jobs[0]
