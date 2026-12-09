@@ -121,8 +121,10 @@ Spec: `specs/2026-09-06_bounded_inference_slots.md`.
   30-second write deadline, cap open connections and pre-thread inference admission
   (`VOXHELM_WYOMING_MAX_CONNECTIONS`, `VOXHELM_WYOMING_MAX_INFERENCE_THREADS`), redact failure diagnostics, and
   cancel/close all handlers on server stop or cancellation.
-- [ ] Expose `VOXHELM_WYOMING_MAX_CONNECTIONS` / `VOXHELM_WYOMING_MAX_INFERENCE_THREADS` in the ops-library
-  `voxhelm_deploy` role if non-default limits are needed.
+- [x] Expose `VOXHELM_WYOMING_MAX_CONNECTIONS` / `VOXHELM_WYOMING_MAX_INFERENCE_THREADS` in the
+  deploy role: ops-deploy `bc43a1f` (successor of the archived ops-library role) renders
+  `voxhelm_wyoming_max_connections` / `voxhelm_wyoming_max_inference_threads` when set; unset keeps the app
+  default. Settable from the `macstudio` host vars since ops-control `8c39266`.
 - [x] Validate consumed typed event fields before state changes/inference and close malformed clients.
 - [x] Bound complete event reads (header and both bodies) by one 30-second elapsed deadline.
 - [x] Cap buffered Wyoming STT audio with `VOXHELM_WYOMING_STT_MAX_AUDIO_SECONDS` (default 120 s, checked on the
@@ -139,8 +141,9 @@ Spec: `specs/2026-09-06_bounded_inference_slots.md`.
   `VOXHELM_WYOMING_MAX_EVENT_PAYLOAD_BYTES` (`event_too_large`) or a malformed one (`invalid_event`) before reading
   the body, then closes the connection. The requirement is narrowed to `wyoming>=1.8.0,<1.9` and a test asserts 1.8.0, because the reader replaces library
   internals.
-- [ ] Expose `VOXHELM_WYOMING_MAX_EVENT_DATA_BYTES` and `VOXHELM_WYOMING_MAX_EVENT_PAYLOAD_BYTES` in the ops-library
-  `voxhelm_deploy` role if non-default limits are needed.
+- [x] Expose `VOXHELM_WYOMING_MAX_EVENT_DATA_BYTES` and `VOXHELM_WYOMING_MAX_EVENT_PAYLOAD_BYTES` in the deploy
+  role: ops-deploy `bc43a1f` renders `voxhelm_wyoming_max_event_data_bytes` /
+  `voxhelm_wyoming_max_event_payload_bytes` when set; an unset payload limit stays derived from the audio cap.
 
 ## Operator UI hardening
 
