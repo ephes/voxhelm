@@ -152,9 +152,12 @@ Spec: `specs/2026-09-06_bounded_inference_slots.md`.
   address and per username (`VOXHELM_LOGIN_MAX_FAILURES`, `VOXHELM_LOGIN_LOCKOUT_SECONDS`, HTTP 429); fail startup
   with `ImproperlyConfigured` when `DJANGO_SECRET_KEY` is missing outside `DJANGO_DEBUG`. Tests and mypy use
   `tests/settings.py` with a test-only key; the remote worker defaults the key to a fixed local value.
-- [ ] Deploy follow-up: redeploy voxhelm on studio. `voxhelm.env` already sets `DJANGO_SECRET_KEY`. Operator login
-  now needs the HTTPS ingress; plain `http://studio:8787` logins stop working unless `VOXHELM_SECURE_COOKIES=false`
-  is set. Optionally expose the new settings in the ops-library `voxhelm_deploy` role.
+- [x] Deploy follow-up: redeploy voxhelm on studio. Closed 2026-12-09: Studio's control plane runs `f7832b5`
+  (contains the hardening) since 2026-12-09 18:23 UTC, deployed with ops-control `8376c333`; the operator page renders
+  its login form through the macmini HTTPS ingress (record: ops-meta `f51fec2`,
+  `reviews/ops-control-history/deployments/2026-12-09-voxhelm-django-5.2.20.md`). The ops-deploy role (`bc43a1f`)
+  renders none of `VOXHELM_SECURE_COOKIES` and the login throttle settings, so Studio runs the app defaults; no role
+  option is needed for them.
 
 ## Speaker diarization deployment and consumer follow-through
 
@@ -188,10 +191,14 @@ clean contributor reference material are the preferred follow-up direction.
   Done in ops-library `7f100c93` (`voxhelm_private_url_hosts`) and `ea7dff75` (`voxhelm_remote_worker_private_url_hosts`);
   ops-control `39e035c0` and `a5f350c7` list `s3.home.xn--wersdrfer-47a.de` for both. On the control plane
   `macmini.tailde2ec.ts.net` is in `voxhelm_trusted_http_hosts`, which also admits non-public addresses.
-- [ ] Check whether remote workers need `macmini.tailde2ec.ts.net` as a private URL host: ops-control
-  `playbooks/deploy-voxhelm-remote-worker.yml` allowlists it but lists only the S3 host in
-  `voxhelm_remote_worker_private_url_hosts`, and the worker env sets no trusted HTTP hosts, so a worker would refuse
-  a URL on that host if it resolves to a tailnet address.
+- [ ] Check whether remote workers need `macmini.tailde2ec.ts.net` as a private URL host. Still open on
+  ops-control `34cb5a62` (origin/main, 2026-12-09): `files/mac-apps/playbook-literals.json` lists the host in
+  `voxhelm_remote_worker_allowed_url_hosts` but only `s3.home…` and `rustfs.home…` in
+  `voxhelm_remote_worker_private_url_hosts`, and the ops-deploy worker env renders no `VOXHELM_TRUSTED_HTTP_HOSTS`.
+  The worker fetches claim URLs itself (`jobs/remote_worker_cli.py`, `download_allowed_media`), so a plain-HTTP
+  macmini URL (trusted on the control plane) fails its scheme check and an HTTPS one that resolves to a tailnet
+  address fails the private-address check. Decide in ops-control: drop the host from the worker allowlist, or add it
+  to the worker's private (HTTPS) or trusted HTTP hosts.
 - [ ] Keep `pyannote.audio` behind the optional `diarization` extra and verify fresh install with:
   - `uv sync --extra diarization`
 - [ ] Decide whether the current pyannote/torchcodec warning is acceptable in production logs. Voxhelm avoids torchcodec decoding by passing ffmpeg-decoded waveform data to pyannote, but pyannote still emits the import-time warning.
