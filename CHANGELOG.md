@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Require Django 5.2.20 for the control service, the security release of 2026-12-02 on the 5.2 line. Only Django changes in `uv.lock`; the optional model extras are not re-resolved. The remote workers install from PyPI and get it with the next release.
 - Sync new Wyoming recordings and their directory entries before pruning older turns.
 - Keep the newest Wyoming recording when the system clock moves backward.
 - Measure Wyoming TTS loudness and stream PCM from the same open WAV.
