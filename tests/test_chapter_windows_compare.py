@@ -278,3 +278,34 @@ def test_out_inside_the_research_directory_is_refused(setup, tmp_path):
     assert raised.value.code == 2
     assert calls == []
     assert edges.read_text() == "[]"
+
+
+def test_report_replaces_a_hard_linked_out_instead_of_writing_through_it(setup, tmp_path):
+    run, _, _ = setup
+    run()
+    cache = tmp_path / "research" / "cache" / "w120p" / "ep1_a.json"
+    before = cache.read_bytes()
+    out = tmp_path / "out" / "compare.json"
+    out.unlink()
+    out.hardlink_to(cache)
+    code, report = run()
+    assert code == 0
+    assert report["summary"]["passed"] is True
+    assert cache.read_bytes() == before
+    assert not out.samefile(cache)
+    assert sorted(p.name for p in out.parent.iterdir()) == ["compare.json"]
+
+
+def test_missing_ffprobe_writes_a_failed_report(setup, monkeypatch):
+    run, _, calls = setup
+
+    def unavailable():
+        raise compare.BackendUnavailableError("ffprobe binary 'ffprobe' was not found in PATH.")
+
+    monkeypatch.setattr(compare, "resolve_ffprobe_binary", unavailable)
+    code, report = run()
+    assert code == 1
+    assert calls == []
+    assert report["summary"]["failures"] == [
+        "window runtime unavailable: ffprobe binary 'ffprobe' was not found in PATH."
+    ]

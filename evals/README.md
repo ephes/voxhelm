@@ -88,7 +88,8 @@ separately. An edge whose cached research window is absent and an episode
 whose window run raises are recorded in the report (`missing_references`,
 `error`) and fail; the run goes on with the next episode, so a temporary
 directory such a failure leaves behind is still reported. When the window
-runtime or the pinned model is unavailable, the report holds only that failure
-and the tool exits 1. Keys passed with `--keys` that are not in the manifest,
+runtime, the pinned model or ffprobe is unavailable, the report holds only that
+failure and the tool exits 1. The report replaces `--out` atomically, so an
+`--out` linked to another file never writes through to it. Keys passed with `--keys` that are not in the manifest,
 and an `--out` inside the research directory, are argument errors (exit 2)
 before any model work.

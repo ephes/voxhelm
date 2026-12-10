@@ -205,10 +205,19 @@ def summary_failures(summary: dict[str, Any], episodes: list[dict[str, Any]]) ->
 def publish(
     out: Path, summary: dict[str, Any], episodes: list[dict[str, Any]], *, check: bool
 ) -> int:
-    """Write the report and return the exit status (1 under ``check`` with failures)."""
-    out.write_text(
-        json.dumps({"summary": summary, "episodes": episodes}, indent=1), encoding="utf-8"
-    )
+    """Write the report and return the exit status (1 under ``check`` with failures).
+
+    The report replaces the ``out`` entry atomically instead of writing through it, so an
+    ``out`` linked to another file (a research window, say) never changes that file.
+    """
+    handle, temporary = tempfile.mkstemp(prefix=f".{out.name}.", dir=out.parent)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump({"summary": summary, "episodes": episodes}, stream, indent=1)
+        os.replace(temporary, out)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
     print(json.dumps(summary, indent=1))
     if check and summary["failures"]:
         print(f"check failed: {len(summary['failures'])} criteria not met", file=sys.stderr)
@@ -239,10 +248,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--out must not be inside the research directory")
     try:
         executable, model_path = resolve_window_runtime()
+        ffprobe = resolve_ffprobe_binary()
     except BackendUnavailableError as exc:
         failures = [f"window runtime unavailable: {exc}"]
         return publish(args.out, {"passed": False, "failures": failures}, [], check=True)
-    ffprobe = resolve_ffprobe_binary()
     digest = hashlib.sha256()
     with model_path.open("rb") as handle:
         while chunk := handle.read(8 << 20):

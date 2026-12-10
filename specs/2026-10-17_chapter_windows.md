@@ -270,9 +270,9 @@ edge's window identical (ok, clip start, shift, words), the pinned model, no
 database query, no temporary directory left and the research directory
 unwritten. No episode selected, no edge compared, an edge without its cached
 research window and a window run that raised also fail (the run goes on with
-the next episode); an unavailable window runtime or model writes a report with
+the next episode); an unavailable window runtime, model or ffprobe writes a report with
 only that failure and exits 1. An `--out` inside the research directory is
-refused. The JSON is written in every case; the median time per window is taken over the returned
+refused, and the report replaces `--out` atomically instead of writing through a link. The JSON is written in every case; the median time per window is taken over the returned
 windows and is `null` when there are none.
 
 ### G6 through Delve's real route with a local voxhelm (2026-10-17)
