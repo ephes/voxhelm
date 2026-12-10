@@ -832,8 +832,9 @@ curl -sS -D - -o transcript.json -X POST http://127.0.0.1:8000/v1/audio/transcri
 ```
 
 The `parakeet` backend runs the CLI once per request and loads the model each
-time (a few seconds), unlike the resident `parakeet-mlx` backend of the Wyoming
-sidecar.
+time, unlike the resident `parakeet-mlx` backend of the Wyoming sidecar. On the
+Studio a 15 s German dictation took 0.6-1.7 s end to end with Parakeet and
+2.9-3.0 s with `whisper-1` (whisper.cpp large-v3), measured 2026-12-10.
 
 ## Batch Large-Input Contract
 
