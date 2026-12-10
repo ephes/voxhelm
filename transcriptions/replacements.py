@@ -115,8 +115,9 @@ CLOSING_PUNCTUATION = "\"'”’“‘»«)]}"
 def _ends_sentence(text: str, end: int) -> bool:
     rest = text[end:]
     if rest[:1] and rest[0] in CLOSING_PUNCTUATION:
-        # A closing mark, unless a letter follows it ("Inc.'s" is a possessive).
-        return not (rest[1:2] and rest[1].isalnum())
+        # A closing mark, unless it is an apostrophe with a word suffix
+        # ("Inc.'s" is a possessive).
+        return not (rest[0] in "'’" and rest[1:2].isalpha())
     stripped = rest.lstrip()
     if not stripped:
         return True

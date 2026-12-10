@@ -885,8 +885,10 @@ mlx-audio inside the control process. The model is loaded on the first such
 request (about 3 s) and stays resident (about 4.3 GB), so a 10 s dictation takes
 about 0.2 s of inference. It needs the `cohere` extra (`uv sync --extra cohere`,
 Apple Silicon only) and `VOXHELM_COHERE_MODEL_DIR`, a local copy of
-`mlx-community/cohere-transcribe-2.0-bf16` at a pinned revision
-(`config.json`, `model.safetensors` and the tokenizer files); the model is only
+`mlx-community/cohere-transcribe-2.0-bf16` at a pinned revision (all files of
+the snapshot; Voxhelm checks for `config.json`, `model.safetensors`,
+`processor_config.json` and `tokenizer.json` and treats a directory without
+one of them as unavailable); the model is only
 ever loaded from that path, never from the Hugging Face Hub. Replacing the
 files at that path makes the next request load them again. One MLX model runs
 at a time in the control process: Cohere and the mlx-whisper fallback share a
@@ -933,9 +935,11 @@ any whitespace, and the longest spelling wins. A rule written in lowercase on
 both sides is an ordinary word and keeps a capital at the start of a sentence
 ("Merchen" becomes "Mergen"); any other replacement is used as written. A
 spelling ending in a period ("Voice Inc.") keeps the period when it ends the
-sentence. The replacements change `text` and every segment's text in all
-response formats; the `X-Voxhelm-Replacements` header says how many were made
-(`0` when none matched, absent when the rules did not run). Batch jobs and
+sentence. The replacements change `text` and, each on its own, every
+segment's text, so all response formats carry them; a spelling split across
+two segments (a sentence boundary inside "Merch Request") is replaced in
+`text` only. The `X-Voxhelm-Replacements` header says how many were made in
+`text` (`0` when none matched, absent when the rules did not run). Batch jobs and
 Wyoming never use them.
 
 A deployment keeps its own rules, made from its own recurring mistakes; the

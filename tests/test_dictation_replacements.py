@@ -121,7 +121,13 @@ def test_case_variants_follow_the_matcher() -> None:
 
 
 def test_a_possessive_is_not_a_sentence_end() -> None:
-    assert rules("Voice Inc. => VoiceInk").apply("Voice Inc.'s team") == ("VoiceInk's team", 1)
+    replacements = rules("Voice Inc. => VoiceInk")
+    assert replacements.apply("Voice Inc.'s team") == ("VoiceInk's team", 1)
+    assert replacements.apply("Voice Inc.\u2019s team") == ("VoiceInk\u2019s team", 1)
+    assert replacements.apply("\u201eVoice Inc.\u201cN\u00e4chster") == (
+        "\u201eVoiceInk.\u201cN\u00e4chster",
+        1,
+    )
 
 
 def test_a_sentence_period_survives_closing_quotes() -> None:
