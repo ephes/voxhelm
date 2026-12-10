@@ -1888,15 +1888,18 @@ On the control plane, `manage.py remote_workers` shows the workers and switches
 one off or on. It never prints a worker token.
 
 ```bash
-python manage.py remote_workers list [--limit 50]
+python manage.py remote_workers list [--limit 50] [--after=CURSOR]
 python manage.py remote_workers disable atlas
 python manage.py remote_workers enable atlas
 ```
 
 `list` prints one line per worker, for every stored worker row and every
 worker ID configured in `VOXHELM_WORKER_TOKENS`, sorted by ID. `--limit`
-(1–1000, default 50) bounds the output; a last line says how many more there
-are. Each line shows:
+(1–1000, default 50) bounds each page. When more IDs follow, run the command
+printed below the list to continue after the last ID. The cursor is that ID
+with special characters percent-encoded. Each call reads the current fleet,
+so removing the cursor worker does not interrupt paging. The header counts
+distinct workers across the whole fleet. Each worker line shows:
 
 - `status`: `disabled`; `busy` (holds an active lease); `never-seen` (no worker
   heartbeat yet); `stale` (no worker heartbeat for longer than

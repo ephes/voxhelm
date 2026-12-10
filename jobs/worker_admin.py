@@ -6,6 +6,7 @@ Read-only summaries never return worker tokens; only the configured worker IDs
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -51,6 +52,7 @@ class WorkerRow:
 class WorkerOverview:
     rows: list[WorkerRow]
     total: int
+    remaining: int
     stale_after_seconds: int
     generated_at: datetime
 
@@ -137,9 +139,9 @@ def job_counts(worker_ids: list[str] | None, *, now: datetime) -> dict[str, dict
 
 
 def worker_overview(
-    *, limit: int | None = LIST_LIMIT_DEFAULT, now: datetime | None = None
+    *, limit: int | None = LIST_LIMIT_DEFAULT, after: str | None = None, now: datetime | None = None
 ) -> WorkerOverview:
-    """Rows for the first ``limit`` worker IDs in ID order; ``None`` means all of them."""
+    """Return up to ``limit`` rows strictly after the cursor, in worker ID order."""
 
     if limit is not None and not 1 <= limit <= LIST_LIMIT_MAX:
         raise ValueError(f"limit must be between 1 and {LIST_LIMIT_MAX}.")
@@ -149,12 +151,12 @@ def worker_overview(
     with transaction.atomic():
         known_ids = set(Worker.objects.values_list("worker_id", flat=True))
         all_ids = sorted(known_ids | configured)
-        if limit is None:
-            shown_ids = all_ids
+        start = 0 if after is None else bisect_right(all_ids, after)
+        shown_ids = all_ids[start : None if limit is None else start + limit]
+        if limit is None and after is None:
             workers = {worker.worker_id: worker for worker in Worker.objects.all()}
             counts = job_counts(None, now=now)
         else:
-            shown_ids = all_ids[:limit]
             workers = {
                 worker.worker_id: worker
                 for worker in Worker.objects.filter(worker_id__in=shown_ids)
@@ -193,6 +195,7 @@ def worker_overview(
     return WorkerOverview(
         rows=rows,
         total=len(all_ids),
+        remaining=len(all_ids) - start - len(shown_ids),
         stale_after_seconds=stale_after_seconds(),
         generated_at=now,
     )

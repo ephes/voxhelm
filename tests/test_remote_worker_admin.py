@@ -101,11 +101,43 @@ def test_list_is_bounded(settings):
     output = run("list", "--limit", "1")
 
     assert output.splitlines()[1].startswith("atlas ")
-    assert "... 1 more not shown (raise --limit)." in output
+    assert (
+        "... 1 more. Continue with: python manage.py remote_workers list --limit 1 --after=atlas"
+        in output
+    )
     with pytest.raises(CommandError, match="between 1 and 1000"):
         run("list", "--limit", "0")
     with pytest.raises(ValueError, match="between 1 and 1000"):
         worker_overview(limit=1001)
+
+
+@pytest.mark.django_db
+def test_list_pages_follow_the_printed_cursor(settings):
+    settings.VOXHELM_WORKER_TOKENS = {"a": "token-a", "d": "token-d"}
+    Worker.objects.create(worker_id="a")
+    marker = Worker.objects.create(worker_id="b%/ x")
+    Worker.objects.create(worker_id="c")
+
+    first = run("list", "--limit", "2").splitlines()
+    assert first[0].startswith("Remote workers: 4 ")
+    assert [line.split("  ")[0] for line in first[1:-1]] == ["a", marker.worker_id]
+    assert first[-1].endswith("--limit 2 --after=b%25%2F%20x")
+    marker.delete()
+    second = run(*first[-1].split("remote_workers ")[1].split()).splitlines()
+    assert second[0].startswith("Remote workers: 3 ")
+    assert [line.split("  ")[0] for line in second[1:]] == ["c", "d"]
+    assert run("list", "--after=d").splitlines()[-1] == "No workers after this cursor."
+
+
+@pytest.mark.django_db
+def test_overview_pages_partition_the_fleet(settings):
+    settings.VOXHELM_WORKER_TOKENS = {"b": "token-b", "c": "token-c"}
+    Worker.objects.create(worker_id="a")
+    Worker.objects.create(worker_id="b")
+    for after, expected, remaining in [(None, ["a", "b"], 1), ("b", ["c"], 0), ("c", [], 0)]:
+        page = worker_overview(limit=2, after=after)
+        assert [row.worker_id for row in page.rows] == expected
+        assert (page.total, page.remaining) == (3, remaining)
 
 
 @pytest.mark.django_db

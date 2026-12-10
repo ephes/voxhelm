@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from urllib.parse import quote, unquote
+
 from django.core.management.base import BaseCommand, CommandError
 
 from jobs.worker_admin import (
@@ -75,6 +77,7 @@ class Command(BaseCommand):
             default=LIST_LIMIT_DEFAULT,
             help=f"Maximum workers to show (1-{LIST_LIMIT_MAX}, default {LIST_LIMIT_DEFAULT}).",
         )
+        list_parser.add_argument("--after", help="Continue after the percent-encoded worker ID.")
         for action, verb in (("disable", "Disable"), ("enable", "Enable")):
             action_parser = subcommands.add_parser(action, help=f"{verb} one worker.")
             action_parser.add_argument("worker_id")
@@ -86,12 +89,12 @@ class Command(BaseCommand):
             limit = options["limit"]
             if not 1 <= limit <= LIST_LIMIT_MAX:
                 raise CommandError(f"--limit must be between 1 and {LIST_LIMIT_MAX}.")
-            self.handle_list(limit=limit)
+            self.handle_list(limit=limit, after=options["after"])
             return
         self.handle_toggle(options["worker_id"], enabled=action == "enable")
 
-    def handle_list(self, *, limit: int) -> None:
-        overview = worker_overview(limit=limit)
+    def handle_list(self, *, limit: int, after: str | None) -> None:
+        overview = worker_overview(limit=limit, after=unquote(after) if after is not None else None)
         self.stdout.write(
             f"Remote workers: {overview.total} known or configured; stale after "
             f"{overview.stale_after_seconds}s without a worker heartbeat "
@@ -101,10 +104,15 @@ class Command(BaseCommand):
         for row in overview.rows:
             self.stdout.write(format_row(row))
         if not overview.rows:
-            self.stdout.write("No workers.")
-        hidden = overview.total - len(overview.rows)
-        if hidden > 0:
-            self.stdout.write(f"... {hidden} more not shown (raise --limit).")
+            self.stdout.write(
+                "No workers after this cursor." if after is not None else "No workers."
+            )
+        if overview.remaining:
+            cursor = quote(overview.rows[-1].worker_id, safe="")
+            self.stdout.write(
+                f"... {overview.remaining} more. Continue with: "
+                f"python manage.py remote_workers list --limit {limit} --after={cursor}"
+            )
 
     def handle_toggle(self, worker_id: str, *, enabled: bool) -> None:
         try:
