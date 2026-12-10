@@ -1161,6 +1161,12 @@ def test_unlistable_attempt_prefix_counts_as_retryable_failure(settings, monkeyp
     def unavailable(self, *, prefix):
         raise OSError("listing timed out")
 
+    def misconfigured(self, *, prefix):
+        raise ValueError("Invalid endpoint")  # what botocore raises for a bad S3 endpoint
+
+    monkeypatch.setattr(FilesystemArtifactStore, "list_keys", misconfigured)
+    planned = prune_job_artifacts(dry_run=True)
+    assert (planned.attempt_prefixes_failed, planned.attempt_prefixes_refused) == (1, 0)
     monkeypatch.setattr(FilesystemArtifactStore, "list_keys", unavailable)
     planned = prune_job_artifacts(dry_run=True)
     assert (planned.attempt_prefixes_failed, planned.attempt_prefixes_refused) == (1, 0)

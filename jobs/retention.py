@@ -411,11 +411,12 @@ def attempt_prefix_keys(
             else get_artifact_store_for_identity(identity)
         )
         keys = store.list_keys(prefix=prefix)
-    except (ValueError, NotADirectoryError) as error:
-        # An unsafe key or a symlinked directory the store will not follow: a refusal.
-        raise RefusedDeletion(prefix) from error
     except Exception as error:  # noqa: BLE001 - any listing failure (filesystem or S3)
-        if isinstance(error, OSError) and error.errno == errno.ELOOP:
+        if isinstance(identity, FilesystemArtifactStore) and (
+            isinstance(error, NotADirectoryError)
+            or (isinstance(error, OSError) and error.errno == errno.ELOOP)
+        ):
+            # A symlinked directory the filesystem store will not follow: a refusal.
             raise RefusedDeletion(prefix) from error
         # A prefix that cannot be listed completely keeps its record for a retry.
         raise PrefixListingFailed(prefix) from error
