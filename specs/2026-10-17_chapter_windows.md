@@ -259,8 +259,18 @@ Rerun:
 ```bash
 VOXHELM_WINDOW_MODEL=/Users/jochen/workspaces/ws-podcast-ad-reassess-20261012/models/ggml-large-v3-turbo.bin \
     uv run python evals/chapter_windows_compare.py \
-    --manifest <g6 scratch>/manifest.json --out /tmp/chapter-windows-compare.json
+    --manifest <g6 scratch>/manifest.json --out /tmp/chapter-windows-compare.json --check
 ```
+
+Since 2026-12-10 the tool lists every unmet criterion in `summary.failures`
+and `--check` exits 1 unless that list is empty: every episode has research
+edges, every mark exactly one window and no window lacks a mark (marks and
+edges are counted separately, since edges may share a millisecond mark), every
+edge's window identical (ok, clip start, shift, words), the pinned model, no
+database query, no temporary directory left and the research directory
+unwritten. No episode selected or no edge compared also fails. The JSON is
+written in every case; the median time per window is taken over the returned
+windows and is `null` when there are none.
 
 ### G6 through Delve's real route with a local voxhelm (2026-10-17)
 

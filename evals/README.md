@@ -74,3 +74,15 @@ umask default, as a direct write would.
 Only refused input/output admission (intervals, window expansion, report
 aliases) becomes the generic argparse error. Other runtime failures, such as
 backend or model errors and non-finite report values, keep their traceback.
+
+## Chapter windows comparison (D-29)
+
+`chapter_windows_compare.py` compares the windows `run_chapter_windows` returns
+for the research edges with the research's turbo windows. Every unmet criterion
+is listed in `summary.failures`; `--check` exits 1 when it is not empty, after
+the report is written. Missing evidence (no episode, an episode without edges,
+no edge compared), a mark without a window, a window without a mark, a repeated
+window and any differing window fail. Edges sharing a millisecond mark share
+one window, so `marks`/`windows_returned` and `references`/`edges` are counted
+separately. Keys passed with `--keys` that are not in the manifest are an
+argument error (exit 2) before any model work.
