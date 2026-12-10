@@ -18,7 +18,7 @@ Current implemented topology:
 - One Django Tasks worker process on `studio`
 - One Wyoming STT/TTS sidecar process on `studio`
 - Private HTTPS ingress on `macmini` via Traefik at `https://voxhelm.home.xn--wersdrfer-47a.de`
-- MinIO-backed artifact handling for batch work, with artifacts served back through Voxhelm HTTP endpoints
+- S3-backed artifact handling for batch work (RustFS since the 2026-11-13 cutover; MinIO before), with artifacts served back through Voxhelm HTTP endpoints
 
 Remaining planned topology work:
 
@@ -57,7 +57,7 @@ Voxhelm exposes five producer/operator-facing interface surfaces:
 | 1 | OpenAI-compatible STT API | HTTP | inbound | yes | Archive, podcast-transcript |
 | 2 | Batch job API | HTTP | inbound + poll | yes | python-podcast |
 | 3 | Wyoming STT/TTS | TCP (Wyoming) | inbound | yes | Home Assistant |
-| 4 | Artifact storage API | S3 (MinIO) | bidirectional | yes | Voxhelm workers and control plane only (consumers access artifacts via Voxhelm HTTP proxy) |
+| 4 | Artifact storage API | S3 (RustFS) | bidirectional | yes | Voxhelm workers and control plane only (consumers access artifacts via Voxhelm HTTP proxy) |
 | 5 | Health / operator HTTP surface | HTTP | inbound | yes | ops tooling, monitoring, operator UI |
 
 The worker execution path is intentionally not part of the producer-facing contract. In the current production deployment, the HTTP process and the Django Tasks worker run as separate launchd services on `studio`.
@@ -283,7 +283,7 @@ remain server errors.
 
 **Request:** `GET /v1/jobs/<job_id>/artifacts/<name>`
 
-Returns the named exposed artifact for the caller's job. Consumers do not need direct MinIO access.
+Returns the named exposed artifact for the caller's job. Consumers do not need direct S3 access.
 
 #### 2.2.4 Transcription Profiles (D-26)
 
@@ -360,13 +360,13 @@ Remote worker leases are controlled by `studio` server time. Claiming must be SQ
 
 ---
 
-### 2.4 Artifact Storage Interface (MinIO / S3)
+### 2.4 Artifact Storage Interface (S3)
 
 **Purpose:** Durable storage for transcripts, generated audio, intermediate files.
 
-**Protocol:** S3-compatible API (MinIO).
+**Protocol:** S3-compatible API (RustFS in production; MinIO until the 2026-11-13 cutover).
 
-**Direction:** Bidirectional -- Voxhelm workers write artifacts; the control plane reads them to serve to consumers. Consumers do not access MinIO directly.
+**Direction:** Bidirectional -- Voxhelm workers write artifacts; the control plane reads them to serve to consumers. Consumers do not access artifact storage directly.
 
 **Bucket structure (current):**
 
@@ -382,7 +382,7 @@ voxhelm/
 
 **Auth:** S3-compatible credentials. Used only by the Voxhelm control plane and trusted Voxhelm worker processes — never exposed to producers/consumers.
 
-**Consumers:** Consumers retrieve artifacts through the Voxhelm HTTP API (`GET /v1/jobs/{id}/artifacts/{name}`), which proxies the download from MinIO. This keeps the producer/consumer security boundary narrow: producers and consumers never receive MinIO credentials. Django Tasks workers on `studio` read/write directly using S3 credentials. The accepted remote-worker slice extends the same internal credential domain to trusted remote worker hosts such as `atlas.local`, which upload job-owned artifacts and report manifests back to `studio`.
+**Consumers:** Consumers retrieve artifacts through the Voxhelm HTTP API (`GET /v1/jobs/{id}/artifacts/{name}`), which proxies the download from S3. This keeps the producer/consumer security boundary narrow: producers and consumers never receive S3 credentials. Django Tasks workers on `studio` read/write directly using S3 credentials. The accepted remote-worker slice extends the same internal credential domain to trusted remote worker hosts such as `atlas.local`, which upload job-owned artifacts and report manifests back to `studio`.
 
 `VOXHELM_TRANSCRIPTION_EXECUTION_MODE=remote_pull` requires at least one `VOXHELM_WORKER_TOKENS` entry, `VOXHELM_ARTIFACT_BACKEND=s3`, and complete S3 endpoint, credential, and bucket settings at startup. The execution mode value must be either `django_tasks` or `remote_pull`. The filesystem artifact backend is allowed for local `django_tasks` execution only; it is not a cross-host remote-worker transport.
 
@@ -488,7 +488,7 @@ First-slice auth model:
 - no public signup, no multi-tenant account model, no browser use of producer bearer tokens
 - the same operator session can gate future Django-admin-backed maintenance surfaces if needed
 
-### 4.4 MinIO Credentials
+### 4.4 S3 Credentials
 
 S3-compatible credentials for artifact storage. Used only by Voxhelm internally (workers and the control plane).
 
@@ -504,7 +504,7 @@ S3-compatible credentials for artifact storage. Used only by Voxhelm internally 
 | Object prefix | `VOXHELM_ARTIFACT_PREFIX` |
 | Force path-style addressing | `VOXHELM_ARTIFACT_S3_FORCE_PATH_STYLE` |
 
-Consumers do not access MinIO directly. They retrieve artifacts through the Voxhelm HTTP API (`GET /v1/jobs/{id}/artifacts/{name}`), which proxies the download from MinIO. The sync endpoint returns results inline in the HTTP response body.
+Consumers do not access artifact storage directly. They retrieve artifacts through the Voxhelm HTTP API (`GET /v1/jobs/{id}/artifacts/{name}`), which proxies the download from S3. The sync endpoint returns results inline in the HTTP response body.
 
 Producer and operator downloads compare the recorded size with size metadata from
 the opened file descriptor or S3 GET. The S3 response must include a matching
@@ -529,7 +529,7 @@ All interfaces assume Tailscale or local-network-only access:
                               |
          +--------------------+------------------+
          |                    |                  |
-   Producer Tokens      Operator Session   MinIO credentials
+   Producer Tokens      Operator Session   S3 credentials
    (per-consumer)       (web UI / admin)   (internal only)
          |                    |                  |
    Archive token        Django session      used by Django +

@@ -61,7 +61,7 @@ proof below remains open.
 - [x] Add the `atlas.local` worker command/process:
   - [x] claim one job at a time;
   - [x] materialize URL or staged-upload input;
-  - [x] store source/extracted artifacts in MinIO under attempt-scoped prefixes;
+  - [x] store source/extracted artifacts in S3 storage under attempt-scoped prefixes;
   - [x] run local STT;
   - [x] render requested transcript formats;
   - [x] upload artifacts and post completion manifest;

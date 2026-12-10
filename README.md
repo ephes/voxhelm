@@ -1683,9 +1683,10 @@ requested transcript artifacts, and known-speaker `transcript.speakers.json`
 sidecar under the claimed attempt prefix, then posts the completion manifest.
 
 Operational note: the application endpoints still require worker auth, and the
-macmini/Traefik edge also blocks `/v1/internal/*` on public routes unless a
-private worker route is enabled with `voxhelm_ingress_internal_api_enabled`
-in the ops-deploy Voxhelm ingress. That route uses its own source allowlist.
+macmini/Traefik edge always blocks `/v1/internal/*` on the public routes. The
+optional private worker route (`voxhelm_ingress_internal_api_enabled` in the
+ops-deploy Voxhelm ingress) forwards these paths only for clients on its own
+source allowlist.
 
 Current implementation status: the studio control plane runs in `remote_pull`
 mode, and `voxhelm` is published to PyPI and installable as a `uv` tool
