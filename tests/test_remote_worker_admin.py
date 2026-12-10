@@ -116,7 +116,7 @@ def test_list_pages_follow_the_printed_cursor(settings):
     settings.VOXHELM_WORKER_TOKENS = {"a": "token-a", "d": "token-d"}
     Worker.objects.create(worker_id="a")
     marker = Worker.objects.create(worker_id="b%/ x")
-    Worker.objects.create(worker_id="c")
+    Worker.objects.create(worker_id="b%0")
 
     first = run("list", "--limit", "2").splitlines()
     assert first[0].startswith("Remote workers: 4 ")
@@ -125,7 +125,7 @@ def test_list_pages_follow_the_printed_cursor(settings):
     marker.delete()
     second = run(*first[-1].split("remote_workers ")[1].split()).splitlines()
     assert second[0].startswith("Remote workers: 3 ")
-    assert [line.split("  ")[0] for line in second[1:]] == ["c", "d"]
+    assert [line.split("  ")[0] for line in second[1:]] == ["b%0", "d"]
     assert run("list", "--after=d").splitlines()[-1] == "No workers after this cursor."
 
 
