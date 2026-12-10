@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Validate the default speech backend, Wyoming audio chunk size, speech input length and synchronous upload ceiling at startup. Upload errors report the exact configured size.
+
 - Browse older operator transcripts ten per page and filter by state, filename or URL.
 
 - Let `POST /v1/audio/transcriptions` select NVIDIA Parakeet TDT 0.6B v3 with `model=parakeet` or `model=parakeet-tdt-0.6b-v3` (the value of `VOXHELM_PARAKEET_MODEL_NAME`). The request runs the existing `parakeet` CLI backend and falls back to the default Whisper chain (`VOXHELM_STT_BACKEND`, then `VOXHELM_STT_FALLBACK_BACKEND`) when the CLI or the model is missing or the requested `language` is one Parakeet does not support. Each fallback between backends is now logged as a warning, and transcription responses carry `X-Voxhelm-Backend` and `X-Voxhelm-Model` headers naming what produced them (each only when the backend reports a value). Unknown model names still get HTTP 400; `/v1/jobs` and Wyoming clients cannot select Parakeet by name, and a `VOXHELM_PARAKEET_MODEL_NAME` that equals an existing name leaves that name's meaning unchanged. A control service whose PATH lacks `parakeet-mlx` needs `VOXHELM_PARAKEET_BIN` set to its absolute path (the `parakeet` extra installs one into the app venv).

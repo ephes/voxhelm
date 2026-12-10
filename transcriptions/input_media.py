@@ -30,6 +30,13 @@ CONTENT_TYPE_SUFFIXES: Final[dict[str, str]] = {
 }
 
 
+def upload_limit_message() -> str:
+    limit = settings.VOXHELM_MAX_UPLOAD_BYTES
+    mib = 1024 * 1024
+    size = f"{limit // mib} MiB" if limit % mib == 0 else f"{limit} bytes"
+    return f"Uploaded file exceeded {size} transcription limit."
+
+
 def write_upload_to_tempfile(chunks: Iterable[bytes], *, suffix: str) -> Path:
     return write_uploaded_media_to_tempfile(chunks, suffix=suffix)
 

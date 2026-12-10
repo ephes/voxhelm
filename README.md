@@ -466,6 +466,26 @@ export VOXHELM_BEARER_TOKENS="archive=replace-me"
 value raises `ImproperlyConfigured` at startup instead of falling back to a
 public default. Only `DJANGO_DEBUG=true` uses a fixed development key.
 
+The server and remote worker check these values when loading settings.
+`VOXHELM_MAX_UPLOAD_BYTES` (default 25 MiB), `VOXHELM_TTS_MAX_INPUT_CHARS`
+(default 5000) and `VOXHELM_WYOMING_SAMPLES_PER_CHUNK` must be positive integers.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `VOXHELM_TTS_BACKEND` | `piper` | Default speech backend. Also accepts `kokoro`. |
+| `VOXHELM_PIPER_VOICE_DIR` | `var/piper` under the project root | Directory of Piper voice models. |
+| `VOXHELM_PIPER_VOICES` | Empty | Comma-separated voice keys. Empty enables discovery. |
+| `VOXHELM_PIPER_DEFAULT_VOICE` | Empty | Preferred installed Piper voice. |
+| `VOXHELM_PIPER_LANGUAGE_VOICES` | Empty | Comma-separated mappings such as `de=voice_key`. |
+| `VOXHELM_WYOMING_SAMPLES_PER_CHUNK` | `1024` | Audio frames per Wyoming speech output chunk. |
+| `VOXHELM_WYOMING_STT_NORMALIZE_TRANSCRIPT` | `true` | Normalize Wyoming transcription output. |
+| `VOXHELM_TASK_QUEUE` | `default` | Task queue name. |
+| `VOXHELM_TASKS_BACKEND` | `django_tasks_db.backend.DatabaseBackend` | Django Tasks backend class. |
+| `VOXHELM_FFMPEG_BIN` | `ffmpeg` | Media converter executable. |
+| `VOXHELM_ARTIFACT_ROOT` | `var/artifacts` under the project root | Filesystem artifact directory. |
+| `VOXHELM_ARTIFACT_S3_REGION` | `us-east-1` | S3 region. |
+| `VOXHELM_ARTIFACT_S3_FORCE_PATH_STYLE` | `true` | Use path-style S3 addressing. |
+
 Optional settings:
 
 ```bash

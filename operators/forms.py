@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 from django import forms
 from django.conf import settings
 
-from transcriptions.input_media import detect_suffix
+from transcriptions.input_media import detect_suffix, upload_limit_message
 
 
 class LoginForm(forms.Form):
@@ -53,9 +53,7 @@ class TranscriptSubmissionForm(forms.Form):
         if not audio_file:
             return audio_file
         if (audio_file.size or 0) > settings.VOXHELM_MAX_UPLOAD_BYTES:
-            raise forms.ValidationError(
-                f"Uploaded file exceeded {settings.VOXHELM_MAX_UPLOAD_MIB} MiB transcription limit."
-            )
+            raise forms.ValidationError(upload_limit_message())
         suffix = detect_suffix(audio_file.name or "", getattr(audio_file, "content_type", "") or "")
         if not suffix:
             raise forms.ValidationError("Unsupported uploaded media type for transcription.")

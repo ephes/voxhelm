@@ -643,10 +643,7 @@ def test_upload_limit_is_enforced(client, settings):
     )
 
     assert response.status_code == 400
-    assert (
-        "25 MiB" in response.json()["error"]["message"]
-        or "exceeded" in response.json()["error"]["message"]
-    )
+    assert "exceeded 4 bytes" in response.json()["error"]["message"]
 
 
 @pytest.mark.django_db

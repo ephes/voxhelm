@@ -141,6 +141,14 @@ def validate_positive_int(name: str, value: int, *, maximum: int | None = None) 
     return value
 
 
+def env_positive_int(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        raise ValueError(f"{name} must be a positive integer.") from None
+    return validate_positive_int(name, value)
+
+
 def validate_non_negative_int(name: str, value: int) -> int:
     if value < 0:
         raise ValueError(f"{name} must be a non-negative integer.")
@@ -566,7 +574,7 @@ except ValueError as exc:
         "VOXHELM_WYOMING_STT_RECORD_MAX_BYTES must be a positive integer."
     ) from exc
 
-VOXHELM_WYOMING_SAMPLES_PER_CHUNK = int(os.getenv("VOXHELM_WYOMING_SAMPLES_PER_CHUNK", "1024"))
+VOXHELM_WYOMING_SAMPLES_PER_CHUNK = env_positive_int("VOXHELM_WYOMING_SAMPLES_PER_CHUNK", 1024)
 VOXHELM_WYOMING_MAX_CONNECTIONS = int(os.getenv("VOXHELM_WYOMING_MAX_CONNECTIONS", "16"))
 VOXHELM_WYOMING_MAX_INFERENCE_THREADS = int(os.getenv("VOXHELM_WYOMING_MAX_INFERENCE_THREADS", "4"))
 VOXHELM_LANE_SCHEDULER_ENABLED = env_bool("VOXHELM_LANE_SCHEDULER_ENABLED", default=False)
@@ -584,8 +592,7 @@ VOXHELM_LANE_SCHEDULER_NON_INTERACTIVE_SLOTS = validate_positive_int(
     "VOXHELM_LANE_SCHEDULER_NON_INTERACTIVE_SLOTS",
     int(os.getenv("VOXHELM_LANE_SCHEDULER_NON_INTERACTIVE_SLOTS", "1")),
 )
-VOXHELM_MAX_UPLOAD_BYTES = int(os.getenv("VOXHELM_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024)))
-VOXHELM_MAX_UPLOAD_MIB = VOXHELM_MAX_UPLOAD_BYTES // (1024 * 1024)
+VOXHELM_MAX_UPLOAD_BYTES = env_positive_int("VOXHELM_MAX_UPLOAD_BYTES", 25 * 1024 * 1024)
 VOXHELM_ASGI_BODY_TIMEOUT_SECONDS = validate_positive_int(
     "VOXHELM_ASGI_BODY_TIMEOUT_SECONDS", int(os.getenv("VOXHELM_ASGI_BODY_TIMEOUT_SECONDS", "600"))
 )
@@ -656,6 +663,8 @@ VOXHELM_ACCEPTED_MODELS = accepted_stt_models(
 )
 VOXHELM_BATCH_ACCEPTED_MODELS = {"auto", *VOXHELM_ACCEPTED_MODELS}
 VOXHELM_TTS_BACKEND = os.getenv("VOXHELM_TTS_BACKEND", "piper").strip()
+if VOXHELM_TTS_BACKEND not in {"piper", "kokoro"}:
+    raise ValueError("VOXHELM_TTS_BACKEND must be 'piper' or 'kokoro'.")
 VOXHELM_PIPER_VOICE_DIR = Path(
     os.getenv("VOXHELM_PIPER_VOICE_DIR", str(BASE_DIR / "var" / "piper"))
 )
@@ -693,7 +702,7 @@ VOXHELM_ESPEAK_LIBRARY = os.getenv("VOXHELM_ESPEAK_LIBRARY", "").strip()
 VOXHELM_TTS_LANGUAGE_ROUTING = env_bool("VOXHELM_TTS_LANGUAGE_ROUTING", default=False)
 VOXHELM_TTS_LANGUAGE_VOICES = env_map("VOXHELM_TTS_LANGUAGE_VOICES")
 validate_language_routing_dependencies(VOXHELM_TTS_LANGUAGE_ROUTING)
-VOXHELM_TTS_MAX_INPUT_CHARS = int(os.getenv("VOXHELM_TTS_MAX_INPUT_CHARS", "5000"))
+VOXHELM_TTS_MAX_INPUT_CHARS = env_positive_int("VOXHELM_TTS_MAX_INPUT_CHARS", 5000)
 # Accepted `model` field values for /v1/audio/speech. "auto"/"piper"/"tts-1"/
 # "tts-1-hd" resolve to the default backend (see AUTO_BACKEND_MODEL_NAMES);
 # "kokoro" explicitly forces the Kokoro backend for that request.

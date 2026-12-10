@@ -16,7 +16,12 @@ from django.views.decorators.http import require_GET, require_POST
 from config.settings import get_sync_accepted_stt_models, get_sync_parakeet_model_names
 
 from .errors import ApiError
-from .input_media import detect_suffix, download_allowed_url_to_tempfile, write_upload_to_tempfile
+from .input_media import (
+    detect_suffix,
+    download_allowed_url_to_tempfile,
+    upload_limit_message,
+    write_upload_to_tempfile,
+)
 from .json_input import decode_json_object
 from .observability import emit_transcription_debug_log, summarize_audio_file
 from .service import (
@@ -194,9 +199,7 @@ def parse_multipart_request(request: HttpRequest) -> ParsedRequest:
         raise ApiError("Multipart requests must include a file field named 'file'.")
     upload_size = upload.size or 0
     if upload_size > settings.VOXHELM_MAX_UPLOAD_BYTES:
-        raise ApiError(
-            f"Uploaded file exceeded {settings.VOXHELM_MAX_UPLOAD_MIB} MiB transcription limit."
-        )
+        raise ApiError(upload_limit_message())
 
     request_model = validate_model(request.POST.get("model"))
     response_format = validate_response_format(request.POST.get("response_format"))
