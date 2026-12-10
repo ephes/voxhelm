@@ -103,6 +103,14 @@ class RefusedDeletion(Exception):
     """The object is not one voxhelm generated for the job; it is left in place."""
 
 
+class PrefixListingFailed(RefusedDeletion):
+    """An attempt prefix could not be listed completely; its record stays for a retry.
+
+    A ``RefusedDeletion`` for callers that must not delete (the job delete API), but the
+    retention sweep counts it as a retryable failure, not as a refusal.
+    """
+
+
 def pin_retention_identity(identity: RetentionIdentity) -> dict[str, Any] | FilesystemArtifactStore:
     """Bind a filesystem candidate to one store for checks and deletion."""
     if isinstance(identity, FilesystemArtifactStore):
@@ -404,7 +412,7 @@ def attempt_prefix_keys(
         keys = store.list_keys(prefix=prefix)
     except Exception as error:  # noqa: BLE001 - any listing failure (filesystem or S3)
         # A prefix that cannot be listed completely keeps its record for a retry.
-        raise RefusedDeletion(prefix) from error
+        raise PrefixListingFailed(prefix) from error
     for key in keys:
         if not key.startswith(prefix) or not job_key_is_deletable(
             identity=identity, key=key, job_id=record.job_id
@@ -604,6 +612,8 @@ def prune_job_artifacts(
             # The same listing and object checks the real run applies.
             try:
                 attempt_prefix_keys(record)
+            except PrefixListingFailed:
+                result.attempt_prefixes_failed += 1
             except RefusedDeletion:
                 result.attempt_prefixes_refused += 1
             else:
@@ -701,6 +711,13 @@ def prune_profile_leftovers(*, result: PruneResult, now: datetime, batch) -> Non
     for record in batch(RemoteAttemptPrefix.objects.filter(job_id__in=expired_jobs), "prefixes"):
         try:
             clean_attempt_prefix(record_pk=record.pk)
+        except PrefixListingFailed:
+            logger.exception(
+                "Could not list attempt prefix %s of job %s; will retry.",
+                record.prefix,
+                record.job_id,
+            )
+            result.attempt_prefixes_failed += 1
         except RefusedDeletion as exc:
             logger.warning(
                 "Refusing to clean attempt prefix %s of job %s: %s is not a "

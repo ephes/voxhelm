@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Add `prune_job_artifacts --format json` for per-phase cleanup counts, retryable failures and the publication status of each batch’s continuation cursor.
+- `prune_job_artifacts` counts an attempt prefix that cannot be listed (a storage timeout or error) as a retryable failure with a nonzero exit status instead of a refusal; dry runs report it the same way. The job delete API still refuses such a job with 409.
 
 - Validate the default speech backend, Wyoming audio chunk size, speech input length and synchronous upload ceiling at startup. The synchronous API and operator form report the exact configured upload limit.
 - Browse older operator transcripts ten per page and filter by state, filename or URL.

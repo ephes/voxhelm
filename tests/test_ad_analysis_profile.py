@@ -8,15 +8,21 @@ import logging
 import sys
 import threading
 from datetime import timedelta
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
 import pytest
+from django.core.management import CommandError, call_command
 from django.utils import timezone
 
 from jobs import remote_worker_cli as worker_cli
 from jobs import retention
-from jobs.artifacts import current_artifact_store_identity, get_artifact_store
+from jobs.artifacts import (
+    FilesystemArtifactStore,
+    current_artifact_store_identity,
+    get_artifact_store,
+)
 from jobs.models import (
     Job,
     JobArtifact,
@@ -1141,6 +1147,31 @@ def test_delete_keeps_the_record_when_the_job_directory_cannot_be_searched(clien
     finally:
         parent.chmod(0o755)
     assert (parent / "attempt-1" / "words.json").exists()
+
+
+@pytest.mark.django_db
+def test_unlistable_attempt_prefix_counts_as_retryable_failure(settings, monkeypatch):
+    job = make_profile_job(finished_ago=timedelta(days=7, minutes=1))
+    prefix = f"voxhelm/jobs/{job.id}/attempt-1/"
+    RemoteAttemptPrefix.objects.create(
+        job_id=job.id, attempt=1, prefix=prefix, storage_identity=current_artifact_store_identity()
+    )
+    get_artifact_store().put_bytes(key=f"{prefix}words.json", data=b"{}", content_type="x")
+
+    def unavailable(self, *, prefix):
+        raise OSError("listing timed out")
+
+    monkeypatch.setattr(FilesystemArtifactStore, "list_keys", unavailable)
+    planned = prune_job_artifacts(dry_run=True)
+    assert (planned.attempt_prefixes_failed, planned.attempt_prefixes_refused) == (1, 0)
+    out = StringIO()
+    with pytest.raises(CommandError):
+        call_command("prune_job_artifacts", "--format", "json", stdout=out)
+    receipt = json.loads(out.getvalue())
+    assert receipt["phases"]["prefixes"] == {"deleted": 0, "refused": 0, "failed": 1}
+    assert receipt["failed"] == 1
+    assert RemoteAttemptPrefix.objects.filter(job_id=job.id).exists()
+    assert (Path(settings.VOXHELM_ARTIFACT_ROOT) / prefix / "words.json").exists()
 
 
 @pytest.mark.django_db

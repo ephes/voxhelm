@@ -348,7 +348,7 @@ def test_json_partial_failure_reports_counts_only(settings, monkeypatch):
             "pending": {"deleted": 0, "refused": 1, "failed": 0},
             "prefixes": {"deleted": 0, "refused": 0, "failed": 0},
             "staged": {"deleted": 0, "refused": 0, "failed": 0},
-            "jobs": {"deleted": 0},
+            "jobs": {"deleted": 0, "refused": 0, "failed": 0},
         },
     }
 

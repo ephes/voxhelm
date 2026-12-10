@@ -99,7 +99,7 @@ class Command(BaseCommand):
                         "refused": result.staged_refused,
                         "failed": result.staged_failed,
                     },
-                    "jobs": {"deleted": len(result.jobs_deleted)},
+                    "jobs": {"deleted": len(result.jobs_deleted), "refused": 0, "failed": 0},
                 },
                 "failed": failed,
                 "next_cursor": result.next_cursor,
