@@ -25,13 +25,13 @@ widget's clear checkbox alone does not count as an uploaded file.
 The operator console lists the signed-in operator’s transcription jobs ten per
 page, newest first, breaking creation-time ties by descending job ID. Use the
 state filter or search filenames and URLs by substring (up to 128 characters).
-Opening a job keeps the filters and page. A direct job link works across pages. It selects the
+SQLite ignores case for ASCII letters in searches. Opening a job keeps the filters and page. A direct job link works across pages. It selects the
 first listed job when no valid job is specified.
 Successful submissions redirect to the submitted job without loading the prior
 selection. A synchronous transcription uses its persisted success transition
 to redirect to the job and its downloads without reading the job back.
 If the form or submission returns an error, the console keeps a valid
-selection, including jobs older than the ten listed. The console uses one
+selection, including jobs outside the current page. The console uses one
 database snapshot for job state and the selected job's exposed transcript
 downloads.
 
