@@ -31,6 +31,7 @@ upload. See ``expired_job_metadata``.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
@@ -410,7 +411,12 @@ def attempt_prefix_keys(
             else get_artifact_store_for_identity(identity)
         )
         keys = store.list_keys(prefix=prefix)
+    except (ValueError, NotADirectoryError) as error:
+        # An unsafe key or a symlinked directory the store will not follow: a refusal.
+        raise RefusedDeletion(prefix) from error
     except Exception as error:  # noqa: BLE001 - any listing failure (filesystem or S3)
+        if isinstance(error, OSError) and error.errno == errno.ELOOP:
+            raise RefusedDeletion(prefix) from error
         # A prefix that cannot be listed completely keeps its record for a retry.
         raise PrefixListingFailed(prefix) from error
     for key in keys:

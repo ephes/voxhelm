@@ -1175,6 +1175,28 @@ def test_unlistable_attempt_prefix_counts_as_retryable_failure(settings, monkeyp
 
 
 @pytest.mark.django_db
+def test_symlinked_attempt_prefix_stays_a_refusal(settings, tmp_path):
+    job = make_profile_job(finished_ago=timedelta(days=7, minutes=1))
+    prefix = f"voxhelm/jobs/{job.id}/attempt-1/"
+    RemoteAttemptPrefix.objects.create(
+        job_id=job.id, attempt=1, prefix=prefix, storage_identity=current_artifact_store_identity()
+    )
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "words.json").write_text("{}")
+    link = Path(settings.VOXHELM_ARTIFACT_ROOT) / prefix.rstrip("/")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(elsewhere, target_is_directory=True)
+
+    planned = prune_job_artifacts(dry_run=True)
+    assert (planned.attempt_prefixes_refused, planned.attempt_prefixes_failed) == (1, 0)
+    done = prune_job_artifacts()
+    assert (done.attempt_prefixes_refused, done.attempt_prefixes_failed) == (1, 0)
+    assert RemoteAttemptPrefix.objects.filter(job_id=job.id).exists()
+    assert (elsewhere / "words.json").exists()
+
+
+@pytest.mark.django_db
 def test_dry_run_refuses_an_attempt_prefix_the_real_run_refuses(settings):
     job = make_profile_job(finished_ago=timedelta(days=7, minutes=1))
     prefix = f"voxhelm/jobs/{job.id}/attempt-1/"
