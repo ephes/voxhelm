@@ -64,7 +64,9 @@ PARAKEET_MODEL_FILES = ("config.json", "model.safetensors")
 COHERE_BACKEND_NAME = "cohere"
 # The 14 languages of Cohere Transcribe 2; without a language it detects one.
 COHERE_LANGUAGES = frozenset("ar de el en es fr it ja ko nl pl pt vi zh".split())
-COHERE_MODEL_FILES = ("config.json", "model.safetensors")
+# mlx-audio needs the tokenizer next to config and weights; all three make up
+# the generation a resident model is checked against.
+COHERE_MODEL_FILES = ("config.json", "model.safetensors", "tokenizer.json")
 _LOGGER = logging.getLogger(__name__)
 LEADING_FILLER_WORDS = {
     "de": ("okay", "ok", "und", "also", "äh", "ah", "hm", "hmm"),
@@ -806,7 +808,14 @@ class CohereBackend:
                     _COHERE_MODELS.pop(configured, None)
                     started = monotonic()
                     # A Path, never a str: a str is resolved as a Hub repo id first.
-                    model = load(generation[0])
+                    try:
+                        model = load(generation[0])
+                    except Exception as exc:
+                        # An incomplete or damaged model directory: answer
+                        # with the Whisper chain instead of failing.
+                        raise BackendUnavailableError(
+                            f"Cohere model could not be loaded: {type(exc).__name__}."
+                        ) from exc
                     if _cohere_installed_generation(configured) != generation:
                         raise BackendUnavailableError("Cohere model changed while loading.")
                     _COHERE_MODELS[configured] = (generation, model)

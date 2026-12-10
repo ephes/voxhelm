@@ -98,6 +98,33 @@ def test_a_spelling_with_a_period_gives_back_a_sentence_end(text: str, expected:
     assert replacements.apply(text) == (expected, 1)
 
 
+def test_a_combining_mark_keeps_the_match_inside_the_word() -> None:
+    replacements = rules("Cafe => Bar\nSoul => Sol")
+    decomposed = "Cafe\u0301 noir und \u0301Soul"
+    assert replacements.apply(decomposed) == (decomposed, 0)
+    assert replacements.apply("Cafe noir") == ("Bar noir", 1)
+
+
+def test_a_sentence_period_survives_closing_quotes() -> None:
+    replacements = rules("Voice Inc. => VoiceInk")
+    assert replacements.apply("\u201eIch nutze Voice Inc.\u201c") == (
+        "\u201eIch nutze VoiceInk.\u201c",
+        1,
+    )
+    assert replacements.apply("(Voice Inc.) ja") == ("(VoiceInk.) ja", 1)
+
+
+def test_only_an_all_lowercase_rule_carries_a_capital() -> None:
+    replacements = rules("iPhone => eBay\nmerchen => mergen")
+    assert replacements.apply("IPHONE und iphone") == ("eBay und eBay", 2)
+    assert replacements.apply("MERCHEN") == ("Mergen", 1)
+
+
+def test_sharp_s_spellings_are_distinct_like_the_matcher_sees_them() -> None:
+    replacements = rules("Straße, STRASSE => Weg")
+    assert replacements.apply("Straße und STRASSE und strasse") == ("Weg und Weg und Weg", 3)
+
+
 def test_an_identical_spelling_is_not_counted() -> None:
     replacements = rules("Sol => Sol")
     assert replacements.apply("GPT-6 Sol") == ("GPT-6 Sol", 0)
@@ -109,7 +136,7 @@ def test_no_rules_change_nothing() -> None:
 
 def test_apply_to_result_changes_text_and_segments_but_not_words() -> None:
     result = TranscriptionResult(
-        text="Frag GPT-6 Soul. Dann Voxel.",
+        text="Frag GPT-6 Soul. Dann Voxelm.",
         language="de",
         segments=[
             TranscriptionSegment(
@@ -119,7 +146,7 @@ def test_apply_to_result_changes_text_and_segments_but_not_words() -> None:
                 text="Frag GPT-6 Soul.",
                 words=(TranscriptionWord(start=0.5, end=0.9, text="Soul."),),
             ),
-            TranscriptionSegment(id=1, start=1.0, end=2.0, text="Dann Voxel."),
+            TranscriptionSegment(id=1, start=1.0, end=2.0, text="Dann Voxelm."),
         ],
         backend_name="cohere",
         model_name="cohere-transcribe-2.0",
@@ -168,7 +195,7 @@ def test_example_rules_parse() -> None:
         ("Reviews mit GPT-6 Soul.", "Reviews mit GPT-6 Sol."),
         ("Frag mal Cloud Code.", "Frag mal Claude Code."),
         ("Sessions im Cloud Desktop.", "Sessions im Claude Desktop."),
-        ("Die Voxel-Datenbank und Voxelm.", "Die Voxhelm-Datenbank und Voxhelm."),
+        ("Die Voxelm-Datenbank und Voxelem.", "Die Voxhelm-Datenbank und Voxhelm."),
         ("Via Pi Infra und die Pi-Infra-Session.", "Via pyinfra und die pyinfra-Session."),
         ("Ich nutze Voice Inc. für Diktate.", "Ich nutze VoiceInk für Diktate."),
         ("Ist es möglich, dass OpenCloud das kann?", "Ist es möglich, dass OpenClaw das kann?"),
@@ -189,6 +216,7 @@ def test_example_rules_fix_the_recurring_mishearings(text: str, expected: str) -
         "Sol und Sole, Pi und Pie, die Voice und Inc.",
         "Merge Request, mergen, gemergt, Claude Code, OpenClaw und VoiceInk.",
         "We open the cloud console and the merchandise.",
+        "She listens to soul music and renders a voxel grid.",
     ],
 )
 def test_example_rules_leave_other_words_alone(text: str) -> None:

@@ -8,14 +8,15 @@
 # These are recurring mishearings of public product names from real German
 # dictation (Parakeet and Cohere Transcribe 2). A deployment keeps its own
 # rules file with its own names; add a rule only for a misspelling that recurs
-# and whose spelling means nothing else in dictation.
+# and whose spelling means nothing else in dictation; a bare "Soul" or
+# "Voxel" is also a real word, so the examples only take longer spellings.
 Merch Request, Merch-Request, MerchRequest => Merge Request
 merchen => mergen
 gemercht => gemergt
 Cloud Code => Claude Code
 Cloud Desktop => Claude Desktop
-Soul => Sol
-Voxel, Voxelm, Voxelem => Voxhelm
+GPT-6 Soul, GPT 6 Soul, GPT Six Soul => GPT-6 Sol
+Voxelm, Voxelem => Voxhelm
 Pi Infra, Pi-Infra, PiInfra => pyinfra
 Voice Inc., Voice Inc, Voice Ink => VoiceInk
 OpenCloud, Open Cloud => OpenClaw

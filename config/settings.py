@@ -410,6 +410,14 @@ VOXHELM_WORKER_TOKENS = validate_disjoint_token_values(
 )
 VOXHELM_STT_BACKEND = os.getenv("VOXHELM_STT_BACKEND", "whispercpp").strip()
 VOXHELM_STT_FALLBACK_BACKEND = os.getenv("VOXHELM_STT_FALLBACK_BACKEND", "mlx").strip()
+# Cohere loads a 4 GB model into the process that runs it; only sync requests
+# that name it (model=cohere) may start it, never the shared default chain,
+# which batch jobs and the Wyoming sidecar use too.
+if "cohere" in {VOXHELM_STT_BACKEND, VOXHELM_STT_FALLBACK_BACKEND}:
+    raise ValueError(
+        "VOXHELM_STT_BACKEND and VOXHELM_STT_FALLBACK_BACKEND cannot be 'cohere'; "
+        "sync requests select it with model=cohere."
+    )
 VOXHELM_MLX_MODEL = os.getenv("VOXHELM_MLX_MODEL", "mlx-community/whisper-large-v3-mlx")
 # Conditioning the decoder on previously generated text is Whisper's main cause of
 # runaway repetition loops on long audio (a hallucinated phrase feeds itself across

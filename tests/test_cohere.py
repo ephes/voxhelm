@@ -70,6 +70,7 @@ def fake_cohere(monkeypatch, tmp_path: Path) -> dict[str, Any]:
     model_dir.mkdir()
     (model_dir / "config.json").write_text("{}")
     (model_dir / "model.safetensors").write_bytes(b"synthetic weights")
+    (model_dir / "tokenizer.json").write_text("{}")
     audio = tmp_path / "dictation.m4a"
     audio.write_bytes(b"m4a")
     return {"loads": loads, "model": model, "dir": model_dir, "audio": audio}
@@ -131,6 +132,23 @@ def test_cohere_is_unavailable_without_a_model(fake_cohere, tmp_path, model_dir)
     directory = str(tmp_path / model_dir) if model_dir else ""
     with pytest.raises(BackendUnavailableError, match="Cohere"):
         backend_for(directory).transcribe(fake_cohere["audio"], params())
+
+
+def test_cohere_without_its_tokenizer_or_with_a_broken_model_is_unavailable(
+    fake_cohere, monkeypatch
+) -> None:
+    (fake_cohere["dir"] / "tokenizer.json").unlink()
+    with pytest.raises(BackendUnavailableError, match="model files are unavailable"):
+        backend_for(fake_cohere["dir"]).transcribe(fake_cohere["audio"], params())
+    (fake_cohere["dir"] / "tokenizer.json").write_text("{}")
+
+    def broken(path: Path) -> None:
+        raise KeyError("decoder.weight")
+
+    monkeypatch.setattr(sys.modules["mlx_audio.stt"], "load", broken)
+    with pytest.raises(BackendUnavailableError, match="could not be loaded: KeyError"):
+        backend_for(fake_cohere["dir"]).transcribe(fake_cohere["audio"], params())
+    assert service._COHERE_MODELS == {}
 
 
 def test_cohere_is_unavailable_without_the_package(monkeypatch, tmp_path) -> None:

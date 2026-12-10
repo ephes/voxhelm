@@ -30,6 +30,21 @@ def test_unknown_tts_backend_rejected_at_startup(monkeypatch):
         runpy.run_path(str(SETTINGS))
 
 
+@pytest.mark.parametrize(
+    ("name", "value", "match"),
+    [
+        ("VOXHELM_STT_BACKEND", "cohere", "VOXHELM_STT_BACKEND"),
+        ("VOXHELM_STT_FALLBACK_BACKEND", "cohere", "VOXHELM_STT_BACKEND"),
+        ("VOXHELM_COHERE_TRANSCRIPT_MODE", "tidy", "VOXHELM_COHERE_TRANSCRIPT_MODE"),
+        ("VOXHELM_DICTATION_REPLACEMENTS_SCOPE", "some", "VOXHELM_DICTATION_REPLACEMENTS_SCOPE"),
+    ],
+)
+def test_dictation_settings_checked_at_startup(monkeypatch, name, value, match):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=match):
+        runpy.run_path(str(SETTINGS))
+
+
 def test_environment_settings_documented():
     names = {
         call.args[0].value

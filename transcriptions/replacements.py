@@ -11,17 +11,21 @@ whole words, so a rule never fires inside a longer word ("Voxel" does not touch
 "Voxels", "Soul" does not touch "Soulmusik"). A hyphen ends a word, so "Soul"
 does touch "Soul-Musik". A space in a spelling matches any run of whitespace.
 When several spellings match at the same place, the longest wins. A rule
-written in lowercase on both sides ("merchen => mergen") is an ordinary word,
+written all in lowercase on both sides ("merchen => mergen") is an ordinary word,
 so a capital at the start of the match carries over ("Merchen" becomes
 "Mergen" at the start of a sentence); any other replacement is used exactly as
 written ("E-Merge => emerge" keeps the project name lowercase). A spelling
 that ends with a period ("Voice Inc.") gives the period back when it also ends
-the sentence: at the end of the text or before an uppercase letter.
+the sentence: at the end of the text, before closing punctuation (a quote or
+bracket) or before an uppercase letter. ``text`` is authoritative: segments
+get the same rules one by one, so a spelling split across two segments (a
+sentence boundary inside "Merch Request") is replaced in ``text`` only.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -59,6 +63,8 @@ class Replacements:
         def substitute(match: re.Match[str]) -> str:
             nonlocal count
             found = match.group(0)
+            if _in_word(text, match.start(), match.end()):
+                return found
             replacement, carries_capital = self.targets.get(_key(found), (found, False))
             if carries_capital and found[:1].isupper():
                 replacement = replacement[:1].upper() + replacement[1:]
@@ -74,11 +80,27 @@ class Replacements:
 
 
 def _key(spelling: str) -> str:
-    return " ".join(spelling.split()).casefold()
+    # lower(), not casefold(): it must agree with re.IGNORECASE, which does not
+    # equate "ß" with "SS".
+    return " ".join(spelling.split()).lower()
+
+
+def _in_word(text: str, start: int, end: int) -> bool:
+    """A combining mark next to the match makes it part of a longer word
+    (decomposed "Café" is "Cafe" plus U+0301); the regex boundary misses it."""
+    return (end < len(text) and unicodedata.category(text[end]).startswith("M")) or (
+        start > 0 and unicodedata.category(text[start - 1]).startswith("M")
+    )
+
+
+# Closing quotes in English, German (“ ‘) and French (« ») use, and brackets.
+CLOSING_PUNCTUATION = "\"'”’“‘»«)]}"
 
 
 def _ends_sentence(text: str, end: int) -> bool:
     rest = text[end:]
+    if rest[:1] and rest[0] in CLOSING_PUNCTUATION:
+        return True
     stripped = rest.lstrip()
     if not stripped:
         return True
@@ -119,7 +141,7 @@ def compile_rules(rules: tuple[ReplacementRule, ...]) -> Replacements:
     targets = {
         _key(original): (
             rule.replacement,
-            original[:1].islower() and rule.replacement[:1].islower(),
+            original.islower() and rule.replacement.islower(),
         )
         for rule in rules
         for original in rule.originals
