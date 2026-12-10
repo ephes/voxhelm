@@ -181,6 +181,7 @@ Rule:
 - review docs should not become the canonical architecture spec. Once a review finding is accepted, normalize the resulting decision into the core docs.
 
 Active top-level spec set:
+- [WhisperKit benchmark on Studio](./2026-03-13_whisperkit_re_evaluation_studio.md)
 - [`2026-03-11_voxhelm_service.md`](./2026-03-11_voxhelm_service.md)
 - [`interface-map.md`](./interface-map.md)
 - [`decision-log.md`](./decision-log.md)
