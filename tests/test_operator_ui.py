@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import errno
 import tempfile
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from io import StringIO
 from pathlib import Path
 from typing import Any, cast
@@ -868,3 +868,206 @@ def test_invalid_job_query_parameter_is_ignored(client):
 
     assert response.status_code == 200
     assert "No transcripts yet." in response.content.decode()
+
+
+def create_operator_job(operator, **fields: Any) -> Job:
+    defaults: dict[str, Any] = {
+        "operator": operator,
+        "job_type": Job.JobType.TRANSCRIBE,
+        "dispatch_mode": Job.DispatchMode.BATCH,
+        "input_data": {"kind": "url", "url": "https://media.example/episode.mp4"},
+    }
+    defaults.update(fields)
+    return Job.objects.create(**defaults)
+
+
+@pytest.fixture
+def staff_operator(client):
+    operator = get_user_model().objects.create_user(username="operator", is_staff=True)
+    client.force_login(operator)
+    return operator
+
+
+@pytest.mark.django_db
+def test_failed_job_shows_its_shortened_error_instead_of_pending_text(client, staff_operator):
+    detail = "Remote worker failed: <ffmpeg> exited 1. " + "x" * 2000
+    job = create_operator_job(
+        staff_operator,
+        state=Job.State.FAILED,
+        error_detail=detail,
+        started_at=timezone.now() - timedelta(minutes=2),
+        finished_at=timezone.now(),
+    )
+
+    response = client.get(f"/?job={job.pk}")
+
+    body = response.content.decode()
+    assert response.status_code == 200
+    assert "not finished yet" not in body
+    assert "This transcript failed." in body
+    assert "Remote worker failed: &lt;ffmpeg&gt; exited 1." in body
+    assert "x" * 2000 not in body
+    summary = response.context["selected_job_error"]
+    assert len(summary) == 500
+    assert summary.endswith("…")
+    assert "Started " in body
+    assert "Finished " in body
+    assert response.context["auto_refresh_seconds"] is None
+    assert 'http-equiv="refresh"' not in body
+
+
+@pytest.mark.django_db
+def test_failed_job_without_detail_says_so(client, staff_operator):
+    job = create_operator_job(staff_operator, state=Job.State.FAILED, error_detail="  ")
+
+    body = client.get(f"/?job={job.pk}").content.decode()
+
+    assert "This transcript failed." in body
+    assert "No error detail was recorded." in body
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("state", "message"),
+    [
+        (Job.State.CANCELED, "This job was canceled before it produced a transcript."),
+        (Job.State.EXPIRED, "This job expired before it produced a transcript."),
+    ],
+)
+def test_terminal_unsuccessful_job_shows_its_state_without_refresh(
+    client, staff_operator, state, message
+):
+    job = create_operator_job(staff_operator, state=state, error_detail="hidden detail")
+
+    response = client.get(f"/?job={job.pk}")
+
+    body = response.content.decode()
+    assert message in body
+    assert f'data-job-status="{state}"' in body
+    assert "not finished yet" not in body
+    assert "hidden detail" not in body
+    assert response.context["auto_refresh_seconds"] is None
+    assert "location.replace" not in body
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("state", [Job.State.QUEUED, Job.State.RUNNING])
+def test_pending_job_refreshes_on_get(client, staff_operator, state):
+    job = create_operator_job(staff_operator, state=state)
+
+    response = client.get(f"/?job={job.pk}")
+
+    body = response.content.decode()
+    assert response.context["auto_refresh_seconds"] == 15
+    assert 'http-equiv="refresh"' not in body
+    assert f'<a href="/?job={job.pk}">Reload this job</a>' in body
+    assert f'var target = "/?job={job.pk}";' in body
+    assert (
+        '<span id="auto-refresh-note" hidden>'
+        "This page refreshes every 15 seconds while the job is pending.</span>"
+    ) in body
+    assert "note.hidden = false;" in body
+
+
+@pytest.mark.django_db
+def test_default_selected_pending_job_refreshes_to_its_own_url(client, staff_operator):
+    job = create_operator_job(staff_operator, state=Job.State.QUEUED)
+
+    response = client.get("/")
+
+    assert response.context["selected_job"] == job
+    assert f'var target = "/?job={job.pk}";' in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_succeeded_job_does_not_refresh(client, staff_operator):
+    job = create_operator_job(staff_operator, state=Job.State.SUCCEEDED, result_text="Done")
+
+    response = client.get(f"/?job={job.pk}")
+
+    assert response.context["auto_refresh_seconds"] is None
+    assert "location.replace" not in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_rejected_post_keeps_form_errors_without_refresh(client, staff_operator):
+    job = create_operator_job(staff_operator, state=Job.State.RUNNING)
+
+    response = client.post(f"/?job={job.pk}", {"language": "de"})
+
+    body = response.content.decode()
+    assert response.status_code == 200
+    assert response.context["selected_job"] == job
+    assert response.context["form"].errors
+    assert response.context["auto_refresh_seconds"] is None
+    assert "location.replace" not in body
+    assert 'http-equiv="refresh"' not in body
+    assert "Reload the page to see progress." in body
+    assert "Reload this job" not in body
+
+
+@pytest.mark.django_db
+def test_running_remote_job_shows_worker_progress(client, staff_operator):
+    job = create_operator_job(
+        staff_operator,
+        state=Job.State.RUNNING,
+        execution_mode=Job.ExecutionMode.REMOTE_PULL,
+        started_at=timezone.now(),
+        worker_progress={"phase": "transcribing", "message": "chunk 3/9 <b>", "extra": "x"},
+    )
+
+    response = client.get(f"/?job={job.pk}")
+
+    body = response.content.decode()
+    assert response.context["selected_job_progress"] == {
+        "phase": "transcribing",
+        "message": "chunk 3/9 <b>",
+    }
+    assert "Worker progress:" in body
+    assert "chunk 3/9 &lt;b&gt;" in body
+    assert "Started " in body
+
+
+@pytest.mark.django_db
+def test_local_job_does_not_show_worker_progress(client, staff_operator):
+    job = create_operator_job(
+        staff_operator, state=Job.State.RUNNING, worker_progress={"phase": "stale"}
+    )
+
+    response = client.get(f"/?job={job.pk}")
+
+    assert response.context["selected_job_progress"] == {}
+    assert "Worker progress:" not in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_operator_cannot_see_another_operators_failed_job(client, staff_operator):
+    other = get_user_model().objects.create_user(username="other", is_staff=True)
+    foreign = create_operator_job(
+        other, state=Job.State.FAILED, error_detail="other operator secret failure"
+    )
+    own = create_operator_job(staff_operator, state=Job.State.SUCCEEDED, result_text="Mine")
+
+    response = client.get(f"/?job={foreign.pk}")
+
+    body = response.content.decode()
+    assert response.context["selected_job"] == own
+    assert response.context["selected_job_error"] == ""
+    assert "other operator secret failure" not in body
+    assert str(foreign.pk) not in body
+
+
+@pytest.mark.django_db
+def test_recent_list_shows_creation_time_and_marks_selected_job(client, staff_operator):
+    older = create_operator_job(staff_operator, state=Job.State.SUCCEEDED)
+    newer = create_operator_job(staff_operator, state=Job.State.FAILED)
+    Job.objects.filter(pk=older.pk).update(created_at=datetime(2026, 12, 1, 8, 30, 5, tzinfo=UTC))
+
+    response = client.get(f"/?job={older.pk}")
+
+    body = response.content.decode()
+    assert "Created 2026-12-01 08:30:05 UTC" in body
+    assert body.count('aria-current="true"') == 1
+    assert f'href="/?job={older.pk}" aria-current="true"' in body
+    assert f'href="/?job={newer.pk}" aria-current' not in body
+    assert body.count('class="badge">Selected<') == 1

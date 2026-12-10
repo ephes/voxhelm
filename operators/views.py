@@ -42,6 +42,12 @@ from .forms import LoginForm, TranscriptSubmissionForm
 
 logger = logging.getLogger(__name__)
 
+# The operator page reloads itself this often while the selected job is still pending.
+OPERATOR_AUTO_REFRESH_SECONDS = 15
+# Failed jobs show at most this many characters of their recorded error.
+OPERATOR_ERROR_DETAIL_LIMIT = 500
+PENDING_JOB_STATES = frozenset({Job.State.QUEUED, Job.State.RUNNING})
+
 
 @require_http_methods(["GET", "POST"])
 def root(request: HttpRequest) -> HttpResponse:
@@ -117,9 +123,43 @@ def operator_home(request: HttpRequest) -> HttpResponse:
         "form": form,
         "selected_job": selected_job,
         "selected_job_artifacts": selected_job_artifacts,
+        "selected_job_error": build_error_summary(selected_job),
+        "selected_job_progress": build_worker_progress(selected_job),
         "recent_jobs": recent_jobs,
+        # Only a plain GET reloads itself: a POST that re-renders the form keeps its errors.
+        "auto_refresh_seconds": (
+            OPERATOR_AUTO_REFRESH_SECONDS
+            if request.method == "GET"
+            and selected_job is not None
+            and selected_job.state in PENDING_JOB_STATES
+            else None
+        ),
     }
     return render(request, "operators/root.html", context)
+
+
+def build_error_summary(job: Job | None) -> str:
+    if job is None or job.state != Job.State.FAILED:
+        return ""
+    detail = job.error_detail.strip()
+    if len(detail) <= OPERATOR_ERROR_DETAIL_LIMIT:
+        return detail
+    return detail[: OPERATOR_ERROR_DETAIL_LIMIT - 1].rstrip() + "\u2026"
+
+
+def build_worker_progress(job: Job | None) -> dict[str, str]:
+    if (
+        job is None
+        or job.execution_mode != Job.ExecutionMode.REMOTE_PULL
+        or job.state not in PENDING_JOB_STATES
+        or not isinstance(job.worker_progress, dict)
+    ):
+        return {}
+    return {
+        key: value
+        for key in ("phase", "message")
+        if isinstance(value := job.worker_progress.get(key), str) and value.strip()
+    }
 
 
 @login_required(login_url="/")

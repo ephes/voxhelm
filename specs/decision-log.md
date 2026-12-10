@@ -642,7 +642,7 @@ This adds no deployment claim.
 
 ## D-26: How does a producer get reproducible, engine-pinned transcripts it can delete?
 
-**Status:** Implemented 2026-10-16 (not yet deployed). Slice 1 of the podcast server-side ad analysis (`~/projects/podcast/docs/player/specs/server-ad-analysis-design.md`); slice description: `specs/2026-10-16_ad_analysis_profile.md`.
+**Status:** Implemented 2026-10-16; deployed with Delve's server ad analysis (ops-control, October 2026). "Never deployed" below describes the state at decision time. Slice 1 of the podcast server-side ad analysis (`~/projects/podcast/docs/player/specs/server-ad-analysis-design.md`); slice description: `specs/2026-10-16_ad_analysis_profile.md`.
 
 **Context:** The podcast ad detector was tuned on Parakeet words produced with 30 s chunks, 5 s overlap and full attention. Voxhelm routes Parakeet only for known-speaker jobs, with the deployment's 600 s / 30 s / local attention / `--max-duration 30` settings and a whisper.cpp fallback, and `verbose_json` drops word timings. A fallback or a settings change would silently change the detector's input. Transcript artifacts are kept forever, while the podcast backend's retention promises that voxhelm keeps no copy for long.
 
@@ -669,7 +669,7 @@ This adds no deployment claim.
 
 ## D-27: How does the ad-analysis profile re-transcribe one window with whisper turbo?
 
-**Status:** Implemented 2026-10-16 (not yet deployed, not yet called by a profile). Slice 2 of the podcast server-side ad analysis (`~/projects/podcast/docs/player/specs/server-ad-analysis-design.md`, "window endpoint"); slice description: `specs/2026-10-16_window_transcription.md`.
+**Status:** Implemented 2026-10-16; called by the `ad-analysis-v1` drift check (D-28) and deployed with Delve's server ad analysis (ops-control, October 2026). "Never deployed" below describes the state at decision time. Slice 2 of the podcast server-side ad analysis (`~/projects/podcast/docs/player/specs/server-ad-analysis-design.md`, "window endpoint"); slice description: `specs/2026-10-16_window_transcription.md`.
 
 **Context:** The German drift check (slice 3) re-transcribes flagged 30 s windows with whisper large-v3-turbo, language detected on the clip, and needs the research runner's words, detected language and probability. The podcast spec calls this a "window endpoint" and requires that nothing (clip, words, job row) remains after a response. Its only caller is the `ad-analysis-v1` profile, which runs where the episode audio is: the Django Tasks worker or a remote worker. Delve never calls it.
 
@@ -696,7 +696,7 @@ This adds no deployment claim.
 
 ## D-28: How does the ad-analysis profile run the German drift check, and does it stay `ad-analysis-v1`?
 
-**Status:** Implemented 2026-10-16 (not yet deployed). Slice 3 of the podcast server-side ad analysis (`~/projects/podcast/docs/player/specs/server-ad-analysis-design.md`, "Analysis Stages" 3, adapter contract row "Drift check with turbo retry" (b), gate G2); slice description: `specs/2026-10-16_drift_check.md`.
+**Status:** Implemented 2026-10-16; deployed with Delve's server ad analysis (ops-control, October 2026). "Never deployed" below describes the state at decision time. Slice 3 of the podcast server-side ad analysis (`~/projects/podcast/docs/player/specs/server-ad-analysis-design.md`, "Analysis Stages" 3, adapter contract row "Drift check with turbo retry" (b), gate G2); slice description: `specs/2026-10-16_drift_check.md`.
 
 **Context:** Parakeet drifts into English inside German speech in about 9 % of German 30 s windows. The frozen research rule (`round2-german-drift`, FREEZE.txt 2026-10-15) flags grid windows by English and German function words and re-transcribes them with whisper large-v3-turbo; the spec adopts the post-hoc acceptance (episode language with p >= 0.9). The podcast spec wants the per-window records to "come back with the words and be kept", the retry model hash in the identity, workers that advertise the profile only with the turbo model, and calls the profile versioned ("any change to its settings is a new profile name"). Slice 1 (D-26) is committed but has never been deployed or served to a producer.
 
@@ -727,7 +727,7 @@ This adds no deployment claim.
 
 ## D-29: How does Delve get the turbo word windows of its sponsor-chapter edges?
 
-**Status:** Implemented 2026-10-17 (not yet deployed). Podcast Server-Side Ad Analysis v1, slice 10b (Delve slice 10, "Chapter stage and result assembly" of `~/projects/podcast/docs/backend/specs/smart-skip-coordination.md`, gate G6); slice description: `specs/2026-10-17_chapter_windows.md`. Amends `ad-analysis-v1` in place (D-28's rule: nothing of the profile has been deployed or served yet).
+**Status:** Implemented 2026-10-17; deployed with Delve's server ad analysis (ops-control, October 2026). "Never deployed" below describes the state at decision time. Podcast Server-Side Ad Analysis v1, slice 10b (Delve slice 10, "Chapter stage and result assembly" of `~/projects/podcast/docs/backend/specs/smart-skip-coordination.md`, gate G6); slice description: `specs/2026-10-17_chapter_windows.md`. Amends `ad-analysis-v1` in place (D-28's rule: nothing of the profile has been deployed or served yet).
 
 **Context:** Delve's chapter text check moves each sponsor-chapter edge onto the advertisement's real start or end. G6 fails with the Parakeet words Delve already has and passes with the research's turbo windows (`round2-chapter-textcheck/asrwin120.py`, FREEZE.txt 2026-10-15T00:58:02Z): whisper large-v3-turbo (the drift check's pinned file), English, DTW token timestamps, one word per segment, a punctuated prompt, 120 s around each edge, shifted on a DTW abort. Voxhelm's window function (D-27) is the drift check's: 32 s, language detected, no prompt, no DTW. Delve knows the edges before it submits (they come from the file's ID3 chapters and its duration), but it holds the audio only in its own media directory; the voxhelm job already has it.
 

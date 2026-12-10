@@ -1,7 +1,7 @@
 # Chapter windows in `ad-analysis-v1` (`turbo-window-v1`)
 
 Status: 2026-10-17, implemented and verified locally (see "Verification");
-not deployed. Decision: D-29. Source: slice 10b of the podcast server-side ad
+deployed with Delve's server ad analysis (ops-control, October 2026). Decision: D-29. Source: slice 10b of the podcast server-side ad
 analysis: Delve's chapter stage
 (`~/projects/podcast/docs/backend/specs/smart-skip-coordination.md`, "Chapter
 stage and result assembly", gate G6, "What G6 leaves open"). Builds on

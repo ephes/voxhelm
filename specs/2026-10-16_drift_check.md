@@ -1,7 +1,7 @@
 # German drift check in `ad-analysis-v1`
 
 Status: 2026-10-16, implemented and verified locally (see "Verification",
-gate G2 passes); not deployed. Decision: D-28. Source: slice 3 of the podcast
+gate G2 passes); deployed with Delve's server ad analysis (ops-control, October 2026). Decision: D-28. Source: slice 3 of the podcast
 server-side ad analysis,
 `~/projects/podcast/docs/player/specs/server-ad-analysis-design.md`
 ("Analysis Stages" 3, "Voxhelm Adapter Contract" row "Drift check with turbo

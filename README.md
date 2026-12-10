@@ -33,6 +33,18 @@ selection, including jobs older than the ten listed. The console uses one
 database snapshot for job state and the selected job's exposed transcript
 downloads.
 
+The selected job shows its creation, start and finish times and one message
+per state. A failed job shows its recorded error, shortened to 500
+characters; for local jobs that is the exception text, so it may name hosts,
+URLs or paths. Operators only ever see their own jobs. Canceled and expired
+jobs say so. While the selected job is queued or running, a plain `GET` of the
+page reloads that job about every 15 seconds; the reload waits while the
+submission form has focus or input, and a re-rendered form after a rejected
+`POST` never reloads. Without JavaScript the page offers a reload link
+instead, so a half-filled form is never lost. Remote jobs also show the
+worker's last reported phase and message. The recent list shows each job's creation time and marks the
+selected job.
+
 The synchronous API, operator uploads and batch staging take ownership of their
 temporary copy after every write reports its full byte count and the file
 closes successfully. A failed copy attempts to remove the incomplete file.

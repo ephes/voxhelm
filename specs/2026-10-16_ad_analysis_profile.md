@@ -1,7 +1,7 @@
 # `ad-analysis-v1` transcription profile
 
 Status: 2026-10-16, implemented and verified locally (see "Verification");
-not deployed. Decision: D-26 (and the D-09 note of the same day). Source:
+deployed with Delve's server ad analysis (ops-control, October 2026). Decision: D-26 (and the D-09 note of the same day). Source:
 slice 1 of the podcast server-side ad analysis,
 `~/projects/podcast/docs/player/specs/server-ad-analysis-design.md`
 ("Voxhelm Adapter Contract", "Retention in voxhelm", gate G1).

@@ -1,7 +1,7 @@
 # Window transcription (whisper large-v3-turbo on one clip)
 
 Status: 2026-10-16, implemented and verified locally (see "Verification");
-not deployed. Used by the `ad-analysis-v1` drift check since slice 3
+deployed with Delve's server ad analysis (ops-control, October 2026). Used by the `ad-analysis-v1` drift check since slice 3
 (`2026-10-16_drift_check.md`, D-28). Decision: D-27. Source: slice 2 of
 the podcast server-side ad analysis,
 `~/projects/podcast/docs/player/specs/server-ad-analysis-design.md`

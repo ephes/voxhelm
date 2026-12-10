@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show failed, canceled and expired operator jobs as such instead of "not finished yet": a failed job shows its error, shortened to 500 characters. The selected job shows its start and finish times and, for remote jobs, the worker's last progress; while it is queued or running, a `GET` of the operator page reloads it about every 15 seconds with JavaScript, and offers a reload link without it. The recent list shows creation times and marks the selected job.
 - Require `filelock>=4.3.0`, the fix for the advisories of 2026-12-04; filelock is a runtime dependency through huggingface-hub and torch. `uv.lock` moves filelock 4.2.1 -> 4.4.1 and mako 1.3.12 -> 1.4.3 (GHSA-5639-2j2p-m4mx, Windows only; via the `diarization` extra) and nothing else. The control service picks it up with its next deploy; the remote workers install from PyPI and follow only with the next owner release.
 - Require Django 5.2.20 for the control service, the security release of 2026-12-02 on the 5.2 line. Only Django changes in `uv.lock`; the optional model extras are not re-resolved. The remote workers install from PyPI and get it with the next release.
 - Sync new Wyoming recordings and their directory entries before pruning older turns.

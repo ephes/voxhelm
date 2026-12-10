@@ -155,6 +155,34 @@
       display: block;
       margin-bottom: 4px;
     }
+    .recent-card.selected {
+      border-color: var(--accent);
+      background: #fff;
+      box-shadow: inset 4px 0 0 var(--accent);
+    }
+    .badge {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 0.8rem;
+      font-weight: 400;
+    }
+    .status-failed {
+      color: var(--danger);
+    }
+    .error-detail {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: #fff;
+      border: 1px solid var(--danger);
+      border-radius: 14px;
+      padding: 12px 16px;
+      margin: 0;
+      font-size: 0.92rem;
+    }
     @media (max-width: 840px) {
       .grid {
         grid-template-columns: 1fr;
@@ -223,8 +251,23 @@
               <p class="meta">
                 {{ selected_job.dispatch_mode|title }} route
                 · {{ selected_job.state|title }}
-                · {{ selected_job.created_at }}
+                · Created {{ selected_job.created_at|date:"Y-m-d H:i:s T" }}
               </p>
+              {% if selected_job.started_at or selected_job.finished_at %}
+                <p class="meta">
+                  {% if selected_job.started_at %}Started {{ selected_job.started_at|date:"Y-m-d H:i:s T" }}{% endif %}
+                  {% if selected_job.started_at and selected_job.finished_at %}·{% endif %}
+                  {% if selected_job.finished_at %}Finished {{ selected_job.finished_at|date:"Y-m-d H:i:s T" }}{% endif %}
+                </p>
+              {% endif %}
+              {% if selected_job_progress %}
+                <p class="meta" data-worker-progress>
+                  Worker progress:
+                  {% if selected_job_progress.phase %}{{ selected_job_progress.phase }}{% endif %}
+                  {% if selected_job_progress.phase and selected_job_progress.message %}·{% endif %}
+                  {% if selected_job_progress.message %}{{ selected_job_progress.message }}{% endif %}
+                </p>
+              {% endif %}
               {% if selected_job.input_data.kind == "upload" %}
                 <p class="meta">Source: {{ selected_job.input_data.filename }}</p>
               {% else %}
@@ -239,8 +282,25 @@
               {% endif %}
               {% if selected_job.state == "succeeded" %}
                 <pre class="transcript">{{ selected_job.result_text }}</pre>
+              {% elif selected_job.state == "failed" %}
+                <p class="status-failed" data-job-status="failed">This transcript failed.</p>
+                {% if selected_job_error %}
+                  <pre class="error-detail">{{ selected_job_error }}</pre>
+                {% else %}
+                  <p class="empty">No error detail was recorded.</p>
+                {% endif %}
+              {% elif selected_job.state == "canceled" %}
+                <p class="empty" data-job-status="canceled">This job was canceled before it produced a transcript.</p>
+              {% elif selected_job.state == "expired" %}
+                <p class="empty" data-job-status="expired">This job expired before it produced a transcript.</p>
               {% else %}
-                <p class="empty">This transcript is not finished yet. Refresh the page to pick up batch progress.</p>
+                <p class="empty" data-job-status="{{ selected_job.state }}">
+                  {% if selected_job.state == "queued" %}This job is waiting for a worker.{% else %}This transcript is running.{% endif %}
+                  {% if auto_refresh_seconds %}<span id="auto-refresh-note" hidden>This page refreshes every {{ auto_refresh_seconds }} seconds while the job is pending.</span>{% else %}Reload the page to see progress.{% endif %}
+                </p>
+                {% if auto_refresh_seconds %}
+                  <noscript><p class="meta"><a href="{% url 'root' %}?job={{ selected_job.id }}">Reload this job</a> (automatic refresh needs JavaScript).</p></noscript>
+                {% endif %}
               {% endif %}
             {% else %}
               <p class="empty">No transcripts yet.</p>
@@ -252,8 +312,9 @@
           <h3>Recent Transcripts</h3>
           <div class="recent-list">
             {% for job in recent_jobs %}
-              <div class="recent-card">
-                <strong><a href="/?job={{ job.id }}">{{ job.dispatch_mode|title }} · {{ job.state|title }}</a></strong>
+              <div class="recent-card{% if selected_job and job.pk == selected_job.pk %} selected{% endif %}">
+                <strong><a href="/?job={{ job.id }}"{% if selected_job and job.pk == selected_job.pk %} aria-current="true"{% endif %}>{{ job.dispatch_mode|title }} · {{ job.state|title }}</a>{% if selected_job and job.pk == selected_job.pk %}<span class="badge">Selected</span>{% endif %}</strong>
+                <div class="meta">Created {{ job.created_at|date:"Y-m-d H:i:s T" }}</div>
                 {% if job.input_data.kind == "upload" %}
                   <div class="meta">{{ job.input_data.filename }}</div>
                 {% else %}
@@ -298,5 +359,32 @@
       </section>
     {% endif %}
   </main>
+  {% if auto_refresh_seconds %}
+    <script>
+      (function () {
+        var target = "{% url 'root' %}?job={{ selected_job.id }}";
+        var delay = {{ auto_refresh_seconds }} * 1000;
+        var note = document.getElementById("auto-refresh-note");
+        if (note) { note.hidden = false; }
+        function formInUse() {
+          var form = document.querySelector("form[enctype='multipart/form-data']");
+          if (!form) { return false; }
+          if (form.contains(document.activeElement)) { return true; }
+          return Array.prototype.some.call(form.elements, function (field) {
+            return (field.type === "file" && field.files && field.files.length > 0)
+              || ((field.type === "text" || field.type === "url") && field.value.trim() !== "");
+          });
+        }
+        function tick() {
+          if (formInUse()) {
+            window.setTimeout(tick, delay);
+            return;
+          }
+          window.location.replace(target);
+        }
+        window.setTimeout(tick, delay);
+      })();
+    </script>
+  {% endif %}
 </body>
 </html>
