@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+from django.core.management.base import BaseCommand, CommandError
+
+from jobs.worker_admin import (
+    LIST_LIMIT_DEFAULT,
+    LIST_LIMIT_MAX,
+    UnknownWorkerError,
+    WorkerRow,
+    set_worker_enabled,
+    worker_overview,
+)
+
+HOSTNAME_DISPLAY_MAX = 64
+
+
+def display_text(value: str, *, max_length: int = HOSTNAME_DISPLAY_MAX) -> str:
+    """Make heartbeat-supplied text safe for a terminal: printable and bounded."""
+
+    if len(value) > max_length:
+        value = value[:max_length] + "…"
+    if not value.isprintable():
+        return ascii(value)
+    return value or "-"
+
+
+def format_age(seconds: int | None) -> str:
+    if seconds is None:
+        return "never"
+    if seconds < 120:
+        return f"{seconds}s ago"
+    if seconds < 7200:
+        return f"{seconds // 60}m ago"
+    if seconds < 172800:
+        return f"{seconds // 3600}h ago"
+    return f"{seconds // 86400}d ago"
+
+
+def format_row(row: WorkerRow) -> str:
+    parts = [
+        f"{display_text(row.worker_id)}",
+        f"status={row.status}",
+        f"enabled={'yes' if row.enabled else 'no'}",
+        f"host={display_text(row.hostname)}",
+        f"last_seen={format_age(row.last_seen_age_seconds)}",
+        f"running={row.running}/{row.concurrency}",
+    ]
+    if row.expired_leases:
+        parts.append(f"expired_leases={row.expired_leases}")
+    parts.extend(
+        [
+            f"succeeded_24h={row.succeeded_24h}",
+            f"failed_24h={row.failed_24h}",
+            f"token={'configured' if row.token_configured else 'missing'}",
+        ]
+    )
+    return "  ".join(parts)
+
+
+class Command(BaseCommand):
+    help = (
+        "Show remote transcription workers, or enable/disable one. Disabling blocks new "
+        "worker heartbeats and claims (HTTP 403); leases the worker already holds stay "
+        "valid until the job finishes or the lease expires. Tokens are never printed."
+    )
+
+    def add_arguments(self, parser) -> None:
+        subcommands = parser.add_subparsers(dest="action", required=True)
+        list_parser = subcommands.add_parser(
+            "list", help="List workers with status, running leases and 24 h job outcomes."
+        )
+        list_parser.add_argument(
+            "--limit",
+            type=int,
+            default=LIST_LIMIT_DEFAULT,
+            help=f"Maximum workers to show (1-{LIST_LIMIT_MAX}, default {LIST_LIMIT_DEFAULT}).",
+        )
+        for action, verb in (("disable", "Disable"), ("enable", "Enable")):
+            action_parser = subcommands.add_parser(action, help=f"{verb} one worker.")
+            action_parser.add_argument("worker_id")
+
+    def handle(self, *args, **options) -> None:
+        del args
+        action = options["action"]
+        if action == "list":
+            limit = options["limit"]
+            if not 1 <= limit <= LIST_LIMIT_MAX:
+                raise CommandError(f"--limit must be between 1 and {LIST_LIMIT_MAX}.")
+            self.handle_list(limit=limit)
+            return
+        self.handle_toggle(options["worker_id"], enabled=action == "enable")
+
+    def handle_list(self, *, limit: int) -> None:
+        overview = worker_overview(limit=limit)
+        self.stdout.write(
+            f"Remote workers: {overview.total} known or configured; stale after "
+            f"{overview.stale_after_seconds}s without a worker heartbeat "
+            "(busy workers send job heartbeats only). 24 h counts are final outcomes; "
+            "retried attempts are not attributed to a worker."
+        )
+        for row in overview.rows:
+            self.stdout.write(format_row(row))
+        if not overview.rows:
+            self.stdout.write("No workers.")
+        hidden = overview.total - len(overview.rows)
+        if hidden > 0:
+            self.stdout.write(f"... {hidden} more not shown (raise --limit).")
+
+    def handle_toggle(self, worker_id: str, *, enabled: bool) -> None:
+        try:
+            result = set_worker_enabled(worker_id, enabled=enabled)
+        except UnknownWorkerError as exc:
+            raise CommandError(
+                f"Unknown worker {display_text(worker_id)}: no worker row and no token in "
+                "VOXHELM_WORKER_TOKENS."
+            ) from exc
+        name = display_text(worker_id)
+        if enabled:
+            if result.changed:
+                self.stdout.write(f"Worker {name} enabled; it may heartbeat and claim again.")
+            elif result.row_exists:
+                self.stdout.write(f"Worker {name} was already enabled; nothing changed.")
+            else:
+                self.stdout.write(
+                    f"Worker {name} has not sent a heartbeat yet and is enabled; nothing changed."
+                )
+        else:
+            if result.changed:
+                self.stdout.write(
+                    f"Worker {name} disabled; its worker heartbeats and claims now get HTTP 403."
+                )
+            else:
+                self.stdout.write(f"Worker {name} was already disabled; nothing changed.")
+            self.stdout.write(
+                f"Running leases kept: {result.running}. The worker may still heartbeat, "
+                "complete or fail them; disabling never revokes a lease."
+            )

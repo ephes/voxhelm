@@ -1682,6 +1682,52 @@ while local inference runs, uploads the source, optional extracted audio,
 requested transcript artifacts, and known-speaker `transcript.speakers.json`
 sidecar under the claimed attempt prefix, then posts the completion manifest.
 
+### Operating remote workers
+
+On the control plane, `manage.py remote_workers` shows the workers and switches
+one off or on. It never prints a worker token.
+
+```bash
+python manage.py remote_workers list [--limit 50]
+python manage.py remote_workers disable atlas
+python manage.py remote_workers enable atlas
+```
+
+`list` prints one line per worker, for every stored worker row and every
+worker ID configured in `VOXHELM_WORKER_TOKENS`, sorted by ID. `--limit`
+(1–1000, default 50) bounds the output; a last line says how many more there
+are. Each line shows:
+
+- `status`: `disabled`; `busy` (holds an active lease); `never-seen` (no worker
+  heartbeat yet); `stale` (no worker heartbeat for longer than
+  `VOXHELM_REMOTE_WORKER_BALANCE_PEER_FRESH_SECONDS`, default 30); or `ok`.
+  A worker sends no worker heartbeat while it processes a job, only job
+  heartbeats, so a working worker shows as `busy`, not `stale`.
+- `enabled`, the reported `host` (non-printable characters escaped, cut at 64
+  characters) and the age of the last worker heartbeat (`last_seen`).
+- `running=N/C`: active leases and the reported concurrency;
+  `expired_leases=N` appears when running jobs hold leases that expired and wait
+  for another claim or reconciliation.
+- `succeeded_24h` and `failed_24h`: jobs that finished in the last 24 hours with
+  this worker holding the last lease. Retried attempts are not counted: a
+  retryable failure or an expired lease with attempts left re-queues the job
+  and clears its worker.
+- `token=configured` or `token=missing` (a stored worker whose token was removed
+  can no longer authenticate).
+
+`disable` and `enable` are idempotent and say whether anything changed. A
+disabled worker gets HTTP 403 on the worker heartbeat and on claim. Leases it
+already holds stay valid, as the [spec](specs/remote-transcription-workers.md)
+requires: it may still heartbeat, complete or fail those jobs. `disable` prints
+how many running leases the worker keeps, so a deploy drain waits until that
+reaches zero (`list` shows `running=0/…`). A worker ID that is configured but
+has never sent a heartbeat can be disabled too; its first heartbeat is then
+rejected. Unknown IDs are refused.
+
+Superusers also see a read-only "Workers" panel on the operator page with the
+sums only (workers, enabled, disabled, stale or never seen, running, and the
+24-hour outcomes). Staff operators without superuser rights do not see it.
+
 Operational note: the application endpoints still require worker auth, and the
 macmini/Traefik edge always blocks `/v1/internal/*` on the public routes. The
 optional private worker route (`voxhelm_ingress_internal_api_enabled` in the

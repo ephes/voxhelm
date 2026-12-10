@@ -308,7 +308,16 @@
           </article>
         </div>
 
-        <aside class="panel">
+        <aside class="stack">
+          {% if worker_totals %}
+            <section class="panel" data-worker-totals>
+              <h3>Workers</h3>
+              <p class="meta">{{ worker_totals.workers }} known · {{ worker_totals.enabled }} enabled · {{ worker_totals.disabled }} disabled · {{ worker_totals.stale }} stale or never seen</p>
+              <p class="meta">{{ worker_totals.running }} running · last 24 h: {{ worker_totals.succeeded_24h }} succeeded, {{ worker_totals.failed_24h }} failed</p>
+              <p class="hint">Details: <code>manage.py remote_workers list</code></p>
+            </section>
+          {% endif %}
+          <div class="panel">
           <h3>Recent Transcripts</h3>
           <div class="recent-list">
             {% for job in recent_jobs %}
@@ -324,6 +333,7 @@
             {% empty %}
               <p class="empty">No recent transcripts for this operator.</p>
             {% endfor %}
+          </div>
           </div>
         </aside>
       </section>

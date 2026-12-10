@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `manage.py remote_workers list|disable|enable` on the control plane. `list` shows each stored or configured worker with its status (`disabled`, `busy`, `never-seen`, `stale` after `VOXHELM_REMOTE_WORKER_BALANCE_PEER_FRESH_SECONDS`, `ok`), host, last heartbeat age, active leases against its concurrency, and its succeeded and failed jobs of the last 24 hours; it is bounded by `--limit` and never prints tokens. `disable` and `enable` are idempotent; a disabled worker gets HTTP 403 on heartbeat and claim but keeps its running leases, and `disable` says how many. Superusers see the sums in a read-only "Workers" panel on the operator page.
 - Update deployment documentation for ops-deploy, the Atlas and Studio pull workers, and RustFS artifact storage. Archive the November round handoff notes under `docs/archive/`.
 
 - Show failed, canceled and expired operator jobs as such instead of "not finished yet": a failed job shows its error, shortened to 500 characters. The selected job shows its start and finish times and, for remote jobs, the worker's last progress; while it is queued or running, a `GET` of the operator page reloads it about every 15 seconds with JavaScript, and offers a reload link without it. The recent list shows creation times and marks the selected job.

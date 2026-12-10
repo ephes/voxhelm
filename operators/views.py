@@ -30,6 +30,7 @@ from jobs.services import (
     create_job_from_payload_for_actor,
     create_operator_sync_transcription,
 )
+from jobs.worker_admin import worker_totals
 from transcriptions.errors import ApiError
 from transcriptions.input_media import (
     detect_suffix,
@@ -126,6 +127,8 @@ def operator_home(request: HttpRequest) -> HttpResponse:
         "selected_job_error": build_error_summary(selected_job),
         "selected_job_progress": build_worker_progress(selected_job),
         "recent_jobs": recent_jobs,
+        # Superusers see read-only worker sums; staff operators see none of it.
+        "worker_totals": worker_totals() if request.user.is_superuser else None,
         # Only a plain GET reloads itself: a POST that re-renders the form keeps its errors.
         "auto_refresh_seconds": (
             OPERATOR_AUTO_REFRESH_SECONDS
