@@ -12,10 +12,10 @@
 ## Remote transcription workers / `atlas.local`
 
 Concept added on 2026-05-30: [`specs/remote-transcription-workers.md`](specs/remote-transcription-workers.md).
-Option B is accepted for the next slice: `studio` remains the Voxhelm control plane, and `atlas.local` connects
+Option B is deployed: `studio` remains the Voxhelm control plane, and `atlas.local` connects
 outbound over an internal HTTP pull-worker API to claim leased batch transcription jobs, run local STT, upload
 artifacts, and report results without changing producer-facing APIs. The implementation uses a remote-only
-transcription queue and MinIO-backed artifact manifests from trusted workers. Goal completion requires a real
+transcription queue and accepts manifests for artifacts uploaded by trusted workers to RustFS (S3). Goal completion requires a real
 production python-podcast known-speaker diarized transcript to execute on `atlas.local`.
 Server-side control-plane endpoints and remote dispatch mode are implemented as
 of 2026-05-30, and the checkout-runnable `voxhelm-remote-worker` command is
@@ -88,16 +88,13 @@ proof below remains open.
   populates the django-cast `Transcript.speakers` sidecar, clears the known-speaker quality bar, and leaves artifacts
   retrievable through normal Voxhelm job artifact URLs.
 
-### `atlas.local` readiness checks
+### Atlas worker qualification
 
-Summary of RW-2 in `specs/remote-transcription-workers.md`:
-
-- [ ] Verify `atlas.local` can reach Voxhelm on `studio` over the private network.
-- [ ] Verify `atlas.local` can reach MinIO/S3 for trusted worker artifact upload.
-- [ ] Verify `ffmpeg` and at least one STT backend/model locally on `atlas.local`.
-- [ ] Verify pyannote/wespeaker or the chosen hybrid postprocessor path for known-speaker jobs.
-- [ ] Record a short and long transcription smoke-test baseline on `atlas.local` before implementing the worker API.
-- [ ] Decide manual worker start/stop command and log location for the future remote worker process.
+Atlas completed pyinfra worker qualification on 2026-11-08. The original RW-2
+checklist in [the worker design](specs/remote-transcription-workers.md) predates
+the deployed worker API. The supervised LaunchDaemon and log locations are
+documented in [ops-control’s worker runbook](https://github.com/ephes/ops-control/blob/main/docs/VOXHELM.md#remote-worker-operations).
+The python-podcast known-speaker validation remains open above.
 
 ## C13 follow-up: bounded inference slots (D-24)
 

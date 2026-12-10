@@ -712,7 +712,7 @@ The operator UI at `/` is meant to be reached through the private Traefik HTTPS
 ingress, which forwards `X-Forwarded-Proto: https`.
 
 - **Secret key:** `DJANGO_SECRET_KEY` must be set unless `DJANGO_DEBUG=true`;
-  startup fails closed otherwise. The ops-library `voxhelm_deploy` role writes it
+  startup fails closed otherwise. The ops-deploy `voxhelm` service writes it
   to `voxhelm.env`. The remote worker defaults it to a fixed local value because
   it serves no sessions.
 - **Secure cookies:** the session and CSRF cookies carry `Secure` (and the
@@ -721,9 +721,8 @@ ingress, which forwards `X-Forwarded-Proto: https`.
   directly at `http://<host>:8787` stops working. Use the HTTPS ingress, or set
   `VOXHELM_SECURE_COOKIES=false` deliberately if plain-HTTP LAN login is needed.
 - **Framing:** every response sends `X-Frame-Options: DENY`, including on the
-  direct backend port. The ops-library Traefik headers middleware replaces it
-  with its own `customFrameOptionsValue`, which is `DENY` as well (ops-library
-  2.31.18 or later).
+  direct backend port. On macmini, the `voxhelm-headers` middleware in the ops-deploy
+  Voxhelm ingress sets `customFrameOptionsValue: DENY`.
 - **Login throttle:** `VOXHELM_LOGIN_MAX_FAILURES` (default 5) bounds completed
   failures plus in-flight password checks for each client address and username.
   Admission reserves both budgets before authentication; exhausted budgets return
@@ -1685,17 +1684,18 @@ sidecar under the claimed attempt prefix, then posts the completion manifest.
 
 Operational note: the application endpoints still require worker auth, and the
 macmini/Traefik edge also blocks `/v1/internal/*` on public routes unless a
-deliberately private worker route is configured (ops-library
-`voxhelm_ingress_deploy`, `voxhelm_ingress_internal_api_enabled`).
+private worker route is enabled with `voxhelm_ingress_internal_api_enabled`
+in the ops-deploy Voxhelm ingress. That route uses its own source allowlist.
 
 Current implementation status: the studio control plane runs in `remote_pull`
 mode, and `voxhelm` is published to PyPI and installable as a `uv` tool
 (`uv tool install "voxhelm[diarization]"`). Two `voxhelm-remote-worker`
 instances, on `atlas` and on `studio`, run a pinned PyPI release as the system
 LaunchDaemon `de.wersdoerfer.voxhelm-remote-worker` (`RunAtLoad`, `KeepAlive`),
-installed by the ops-library `voxhelm_remote_worker_deploy` role. The
-macmini/Traefik edge blocks `/v1/internal/*`. The production python-podcast
-proof ([BACKLOG.md](BACKLOG.md)) remains follow-up work.
+installed by the ops-deploy `voxhelm_remote_worker` service. For worker updates,
+follow the drain, install and re-enable procedure in the
+[ops-control runbook](https://github.com/ephes/ops-control/blob/main/docs/VOXHELM.md#remote-worker-operations).
+The production python-podcast known-speaker proof remains open in the [backlog](BACKLOG.md).
 
 ## Wyoming STT
 
@@ -1904,7 +1904,7 @@ directory. New code counts a leftover `holder.json` as a non-interactive holder
 until it is released or reclaimed; old code does not see `holders/`, so during
 the seconds in which the three launchd services restart one after another the
 bound can be exceeded by one holder. Restart all three services in one deploy
-run (the ops-library role does).
+run through ops-control (`just deploy-one voxhelm macstudio`).
 
 ## Experimental WhisperKit Backend
 

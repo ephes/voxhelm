@@ -1,24 +1,11 @@
 # Voxhelm Specs Map
 
-Current implementation and research snapshot as of 2026-05-27:
+## Deployment and implementation status (2026-12-10)
 
-- M1a, M1b, and the current M1c consumer slices are implemented and deployed.
-- M2 Home Assistant voice wiring is implemented: Voxhelm now runs a Wyoming sidecar on `studio`, Home Assistant can use Voxhelm STT/TTS through Assist pipelines, and area-registry aliases can be managed from deploy config.
-- The core M3 service/runtime slice is implemented: Piper-backed TTS, `POST /v1/audio/speech`, and batch `synthesize` jobs are live in Voxhelm.
-- The post-M3 operator transcript follow-on is also implemented: Voxhelm now ships the session-authenticated operator UI at `/`, mixed sync/batch operator routing, and server-owned `dote` / `podlove` transcript artifacts.
-- The live production shape is a Django HTTP process plus a Django Tasks worker and a Wyoming STT/TTS sidecar on `studio`, with private HTTPS ingress on `macmini` at `https://voxhelm.home.xn--wersdrfer-47a.de`.
-- Implemented endpoints: `GET /v1/health`, `POST /v1/audio/transcriptions`, `POST /v1/audio/speech`, `POST /v1/jobs`, `GET /v1/jobs/{id}`, `DELETE /v1/jobs/{id}` (finished profile jobs only, D-26), and `GET /v1/jobs/{id}/artifacts/{name}`.
-- Implemented sync STT contract: bearer auth, multipart upload, JSON URL mode, accepted models `gpt-4o-mini-transcribe` and `whisper-1`, plus the explicit `whisperkit` opt-in path when that backend is enabled, and response formats `json`, `text`, `verbose_json`, and `vtt`.
-- Implemented TTS contract: Piper-backed synchronous speech generation plus batch `synthesize` jobs with artifact storage.
-- Implemented batch contract: persisted jobs and artifacts, Django Tasks internal execution, idempotent `task_ref` handling, video-to-audio extraction, artifact download through the Voxhelm HTTP proxy, and canonical batch transcript artifacts for `json`, `text`, `vtt`, `dote`, and `podlove`.
-- Implemented C21 first speaker-output slice: batch `transcribe` jobs can opt into `diarization.enabled=true`; Voxhelm applies generic `Speaker N` labels to transcript segments when the diarization backend returns turns, fills verbose JSON/DOTe/Podlove speaker fields, and leaves WebVTT unchanged.
-- Current diarization quality findings are captured in [`diarization-quality-research.md`](./diarization-quality-research.md): the DjangoCon Europe 2025 four-speaker mono podcast failure appears to be an acoustic clustering failure, local FLAC tracks are unreliable as direct timing labels without mastered-timeline alignment but strong as voiceprint references, and the recommended path is pyannote as baseline/fallback plus bad-diarization diagnostics, exclusive-turn alignment, and a known-speaker postprocessor for episodes with contributor reference clips.
-- The design for naming short segments (unnamed or misattributed interjections in known-speaker transcripts) is in [`../docs/design/diarization-quality.md`](../docs/design/diarization-quality.md): measurements on Django Chat and python-podcast, the chosen episode-voiceprint pass, the evaluation harness and the implementation slices. It is a design, not yet implemented.
-- The same-epic `django-cast` consumer cleanup is now complete: it requests and persists Voxhelm-owned `podlove`, `dote`, and `vtt` artifacts directly instead of converting `dote` / `podlove` locally.
-- Production artifact storage is MinIO-backed via the S3-compatible `VOXHELM_ARTIFACT_*` env vars, using bucket `voxhelm`.
-- Archive-compatible sync transcription, live batch jobs, direct Home Assistant STT, and the restored production debug-logging default have all been validated against the deployed service.
-- Remaining planned work is narrower now: remote transcription workers starting with `atlas.local`, an async Wagtail transcript-completion follow-on for `python-podcast` / `django-cast`, a large-media batch-input follow-on so consumers do not need their own chunking/transcoding logic, operational work beyond the current `whisper.cpp` + `mlx-whisper` STT set plus the experimental non-default WhisperKit path, C21 diarization backend quality/runtime validation and named-speaker follow-ons, Archive article-audio consumer follow-on, and M4/OpenClaw.
-- The STT benchmark spike was re-run on `studio`, and the current source of truth is [`2026-03-13_whisperkit_re_evaluation_studio.md`](./2026-03-13_whisperkit_re_evaluation_studio.md). The revised evidence keeps `whisper.cpp` as the deployed default for now, but WhisperKit is no longer merely provisional: on the tuned `studio` path it is now a real follow-on candidate, with GPU stability caveats.
+- `studio` hosts the Django API, operator UI, Django Tasks worker and Wyoming STT/TTS sidecar. Private HTTPS ingress runs on `macmini`. In production, batch transcription uses `remote_pull`. The workers on `atlas` and `studio` claim jobs from the control plane and upload artifacts to the `voxhelm` bucket on RustFS. See the [worker contract and setup](../README.md#remote-pull-transcription-workers) and the [ops-control runbook](https://github.com/ephes/ops-control/blob/main/docs/VOXHELM.md).
+- The API supports synchronous transcription and speech synthesis, staged uploads, batch jobs and transcript downloads. The [application README](../README.md) describes the deployed topology and the API available in this checkout.
+- Known-speaker processing is implemented. The end-to-end production proof still requires a python-podcast job claimed by Atlas, a populated django-cast speaker sidecar, reviewed speaker quality and downloadable artifacts. See the [implementation backlog](../BACKLOG.md#implementation-backlog).
+- The [diarization research](diarization-quality-research.md) records the original clustering problem. The [short-segment design and qualification results](../docs/design/diarization-quality.md) cover the subsequent implementation and its remaining quality limits.
 
 This directory currently contains both the original PRD and the planning package derived from it. The goal of this file is to make the document stack explicit, so readers know:
 
@@ -38,7 +25,7 @@ Read the documents in this order:
 3. [`decision-log.md`](./decision-log.md)
    The decision register: open or recently resolved choices, available options, recommended default, and blocker status.
 4. [`remote-transcription-workers.md`](./remote-transcription-workers.md)
-   Accepted Option B implementation concept for adding `atlas.local` and later machines as trusted HTTP pull-workers for batch transcription, including the production known-speaker validation goal.
+   Accepted Option B design for the deployed HTTP pull-workers and the production known-speaker validation goal.
 5. [`diarization-quality-research.md`](./diarization-quality-research.md)
    Current quality research for podcast speaker diarization, including the known four-speaker merge failure, pyannote tuning options, separated-track constraints, and recommended experiments.
 6. [`milestones.md`](./milestones.md)
