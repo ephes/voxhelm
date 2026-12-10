@@ -309,3 +309,18 @@ def test_missing_ffprobe_writes_a_failed_report(setup, monkeypatch):
     assert report["summary"]["failures"] == [
         "window runtime unavailable: ffprobe binary 'ffprobe' was not found in PATH."
     ]
+
+
+def test_out_symlink_inside_the_research_directory_is_refused(setup, tmp_path):
+    _, _, calls = setup
+    research = tmp_path / "research"
+    (research / "out" / "edges.json").write_text("[]")
+    link = research / "out" / "report.json"
+    link.symlink_to(tmp_path / "elsewhere.json")
+    manifest = tmp_path / "m.json"
+    manifest.write_text(json.dumps({"ep1": {"path": "x"}}))
+    with pytest.raises(SystemExit) as raised:
+        compare.main(["--manifest", str(manifest), "--research", str(research), "--out", str(link)])
+    assert raised.value.code == 2
+    assert calls == []
+    assert link.is_symlink()

@@ -210,7 +210,7 @@ def publish(
     The report replaces the ``out`` entry atomically instead of writing through it, so an
     ``out`` linked to another file (a research window, say) never changes that file.
     """
-    handle, temporary = tempfile.mkstemp(prefix=f".{out.name}.", dir=out.parent)
+    handle, temporary = tempfile.mkstemp(prefix=".chapter-windows-compare-", dir=out.parent)
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             json.dump({"summary": summary, "episodes": episodes}, stream, indent=1)
@@ -244,7 +244,10 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [key for key in keys if key not in manifest]
     if unknown:
         parser.error(f"keys not in the manifest: {', '.join(unknown)}")
-    if args.out.resolve().is_relative_to(args.research.resolve()):
+    research = args.research.resolve()
+    # Both the entry the report replaces and the file a link there points to.
+    entry = args.out.parent.resolve() / args.out.name
+    if entry.is_relative_to(research) or args.out.resolve().is_relative_to(research):
         parser.error("--out must not be inside the research directory")
     try:
         executable, model_path = resolve_window_runtime()
