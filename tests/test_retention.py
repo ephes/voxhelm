@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from datetime import timedelta
 from io import StringIO
@@ -17,7 +18,7 @@ from jobs.artifacts import (
     current_artifact_store_identity,
     get_artifact_store,
 )
-from jobs.models import Job, JobArtifact, PendingArtifactDeletion, StagedMedia
+from jobs.models import Job, JobArtifact, PendingArtifactDeletion, RetentionProgress, StagedMedia
 from jobs.retention import (
     drain_pending_artifact_deletions,
     expired_job_metadata,
@@ -250,6 +251,84 @@ def test_failed_object_deletion_keeps_row_and_fails_command(settings, monkeypatc
 
     assert JobArtifact.objects.filter(pk=source.pk).exists()
     assert object_path(settings, source).exists()
+
+
+@pytest.mark.django_db
+def test_json_preview_and_delete_continue_bounded_batches(settings):
+    settings.VOXHELM_SOURCE_ARTIFACT_RETENTION_SECONDS = 60
+    job = make_job(state=Job.State.SUCCEEDED, finished_ago=timedelta(hours=1))
+    sources = [
+        make_artifact(job, name=name, kind=JobArtifact.Kind.SOURCE)
+        for name in ("first.mp3", "second.mp3")
+    ]
+    first, second = sorted(sources, key=lambda source: source.pk)
+    progress = RetentionProgress.objects.create(name="job-artifacts", cursor={"artifacts": None})
+
+    def batch(*args):
+        out = StringIO()
+        call_command("prune_job_artifacts", "--format", "json", *args, batch_size=1, stdout=out)
+        return json.loads(out.getvalue())
+
+    preview = batch("--dry-run")
+    assert preview["mode"] == "dry-run"
+    assert preview["cursor_status"] == "preview"
+    assert preview["next_cursor"]["artifacts"] == str(first.pk)
+    continuation = batch("--dry-run", "--cursor", json.dumps(preview["next_cursor"]))
+    assert continuation["next_cursor"] == {}
+    assert continuation["phases"]["artifacts"]["deleted"] == 1
+    progress.refresh_from_db()
+    assert progress.cursor == {"artifacts": None}
+    assert progress.generation == 0
+    assert all(object_path(settings, source).exists() for source in sources)
+    assert JobArtifact.objects.count() == 2
+
+    receipt = batch("--cursor", "{}")
+    assert receipt["mode"] == "delete"
+    assert receipt["cursor_status"] == "saved"
+    assert receipt["failed"] == 0
+    assert receipt["phases"]["artifacts"] == {"deleted": 1, "bytes": 7, "failed": 0, "refused": 0}
+    progress.refresh_from_db()
+    assert progress.cursor == receipt["next_cursor"] == preview["next_cursor"]
+    assert not object_path(settings, first).exists()
+    assert object_path(settings, second).exists()
+    assert batch()["next_cursor"] == {}
+    assert not object_path(settings, second).exists()
+
+
+@pytest.mark.django_db
+def test_json_partial_failure_reports_counts_only(settings, monkeypatch):
+    settings.VOXHELM_SOURCE_ARTIFACT_RETENTION_SECONDS = 60
+    job = make_job(state=Job.State.SUCCEEDED, finished_ago=timedelta(hours=1))
+    for name in ("ok.mp3", "retry.mp3"):
+        make_artifact(job, name=name, kind=JobArtifact.Kind.SOURCE)
+    PendingArtifactDeletion.objects.create(
+        job_id=job.pk, kind="source", storage_backend="filesystem", storage_key="foreign/path.mp3"
+    )
+    delete = FilesystemArtifactStore.delete
+
+    def selective_delete(self, *, key):
+        if key.endswith("retry.mp3"):
+            raise OSError("storage unavailable")
+        delete(self, key=key)
+
+    monkeypatch.setattr(FilesystemArtifactStore, "delete", selective_delete)
+    out = StringIO()
+    with pytest.raises(CommandError, match="Could not delete 1") as error:
+        call_command("prune_job_artifacts", "--format", "json", stdout=out)
+    assert error.value.returncode != 0
+    assert json.loads(out.getvalue()) == {
+        "mode": "delete",
+        "cursor_status": "saved",
+        "next_cursor": {},
+        "failed": 1,
+        "phases": {
+            "artifacts": {"deleted": 1, "bytes": 7, "refused": 0, "failed": 1},
+            "pending": {"deleted": 0, "refused": 1, "failed": 0},
+            "prefixes": {"deleted": 0, "refused": 0, "failed": 0},
+            "staged": {"deleted": 0, "refused": 0, "failed": 0},
+            "jobs": {"deleted": 0},
+        },
+    }
 
 
 @pytest.mark.django_db

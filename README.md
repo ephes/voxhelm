@@ -1045,6 +1045,24 @@ A dry run starts at `{}`, uses the same limits and never updates saved progress;
 cursor to a deleting run. Each prefix still lists its own objects for the existing
 all-objects allowlist check. A sweep can leave newly eligible job rows for the next sweep.
 
+Use `--format json` for one compact batch receipt on stdout. In `mode: dry-run`,
+the deletion counts and artifact bytes are projections. Each phase reports its
+own counts. Refused objects stay in place. Storage failures count toward
+`failed` and give a nonzero exit status after the receipt is written.
+
+To preview the next batch, pass the nonempty `next_cursor` to another dry run:
+
+```bash
+uv run python manage.py prune_job_artifacts --dry-run --format json > preview.json
+cursor=$(jq -ce '.next_cursor | select(length > 0)' preview.json) &&
+  uv run python manage.py prune_job_artifacts --dry-run --format json --cursor "$cursor"
+```
+
+An empty cursor ends this sweep. The receipt's `cursor_status` is `preview` for
+a dry run, `saved` when this batch published its cursor, or `superseded` when
+another run advanced shared progress first. To continue a deleting run, omit
+`--cursor` so the command uses the latest saved progress.
+
 ### Job artifact retention (D-09)
 
 Every batch transcription job keeps a job-owned copy of its input (`source`

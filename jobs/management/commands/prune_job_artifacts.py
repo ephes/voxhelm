@@ -7,7 +7,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db.models import F
 
 from jobs.models import RetentionProgress
-from jobs.retention import prune_job_artifacts, validate_prune_options
+from jobs.retention import PruneResult, prune_job_artifacts, validate_prune_options
 
 
 class Command(BaseCommand):
@@ -24,6 +24,7 @@ class Command(BaseCommand):
     )
 
     def add_arguments(self, parser) -> None:
+        parser.add_argument("--format", choices=("text", "json"), default="text")
         parser.add_argument(
             "--batch-size",
             type=int,
@@ -55,16 +56,65 @@ class Command(BaseCommand):
             result = prune_job_artifacts(dry_run=dry_run, batch_size=batch_size, cursor=cursor)
         except (ValueError, TypeError) as exc:
             raise CommandError(str(exc)) from exc
+        cursor_status = "preview"
         if not dry_run:
             assert progress is not None
             published = RetentionProgress.objects.filter(
                 pk=progress.pk, generation=progress.generation
             ).update(cursor=result.next_cursor, generation=F("generation") + 1)
-            if not published:
+            cursor_status = "saved" if published else "superseded"
+        failed = (
+            len(result.failed)
+            + result.pending_failed
+            + result.attempt_prefixes_failed
+            + result.staged_failed
+        )
+        if options["format"] == "json":
+            receipt = {
+                "mode": "dry-run" if dry_run else "delete",
+                "phases": {
+                    "artifacts": {
+                        "deleted": len(result.deleted),
+                        "bytes": sum(artifact.size_bytes for artifact in result.deleted),
+                        "refused": len(result.refused),
+                        "failed": len(result.failed),
+                    },
+                    "pending": {
+                        "deleted": result.pending_deleted,
+                        "refused": result.pending_refused,
+                        "failed": result.pending_failed,
+                    },
+                    "prefixes": {
+                        "deleted": result.attempt_prefixes_deleted,
+                        "refused": result.attempt_prefixes_refused,
+                        "failed": result.attempt_prefixes_failed,
+                    },
+                    "staged": {
+                        "deleted": result.staged_deleted,
+                        "refused": result.staged_refused,
+                        "failed": result.staged_failed,
+                    },
+                    "jobs": {"deleted": len(result.jobs_deleted)},
+                },
+                "failed": failed,
+                "next_cursor": result.next_cursor,
+                "cursor_status": cursor_status,
+            }
+            self.stdout.write(json.dumps(receipt, separators=(",", ":")))
+        else:
+            if cursor_status == "superseded":
                 self.stdout.write(
                     "Shared cursor changed concurrently; this run's continuation was not saved. "
                     "Retry without --cursor to resume the current sweep."
                 )
+            self.write_text(result, dry_run)
+        if failed:
+            raise CommandError(
+                f"Could not delete {failed} object(s) or attempt prefix(es); "
+                "they stay recorded for the next run."
+            )
+
+    def write_text(self, result: PruneResult, dry_run: bool) -> None:
         self.stdout.write("Resume cursor: " + json.dumps(result.next_cursor, sort_keys=True))
         verb = "Would delete" if dry_run else "Deleted"
         for artifact in result.deleted:
@@ -131,14 +181,3 @@ class Command(BaseCommand):
             + (f"{retention}s" if retention else "disabled")
             + ")."
         )
-        failed = (
-            len(result.failed)
-            + result.pending_failed
-            + result.attempt_prefixes_failed
-            + result.staged_failed
-        )
-        if failed:
-            raise CommandError(
-                f"Could not delete {failed} object(s) or attempt prefix(es); "
-                "they stay recorded for the next run."
-            )
