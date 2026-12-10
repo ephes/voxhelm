@@ -1723,8 +1723,9 @@ how many running leases the worker keeps, so a deploy drain waits until that
 reaches zero (`list` shows `running=0/…`). A worker ID that is configured but
 has never sent a heartbeat can be disabled too; its first heartbeat is then
 rejected. Unknown IDs are refused. For a stored worker without a token in
-`VOXHELM_WORKER_TOKENS` both commands add a note: such a worker gets HTTP 401
-on every request, whatever its enabled flag says. Worker IDs are printed in
+`VOXHELM_WORKER_TOKENS` both commands still change the flag, but say instead of
+the 403 or claim hint that the worker gets HTTP 401 on every request, whatever
+its enabled flag says, and so cannot settle its leases either. Worker IDs are printed in
 full; only the host is cut.
 
 Superusers also see a read-only "Workers" panel on the operator page with the

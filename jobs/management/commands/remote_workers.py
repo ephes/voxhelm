@@ -115,28 +115,27 @@ class Command(BaseCommand):
                 "VOXHELM_WORKER_TOKENS."
             ) from exc
         name = display_text(worker_id)
-        if enabled:
-            if result.changed:
-                self.stdout.write(f"Worker {name} enabled; it may heartbeat and claim again.")
-            elif result.row_exists:
-                self.stdout.write(f"Worker {name} was already enabled; nothing changed.")
-            else:
-                self.stdout.write(
-                    f"Worker {name} has not sent a heartbeat yet and is enabled; nothing changed."
-                )
+        state = "enabled" if enabled else "disabled"
+        if result.changed:
+            self.stdout.write(f"Worker {name} {state}.")
+        elif result.row_exists:
+            self.stdout.write(f"Worker {name} was already {state}; nothing changed.")
         else:
-            if result.changed:
-                self.stdout.write(
-                    f"Worker {name} disabled; its worker heartbeats and claims now get HTTP 403."
-                )
-            else:
-                self.stdout.write(f"Worker {name} was already disabled; nothing changed.")
             self.stdout.write(
-                f"Running leases kept: {result.running}. The worker may still heartbeat, "
-                "complete or fail them; disabling never revokes a lease."
+                f"Worker {name} has not sent a heartbeat yet and is enabled; nothing changed."
             )
         if not result.token_configured:
             self.stdout.write(
-                f"Note: VOXHELM_WORKER_TOKENS has no token for {name}, so every request of "
-                "this worker gets HTTP 401 whatever its enabled flag says."
+                f"VOXHELM_WORKER_TOKENS has no token for {name}: every request of this worker "
+                "gets HTTP 401 whatever its enabled flag says, so it can neither heartbeat, "
+                "claim nor settle leases."
             )
+        elif enabled:
+            self.stdout.write("It may send worker heartbeats and claim jobs.")
+        else:
+            self.stdout.write(
+                "Its worker heartbeats and claims get HTTP 403. It may still heartbeat, "
+                "complete or fail the jobs it holds; disabling never revokes a lease."
+            )
+        if not enabled:
+            self.stdout.write(f"Running leases kept: {result.running}.")

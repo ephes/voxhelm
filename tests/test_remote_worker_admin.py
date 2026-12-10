@@ -115,7 +115,8 @@ def test_disabled_worker_gets_403_but_finishes_its_lease(client, settings):
 
     output = run("disable", "atlas")
 
-    assert "Worker atlas disabled" in output
+    assert "Worker atlas disabled." in output
+    assert "Its worker heartbeats and claims get HTTP 403." in output
     assert "Running leases kept: 1." in output
     assert "Worker atlas was already disabled; nothing changed." in run("disable", "atlas")
     assert worker_heartbeat(client).status_code == 403
@@ -226,8 +227,12 @@ def test_worker_without_token_and_long_ids_are_reported_exactly(settings):
 
     output = run("disable", "retired")
 
-    assert "Worker retired disabled" in output
-    assert "has no token for retired, so every request of this worker gets HTTP 401" in output
+    assert "Worker retired disabled." in output
+    assert "has no token for retired: every request of this worker gets HTTP 401" in output
+    assert "403" not in output
+    enable_output = run("enable", "retired")
+    assert "HTTP 401" in enable_output
+    assert "claim jobs" not in enable_output
     listing = run("list")
     assert f"\n{long_a}  " in listing
     assert f"\n{long_b}  " in listing
