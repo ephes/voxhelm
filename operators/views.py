@@ -112,7 +112,8 @@ def operator_home(request: HttpRequest) -> HttpResponse:
 
     jobs = Job.objects.filter(operator=operator, job_type=Job.JobType.TRANSCRIBE)
     state = request.GET.get("state", "")
-    search = request.GET.get("q", "").strip()[:128]
+    # Strip after truncating too, so the query carried in links filters the same way.
+    search = request.GET.get("q", "").strip()[:128].strip()
     history = jobs
     params = QueryDict(mutable=True)
     if state in Job.State.values:

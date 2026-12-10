@@ -1105,3 +1105,5 @@ def test_history_pages_search_and_selection(client, staff_operator):
     response = client.get("/", {"q": "x" * 140, "page": "bogus", "state": "bogus"})
     assert response.context["history_page"].number == 1
     assert response.context["history_params"].dict() == {"q": "x" * 128}
+    response = client.get("/", {"q": "x" * 127 + " y"})
+    assert response.context["history_params"].dict() == {"q": "x" * 127}
