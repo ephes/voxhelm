@@ -17,9 +17,13 @@ so a capital at the start of the match carries over ("Merchen" becomes
 written ("E-Merge => emerge" keeps the project name lowercase). A spelling
 that ends with a period ("Voice Inc.") gives the period back when it also ends
 the sentence: at the end of the text, before closing punctuation (a quote or
-bracket) or before an uppercase letter. ``text`` is authoritative: segments
-get the same rules one by one, so a spelling split across two segments (a
-sentence boundary inside "Merch Request") is replaced in ``text`` only.
+bracket, but not "Inc.'s") or before an uppercase letter. A combining mark or
+a zero-width joiner next to a spelling makes it part of a longer word.
+
+``text`` is authoritative: each segment gets the same rules on its own, so a
+spelling split across two segments (a sentence boundary inside "Merch
+Request") is replaced in ``text`` only, and ``X-Voxhelm-Replacements`` counts
+the replacements in ``text``.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -51,7 +56,9 @@ class ReplacementRule:
 class Replacements:
     rules: tuple[ReplacementRule, ...]
     pattern: re.Pattern[str] | None
-    # casefolded spelling -> (replacement, whether a leading capital carries over)
+    # One named group per spelling: group name -> (replacement, whether a
+    # leading capital carries over). The regex decides what matched, so case
+    # equivalence is the regex's alone.
     targets: dict[str, tuple[str, bool]]
 
     def apply(self, text: str) -> tuple[str, int]:
@@ -63,9 +70,8 @@ class Replacements:
         def substitute(match: re.Match[str]) -> str:
             nonlocal count
             found = match.group(0)
-            if _in_word(text, match.start(), match.end()):
-                return found
-            replacement, carries_capital = self.targets.get(_key(found), (found, False))
+            assert match.lastgroup is not None
+            replacement, carries_capital = self.targets[match.lastgroup]
             if carries_capital and found[:1].isupper():
                 replacement = replacement[:1].upper() + replacement[1:]
             if replacement == found:
@@ -80,16 +86,25 @@ class Replacements:
 
 
 def _key(spelling: str) -> str:
-    # lower(), not casefold(): it must agree with re.IGNORECASE, which does not
-    # equate "ß" with "SS".
+    """Duplicate detection only; matching is the regex's IGNORECASE."""
     return " ".join(spelling.split()).lower()
 
 
-def _in_word(text: str, start: int, end: int) -> bool:
-    """A combining mark next to the match makes it part of a longer word
-    (decomposed "Café" is "Cafe" plus U+0301); the regex boundary misses it."""
-    return (end < len(text) and unicodedata.category(text[end]).startswith("M")) or (
-        start > 0 and unicodedata.category(text[start - 1]).startswith("M")
+@cache
+def _word_continuation_class() -> str:
+    """Characters that continue a word besides ``\\w``: combining marks (a
+    decomposed "é" is "e" plus U+0301) and format controls such as the
+    zero-width joiners inside Persian or Indic words."""
+    ranges: list[tuple[int, int]] = []
+    for code in range(0x110000):
+        if unicodedata.category(chr(code))[0] == "M" or unicodedata.category(chr(code)) == "Cf":
+            if ranges and ranges[-1][1] == code - 1:
+                ranges[-1] = (ranges[-1][0], code)
+            else:
+                ranges.append((code, code))
+    return "".join(
+        re.escape(chr(low)) if low == high else f"{re.escape(chr(low))}-{re.escape(chr(high))}"
+        for low, high in ranges
     )
 
 
@@ -100,7 +115,8 @@ CLOSING_PUNCTUATION = "\"'”’“‘»«)]}"
 def _ends_sentence(text: str, end: int) -> bool:
     rest = text[end:]
     if rest[:1] and rest[0] in CLOSING_PUNCTUATION:
-        return True
+        # A closing mark, unless a letter follows it ("Inc.'s" is a possessive).
+        return not (rest[1:2] and rest[1].isalnum())
     stripped = rest.lstrip()
     if not stripped:
         return True
@@ -138,27 +154,26 @@ def parse_rules(source: str) -> tuple[ReplacementRule, ...]:
 
 
 def compile_rules(rules: tuple[ReplacementRule, ...]) -> Replacements:
-    targets = {
-        _key(original): (
-            rule.replacement,
-            original.islower() and rule.replacement.islower(),
-        )
-        for rule in rules
-        for original in rule.originals
-    }
-    if not targets:
-        return Replacements(rules=rules, pattern=None, targets={})
     # Longest first, so "Merch Request" wins over a shorter spelling at the same place.
     spellings = sorted(
-        {" ".join(original.split()) for rule in rules for original in rule.originals},
-        key=lambda spelling: (-len(spelling), spelling),
+        ((original, rule) for rule in rules for original in rule.originals),
+        key=lambda item: (-len(item[0]), item[0]),
     )
-    alternatives = "|".join(
-        r"\s+".join(re.escape(word) for word in spelling.split(" ")) for spelling in spellings
-    )
-    # Whole words only: no word character (letters incl. umlauts, digits, "_")
-    # directly before or after the match.
-    pattern = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)", re.IGNORECASE)
+    if not spellings:
+        return Replacements(rules=rules, pattern=None, targets={})
+    targets: dict[str, tuple[str, bool]] = {}
+    alternatives: list[str] = []
+    for index, (spelling, rule) in enumerate(spellings):
+        name = f"s{index}"
+        targets[name] = (rule.replacement, spelling.islower() and rule.replacement.islower())
+        words = r"\s+".join(re.escape(word) for word in spelling.split(" "))
+        alternatives.append(f"(?P<{name}>{words})")
+    # Whole words only: nothing that continues a word (a letter, digit, "_", a
+    # combining mark or a joiner) directly before or after the match. Checked
+    # inside the regex, so a shorter spelling still matches where a longer one
+    # would end inside a word.
+    word = rf"\w{_word_continuation_class()}"
+    pattern = re.compile(rf"(?<![{word}])(?:{'|'.join(alternatives)})(?![{word}])", re.IGNORECASE)
     return Replacements(rules=rules, pattern=pattern, targets=targets)
 
 

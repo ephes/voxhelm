@@ -105,6 +105,25 @@ def test_a_combining_mark_keeps_the_match_inside_the_word() -> None:
     assert replacements.apply("Cafe noir") == ("Bar noir", 1)
 
 
+def test_a_joiner_keeps_the_match_inside_the_word() -> None:
+    replacements = rules("\u0645\u06cc => x")
+    word = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
+    assert replacements.apply(word) == (word, 0)
+
+
+def test_a_shorter_spelling_still_matches_where_a_longer_one_ends_in_a_word() -> None:
+    replacements = rules("Open => Start\nOpen Cafe => Shop")
+    assert replacements.apply("Open Cafe\u0301") == ("Start Cafe\u0301", 1)
+
+
+def test_case_variants_follow_the_matcher() -> None:
+    assert rules("\u03a3 => Sigma").apply("\u03c3 \u03c2 \u03a3") == ("Sigma Sigma Sigma", 3)
+
+
+def test_a_possessive_is_not_a_sentence_end() -> None:
+    assert rules("Voice Inc. => VoiceInk").apply("Voice Inc.'s team") == ("VoiceInk's team", 1)
+
+
 def test_a_sentence_period_survives_closing_quotes() -> None:
     replacements = rules("Voice Inc. => VoiceInk")
     assert replacements.apply("\u201eIch nutze Voice Inc.\u201c") == (

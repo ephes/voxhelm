@@ -50,8 +50,9 @@ def fake_cohere(monkeypatch, tmp_path: Path) -> dict[str, Any]:
     loads: list[Path] = []
     model = FakeCohereModel()
 
-    def load(path: Any) -> FakeCohereModel:
+    def load(path: Any, *, strict: bool = False) -> FakeCohereModel:
         assert isinstance(path, Path), "a str would be resolved on the Hugging Face Hub"
+        assert strict, "non-strict loading would keep missing tensors random"
         loads.append(path)
         return model
 
@@ -71,6 +72,7 @@ def fake_cohere(monkeypatch, tmp_path: Path) -> dict[str, Any]:
     (model_dir / "config.json").write_text("{}")
     (model_dir / "model.safetensors").write_bytes(b"synthetic weights")
     (model_dir / "tokenizer.json").write_text("{}")
+    (model_dir / "processor_config.json").write_text("{}")
     audio = tmp_path / "dictation.m4a"
     audio.write_bytes(b"m4a")
     return {"loads": loads, "model": model, "dir": model_dir, "audio": audio}
@@ -142,7 +144,7 @@ def test_cohere_without_its_tokenizer_or_with_a_broken_model_is_unavailable(
         backend_for(fake_cohere["dir"]).transcribe(fake_cohere["audio"], params())
     (fake_cohere["dir"] / "tokenizer.json").write_text("{}")
 
-    def broken(path: Path) -> None:
+    def broken(path: Path, *, strict: bool) -> None:
         raise KeyError("decoder.weight")
 
     monkeypatch.setattr(sys.modules["mlx_audio.stt"], "load", broken)
@@ -161,7 +163,7 @@ def test_cohere_reloads_replaced_weights_at_the_same_path(fake_cohere, monkeypat
     weights = fake_cohere["dir"] / "model.safetensors"
     texts: list[str] = []
 
-    def load(path: Path) -> FakeCohereModel:
+    def load(path: Path, *, strict: bool) -> FakeCohereModel:
         texts.append((path / weights.name).read_text())
         return FakeCohereModel(texts[-1])
 
