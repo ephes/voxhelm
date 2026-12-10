@@ -22,8 +22,10 @@ that fail validation. A single invalid input shows its field error. Multiple
 inputs show the one-input message alongside any field errors. The file
 widget's clear checkbox alone does not count as an uploaded file.
 
-The operator console lists the ten newest transcription jobs for the signed-in
-operator, breaking creation-time ties by descending job ID. It selects the
+The operator console lists the signed-in operator’s transcription jobs ten per
+page, newest first, breaking creation-time ties by descending job ID. Use the
+state filter or search filenames and URLs by substring (up to 128 characters).
+Opening a job keeps the filters and page. A direct job link works across pages. It selects the
 first listed job when no valid job is specified.
 Successful submissions redirect to the submitted job without loading the prior
 selection. A synchronous transcription uses its persisted success transition

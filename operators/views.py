@@ -10,13 +10,16 @@ from uuid import UUID
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
+from django.core.paginator import Paginator
 from django.db import transaction
+from django.db.models import Q
 from django.http import (
     Http404,
     HttpRequest,
     HttpResponse,
     HttpResponseForbidden,
     HttpResponseRedirect,
+    QueryDict,
 )
 from django.http.response import HttpResponseBase
 from django.shortcuts import get_object_or_404, redirect, render
@@ -108,9 +111,26 @@ def operator_home(request: HttpRequest) -> HttpResponse:
                 return HttpResponseRedirect(f"{reverse('root')}?job={submitted_job.id}")
 
     jobs = Job.objects.filter(operator=operator, job_type=Job.JobType.TRANSCRIBE)
+    state = request.GET.get("state", "")
+    search = request.GET.get("q", "").strip()[:128]
+    history = jobs
+    params = QueryDict(mutable=True)
+    if state in Job.State.values:
+        history = history.filter(state=state)
+        params["state"] = state
+    if search:
+        history = history.filter(
+            Q(input_data__filename__icontains=search) | Q(input_data__url__icontains=search)
+        )
+        params["q"] = search
     # Keep the job and artifact reads in one SQLite snapshot. Render after releasing it.
     with transaction.atomic():
-        recent_jobs = list(jobs.order_by("-created_at", "-pk")[:10])
+        page = Paginator(history.order_by("-created_at", "-pk"), 10).get_page(
+            request.GET.get("page")
+        )
+        recent_jobs = list(page.object_list)
+        if page.number > 1:
+            params["page"] = str(page.number)
         selected_job = None
         if job_id := get_requested_job_id(request):
             selected_job = next((job for job in recent_jobs if job.pk == job_id), None)
@@ -127,6 +147,9 @@ def operator_home(request: HttpRequest) -> HttpResponse:
         "selected_job_error": build_error_summary(selected_job),
         "selected_job_progress": build_worker_progress(selected_job),
         "recent_jobs": recent_jobs,
+        "history_page": page,
+        "history_params": params,
+        "history_states": Job.State.choices,
         # Superusers see read-only worker sums; staff operators see none of it.
         "worker_totals": worker_totals() if request.user.is_superuser else None,
         # Only a plain GET reloads itself: a POST that re-renders the form keeps its errors.

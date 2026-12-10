@@ -299,7 +299,7 @@
                   {% if auto_refresh_seconds %}<span id="auto-refresh-note" hidden>This page refreshes every {{ auto_refresh_seconds }} seconds while the job is pending.</span>{% else %}Reload the page to see progress.{% endif %}
                 </p>
                 {% if auto_refresh_seconds %}
-                  <noscript><p class="meta"><a href="{% url 'root' %}?job={{ selected_job.id }}">Reload this job</a> (automatic refresh needs JavaScript).</p></noscript>
+                  <noscript><p class="meta"><a href="{% url 'root' %}{% querystring history_params job=selected_job.id %}">Reload this job</a> (automatic refresh needs JavaScript).</p></noscript>
                 {% endif %}
               {% endif %}
             {% else %}
@@ -319,10 +319,22 @@
           {% endif %}
           <div class="panel">
           <h3>Recent Transcripts</h3>
+          <form method="get" id="history-filter">
+            <label>State
+              <select name="state">
+                <option value="">All states</option>
+                {% for value, label in history_states %}
+                  <option value="{{ value }}"{% if history_params.state == value %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>Filename or URL <input type="search" name="q" maxlength="128" value="{{ history_params.q }}"></label>
+            <button type="submit">Filter</button>
+          </form>
           <div class="recent-list">
             {% for job in recent_jobs %}
               <div class="recent-card{% if selected_job and job.pk == selected_job.pk %} selected{% endif %}">
-                <strong><a href="/?job={{ job.id }}"{% if selected_job and job.pk == selected_job.pk %} aria-current="true"{% endif %}>{{ job.dispatch_mode|title }} · {{ job.state|title }}</a>{% if selected_job and job.pk == selected_job.pk %}<span class="badge">Selected</span>{% endif %}</strong>
+                <strong><a href="{% url 'root' %}{% querystring history_params job=job.id %}"{% if selected_job and job.pk == selected_job.pk %} aria-current="true"{% endif %}>{{ job.dispatch_mode|title }} · {{ job.state|title }}</a>{% if selected_job and job.pk == selected_job.pk %}<span class="badge">Selected</span>{% endif %}</strong>
                 <div class="meta">Created {{ job.created_at|date:"Y-m-d H:i:s T" }}</div>
                 {% if job.input_data.kind == "upload" %}
                   <div class="meta">{{ job.input_data.filename }}</div>
@@ -331,9 +343,16 @@
                 {% endif %}
               </div>
             {% empty %}
-              <p class="empty">No recent transcripts for this operator.</p>
+              <p class="empty">{% if history_params.state or history_params.q %}No transcripts match your filters.{% else %}No recent transcripts for this operator.{% endif %}</p>
             {% endfor %}
           </div>
+          {% if history_page.has_other_pages %}
+            <nav aria-label="Transcript history pages">
+              {% if history_page.has_previous %}<a href="{% querystring history_params page=history_page.previous_page_number %}">Previous</a>{% endif %}
+              Page {{ history_page.number }} of {{ history_page.paginator.num_pages }}
+              {% if history_page.has_next %}<a href="{% querystring history_params page=history_page.next_page_number %}">Next</a>{% endif %}
+            </nav>
+          {% endif %}
           </div>
         </aside>
       </section>
@@ -372,12 +391,13 @@
   {% if auto_refresh_seconds %}
     <script>
       (function () {
-        var target = "{% url 'root' %}?job={{ selected_job.id }}";
+        var target = "{% url 'root' %}?job={{ selected_job.id }}{% if history_params %}\u0026{{ history_params.urlencode|escapejs }}{% endif %}";
         var delay = {{ auto_refresh_seconds }} * 1000;
         var note = document.getElementById("auto-refresh-note");
         if (note) { note.hidden = false; }
         function formInUse() {
           var form = document.querySelector("form[enctype='multipart/form-data']");
+          if (document.getElementById("history-filter").contains(document.activeElement)) { return true; }
           if (!form) { return false; }
           if (form.contains(document.activeElement)) { return true; }
           return Array.prototype.some.call(form.elements, function (field) {

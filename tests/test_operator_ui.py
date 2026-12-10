@@ -1071,3 +1071,37 @@ def test_recent_list_shows_creation_time_and_marks_selected_job(client, staff_op
     assert f'href="/?job={older.pk}" aria-current="true"' in body
     assert f'href="/?job={newer.pk}" aria-current' not in body
     assert body.count('class="badge">Selected<') == 1
+
+
+@pytest.mark.django_db
+def test_history_pages_search_and_selection(client, staff_operator):
+    own = [
+        create_operator_job(
+            staff_operator,
+            state=Job.State.FAILED,
+            input_data=(
+                {"kind": "upload", "filename": "Show & Talk.mp3"}
+                if i % 2
+                else {"kind": "url", "url": "https://example.test/Show & Talk.mp3"}
+            ),
+        )
+        for i in range(25)
+    ]
+    other = get_user_model().objects.create_user(username="other")
+    foreign = create_operator_job(other, state=Job.State.FAILED, input_data=own[0].input_data)
+    off_page = create_operator_job(staff_operator, state=Job.State.RUNNING)
+    with CaptureQueriesContext(connection) as queries:
+        response = client.get(
+            "/", {"page": 3, "q": "show & talk", "state": "failed", "job": foreign.pk}
+        )
+    assert response.context["recent_jobs"] == own[4::-1]
+    assert response.context["selected_job"] == own[4]
+    assert len([q for q in queries if 'FROM "jobs_job"' in q["sql"]]) <= 3
+    assert 'href="?state=failed&amp;q=show+%26+talk&amp;page=2"' in response.content.decode()
+    assert str(foreign.pk) not in response.content.decode()
+    response = client.get("/", {"q": "no match", "job": off_page.pk})
+    assert response.context["selected_job"] == off_page
+    assert "No transcripts match your filters." in response.content.decode()
+    response = client.get("/", {"q": "x" * 140, "page": "bogus", "state": "bogus"})
+    assert response.context["history_page"].number == 1
+    assert response.context["history_params"].dict() == {"q": "x" * 128}
