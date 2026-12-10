@@ -17,9 +17,13 @@ from tests.test_remote_workers import claim_one, known_speaker_capabilities, sub
 from transcriptions.known_speaker import KnownSpeakerConfig, run_known_speaker_postprocess
 from transcriptions.service import (
     BackendUnavailableError,
+    MlxWhisperBackend,
+    ParakeetBackend,
     TranscribeParams,
     TranscriptionResult,
     TranscriptionSegment,
+    WhisperCppBackend,
+    build_backend_service,
     get_backend_services_for_params,
     normalize_parakeet_payload,
     transcribe_audio,
@@ -175,6 +179,128 @@ def test_transcribe_audio_continues_down_the_configured_chain(stt_settings, monk
     )
     assert transcribe_audio(Path("/tmp/episode.wav"), params()).backend_name == "mlx"
     assert [name for name, _ in calls] == ["parakeet", "whispercpp", "mlx"]
+
+
+# --- sync requests for Parakeet -------------------------------------------------
+
+
+def sync_params(
+    *,
+    request_model: str = "parakeet",
+    language: str | None = "de",
+    backend: str | None = "parakeet",
+) -> TranscribeParams:
+    return TranscribeParams(
+        request_model=request_model, prompt=None, language=language, backend=backend
+    )
+
+
+def test_sync_parakeet_request_puts_parakeet_before_the_whisper_chain(stt_settings) -> None:
+    invocations = get_backend_services_for_params(sync_params())
+
+    assert [invocation.name for invocation in invocations] == ["parakeet", "whispercpp", "mlx"]
+    parakeet = invocations[0].service
+    assert isinstance(parakeet, ParakeetBackend)
+    assert parakeet.model_name == "parakeet-tdt-0.6b-v3"
+    # The Whisper fallbacks run their configured default models.
+    whispercpp, mlx = invocations[1].service, invocations[2].service
+    assert isinstance(whispercpp, WhisperCppBackend)
+    assert isinstance(mlx, MlxWhisperBackend)
+    assert whispercpp.model_name == "ggml-large-v3.bin"
+    assert mlx.model_name == "mlx-community/whisper-large-v3-mlx"
+
+
+def test_sync_parakeet_request_ignores_the_known_speaker_setting(stt_settings) -> None:
+    stt_settings.VOXHELM_KNOWN_SPEAKER_STT_BACKEND = ""
+    assert [i.name for i in get_backend_services_for_params(sync_params())] == [
+        "parakeet",
+        "whispercpp",
+        "mlx",
+    ]
+
+
+@pytest.mark.parametrize("request_model", ["parakeet", "parakeet-tdt-0.6b-v3"])
+def test_parakeet_model_names_do_not_route_without_the_sync_backend(
+    stt_settings, request_model: str
+) -> None:
+    """Wyoming passes client-supplied names as the model; they never select Parakeet."""
+    params = sync_params(request_model=request_model, backend=None)
+    assert "parakeet" not in [i.name for i in get_backend_services_for_params(params)]
+
+
+def install_sync_backends(monkeypatch, errors: dict[str, Exception]) -> list[tuple[str, Any]]:
+    calls: list[tuple[str, Any]] = []
+    monkeypatch.setattr(
+        "transcriptions.service.build_backend_service",
+        lambda *, backend_name, model_name: ScriptedBackend(
+            backend_name, calls, errors.get(backend_name)
+        ),
+    )
+    return calls
+
+
+def test_sync_parakeet_request_runs_parakeet(stt_settings, monkeypatch) -> None:
+    calls = install_sync_backends(monkeypatch, {})
+    assert transcribe_audio(Path("/tmp/dictation.wav"), sync_params()).backend_name == "parakeet"
+    assert [name for name, _ in calls] == ["parakeet"]
+
+
+def test_sync_parakeet_request_falls_back_to_whisper_and_logs_it(
+    stt_settings, monkeypatch, caplog
+) -> None:
+    calls = install_sync_backends(
+        monkeypatch, {"parakeet": BackendUnavailableError("parakeet-mlx was not found")}
+    )
+
+    with caplog.at_level("WARNING", logger="transcriptions.service"):
+        result = transcribe_audio(Path("/tmp/dictation.wav"), sync_params())
+
+    assert result.backend_name == "whispercpp"
+    assert [name for name, _ in calls] == ["parakeet", "whispercpp"]
+    assert (
+        "stt backend unavailable backend=parakeet request_model=parakeet, "
+        "falling back to whispercpp: parakeet-mlx was not found"
+    ) in caplog.text
+
+
+def test_sync_parakeet_request_with_an_unsupported_language_uses_whisper(
+    stt_settings, monkeypatch, caplog, tmp_path
+) -> None:
+    """The real Parakeet backend refuses the language before it looks for its CLI."""
+    stt_settings.VOXHELM_PARAKEET_MODEL_DIR = ""
+    whisper_calls: list[tuple[str, TranscribeParams]] = []
+    real_build = build_backend_service
+
+    def services(*, backend_name: str, model_name: str):
+        if backend_name == "parakeet":
+            return real_build(backend_name=backend_name, model_name=model_name)
+        return ScriptedBackend(backend_name, whisper_calls)
+
+    monkeypatch.setattr("transcriptions.service.build_backend_service", services)
+
+    with caplog.at_level("WARNING", logger="transcriptions.service"):
+        result = transcribe_audio(
+            tmp_path / "dictation.wav", sync_params(language="ja\nforged line")
+        )
+
+    assert result.backend_name == "whispercpp"
+    assert [name for name, _ in whisper_calls] == ["whispercpp"]
+    # The caller's language is escaped, so it cannot start a log line of its own.
+    assert "Parakeet does not support language 'ja\\nforged line'." in caplog.text
+    assert "\nforged line" not in caplog.text
+
+
+def test_sync_parakeet_request_reports_every_unavailable_backend(stt_settings, monkeypatch) -> None:
+    install_sync_backends(
+        monkeypatch,
+        {
+            "parakeet": BackendUnavailableError("no model"),
+            "whispercpp": BackendUnavailableError("no binary"),
+            "mlx": BackendUnavailableError("not installed"),
+        },
+    )
+    with pytest.raises(BackendUnavailableError, match="parakeet: no model; whispercpp: no binary"):
+        transcribe_audio(Path("/tmp/dictation.wav"), sync_params())
 
 
 # --- remote target per worker --------------------------------------------------

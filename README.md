@@ -494,10 +494,14 @@ export VOXHELM_WHISPERCPP_SUPPRESS_NST="true"
 # 0 disables the rejection.
 export VOXHELM_WHISPERCPP_MAX_GAP_SECONDS="600"
 # Parakeet TDT through the parakeet-mlx CLI (defaults shown). The CLI runs as a
-# child process from its own Python 3.13 tool environment, offline, against a
+# child process, offline, from wherever VOXHELM_PARAKEET_BIN points: the remote
+# workers use their own Python 3.13 uv tool environment, the control service
+# the CLI that the `parakeet` extra installs into the app venv. It reads a
 # model directory deployed at a pinned commit (config.json + model.safetensors);
 # an empty model directory leaves the backend unavailable. Supported languages:
 # bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk.
+# Used by known-speaker jobs and by sync requests with model=parakeet; a
+# service whose PATH lacks the CLI needs the absolute path here.
 export VOXHELM_PARAKEET_BIN="parakeet-mlx"
 export VOXHELM_PARAKEET_MODEL_DIR=""
 export VOXHELM_PARAKEET_MODEL_NAME="parakeet-tdt-0.6b-v3"
@@ -781,6 +785,55 @@ curl -X POST http://127.0.0.1:8000/v1/audio/transcriptions \
   -H "Content-Type: application/json" \
   -d '{"url":"https://example.com/sample.mp3","model":"whisper-1"}'
 ```
+
+### Model names (`model` field)
+
+| `model` | Backend |
+| --- | --- |
+| `whisper-1`, `gpt-4o-mini-transcribe` | The configured default chain: `VOXHELM_STT_BACKEND` (whisper.cpp large-v3 in production), then `VOXHELM_STT_FALLBACK_BACKEND` (mlx-whisper) |
+| `parakeet`, `parakeet-tdt-0.6b-v3` (the value of `VOXHELM_PARAKEET_MODEL_NAME`) | NVIDIA Parakeet TDT 0.6B v3 through the `parakeet-mlx` CLI, then the default Whisper chain |
+| `VOXHELM_WHISPERCPP_MODEL` (e.g. `ggml-large-v3.bin`) | whisper.cpp only |
+| `VOXHELM_MLX_MODEL` (e.g. `mlx-community/whisper-large-v3-mlx`) | mlx-whisper only |
+| `whisperkit`, `VOXHELM_WHISPERKIT_MODEL` | WhisperKit only, and only with `VOXHELM_WHISPERKIT_ENABLED=true` |
+
+Any other name returns HTTP 400 `Unsupported model '<name>'. Accepted values: …`.
+Only this synchronous endpoint selects Parakeet by name: `/v1/jobs` rejects
+the Parakeet names, and Wyoming clients cannot select Parakeet by name. Either
+Parakeet name that equals a name which already means something else (`auto`,
+`whisper-1`, a Whisper model, or `whisperkit` and `VOXHELM_WHISPERKIT_MODEL`
+even while WhisperKit is disabled) keeps that meaning everywhere, batch jobs
+included; for example `VOXHELM_PARAKEET_MODEL_NAME=whisper-1` leaves
+`whisper-1` on Whisper and only `parakeet` selecting Parakeet.
+
+A Parakeet request falls back to the default Whisper chain when Parakeet is
+unavailable on the host (`VOXHELM_PARAKEET_BIN` not found,
+`VOXHELM_PARAKEET_MODEL_DIR` empty or without `config.json` and
+`model.safetensors`) or when the request names a `language` Parakeet does not
+support (it supports bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt
+ro ru sk sl sv uk). Without `language`, Parakeet detects the language itself and
+does not report it, so there is no fallback for audio in an unsupported
+language; send `language` when that matters. A Parakeet run that fails for
+another reason returns HTTP 500 like any other backend failure. Every fallback
+is logged as a warning, `stt backend unavailable backend=parakeet
+request_model=parakeet, falling back to whispercpp: <reason>`.
+
+Every transcription response names the backend and model that produced it
+(when the backend reports them) in the `X-Voxhelm-Backend` (`parakeet`, `whisper.cpp`, `mlx-whisper`,
+`whisperkit`) and `X-Voxhelm-Model` headers; the response body keeps the
+OpenAI shape. A Parakeet request answered by whisper.cpp therefore shows
+`X-Voxhelm-Backend: whisper.cpp`:
+
+```bash
+curl -sS -D - -o transcript.json -X POST http://127.0.0.1:8000/v1/audio/transcriptions \
+  -H "Authorization: Bearer replace-me" \
+  -F "file=@dictation.m4a" \
+  -F "model=parakeet" \
+  -F "language=de"
+```
+
+The `parakeet` backend runs the CLI once per request and loads the model each
+time (a few seconds), unlike the resident `parakeet-mlx` backend of the Wyoming
+sidecar.
 
 ## Batch Large-Input Contract
 

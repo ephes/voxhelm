@@ -486,6 +486,137 @@ def test_whisperkit_model_is_accepted_when_backend_is_enabled(client, monkeypatc
     assert response.json() == {"text": "Hallo Welt"}
 
 
+@pytest.mark.parametrize("model", ["parakeet", "parakeet-tdt-0.6b-v3"])
+def test_parakeet_model_is_accepted_and_reaches_params(client, monkeypatch, settings, model):
+    settings.VOXHELM_PARAKEET_MODEL_NAME = "parakeet-tdt-0.6b-v3"
+    captured: list[TranscribeParams] = []
+
+    def fake_transcribe(audio_path, params):
+        del audio_path
+        captured.append(params)
+        return TranscriptionResult(
+            text="Hallo Welt",
+            language=None,
+            segments=[TranscriptionSegment(id=0, start=0.0, end=1.0, text="Hallo Welt")],
+            backend_name="parakeet",
+            model_name="parakeet-tdt-0.6b-v3",
+        )
+
+    monkeypatch.setattr("transcriptions.views.transcribe_audio", fake_transcribe)
+    upload = SimpleUploadedFile("sample.m4a", b"m4a-bytes", content_type="audio/mp4")
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"file": upload, "model": model, "language": "de"},
+        HTTP_AUTHORIZATION="Bearer test-token",
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"text": "Hallo Welt"}
+    assert captured[0].request_model == model
+    assert captured[0].backend == "parakeet"
+    assert response["X-Voxhelm-Backend"] == "parakeet"
+    assert response["X-Voxhelm-Model"] == "parakeet-tdt-0.6b-v3"
+
+
+@pytest.mark.parametrize("response_format", ["json", "text", "verbose_json", "vtt"])
+def test_transcription_headers_name_the_fallback_backend(
+    client, monkeypatch, settings, response_format
+):
+    settings.VOXHELM_WHISPERCPP_MODEL = "/models/ggml-large-v3.bin"
+    monkeypatch.setattr(
+        "transcriptions.views.transcribe_audio",
+        lambda audio_path, params: TranscriptionResult(
+            text="Hallo Welt",
+            language="de",
+            segments=[TranscriptionSegment(id=0, start=0.0, end=1.0, text="Hallo Welt")],
+            backend_name="whisper.cpp",
+            model_name="/models/ggml-large-v3.bin",
+        ),
+    )
+    upload = SimpleUploadedFile("sample.mp3", b"mp3-bytes", content_type="audio/mpeg")
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"file": upload, "model": "parakeet", "response_format": response_format},
+        HTTP_AUTHORIZATION="Bearer test-token",
+    )
+
+    assert response.status_code == 200
+    assert response["X-Voxhelm-Backend"] == "whisper.cpp"
+    assert response["X-Voxhelm-Model"] == "ggml-large-v3.bin"
+
+
+def test_transcription_without_backend_metadata_sends_no_voxhelm_headers(client, monkeypatch):
+    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    upload = SimpleUploadedFile("sample.mp3", b"mp3-bytes", content_type="audio/mpeg")
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"file": upload, "model": "whisper-1"},
+        HTTP_AUTHORIZATION="Bearer test-token",
+    )
+
+    assert response.status_code == 200
+    assert "X-Voxhelm-Backend" not in response
+    assert "X-Voxhelm-Model" not in response
+
+
+@pytest.mark.parametrize(
+    "parakeet_name",
+    ["auto", "whisper-1", "ggml-large-v3.bin", "whisperkit", "large-v3-v20240930"],
+)
+def test_parakeet_model_name_never_takes_over_an_existing_name(
+    client, monkeypatch, settings, parakeet_name
+):
+    settings.VOXHELM_WHISPERCPP_MODEL = "ggml-large-v3.bin"
+    settings.VOXHELM_WHISPERKIT_ENABLED = False
+    settings.VOXHELM_WHISPERKIT_MODEL = "large-v3-v20240930"
+    settings.VOXHELM_PARAKEET_MODEL_NAME = parakeet_name
+    captured: list[TranscribeParams] = []
+
+    def fake_transcribe(audio_path, params):
+        del audio_path
+        captured.append(params)
+        return TranscriptionResult(text="Hallo", language="de", segments=[])
+
+    monkeypatch.setattr("transcriptions.views.transcribe_audio", fake_transcribe)
+
+    def post(model: str):
+        upload = SimpleUploadedFile("sample.mp3", b"mp3-bytes", content_type="audio/mpeg")
+        return client.post(
+            "/v1/audio/transcriptions",
+            data={"file": upload, "model": model},
+            HTTP_AUTHORIZATION="Bearer test-token",
+        )
+
+    # The colliding name keeps its old meaning ("auto" and the names of the
+    # disabled WhisperKit stay rejected here).
+    response = post(parakeet_name)
+    if parakeet_name in {"auto", "whisperkit", "large-v3-v20240930"}:
+        assert response.status_code == 400
+    else:
+        assert response.status_code == 200
+        assert captured.pop().backend is None
+    assert post("parakeet").status_code == 200
+    assert captured.pop().backend == "parakeet"
+
+
+def test_unknown_model_error_lists_the_parakeet_names(client):
+    upload = SimpleUploadedFile("sample.mp3", b"mp3-bytes", content_type="audio/mpeg")
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"file": upload, "model": "parakeet-v2"},
+        HTTP_AUTHORIZATION="Bearer test-token",
+    )
+
+    assert response.status_code == 400
+    message = response.json()["error"]["message"]
+    assert message.startswith("Unsupported model 'parakeet-v2'. Accepted values: ")
+    assert "parakeet, parakeet-tdt-0.6b-v3" in message
+
+
 def test_whisperkit_model_is_rejected_when_backend_is_disabled(client, settings):
     settings.VOXHELM_WHISPERKIT_ENABLED = False
     settings.VOXHELM_WHISPERKIT_MODEL = "large-v3-v20240930"

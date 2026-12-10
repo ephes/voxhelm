@@ -99,8 +99,9 @@ class TranscribeParams:
     # lines stay unchanged.
     cancel_event: threading.Event | None = field(default=None, compare=False, repr=False)
     # Run exactly this backend (then the mlx fallback if it is unavailable)
-    # instead of resolving one from the model name. Only the Wyoming sidecar
-    # sets it, for ``parakeet-mlx``.
+    # instead of resolving one from the model name. The Wyoming sidecar sets
+    # it for ``parakeet-mlx``; the sync endpoint sets ``parakeet`` for a
+    # Parakeet model name, which falls back to the automatic Whisper chain.
     backend: str | None = None
     allow_backend_fallback: bool = True
 
@@ -1186,6 +1187,31 @@ def get_backend_services_for_model(request_model: str) -> list[BackendInvocation
     return services
 
 
+def parakeet_backend_chain() -> list[BackendInvocation]:
+    """Parakeet (the CLI backend), then the automatic Whisper chain.
+
+    Only the sync HTTP endpoint asks for it (``backend="parakeet"``). It falls
+    back to Whisper when Parakeet is not available here or does not support
+    the requested language; both raise ``BackendUnavailableError``, which
+    ``transcribe_audio`` logs.
+    """
+    chain = [
+        BackendInvocation(
+            PARAKEET_BACKEND_NAME,
+            build_backend_service(
+                backend_name=PARAKEET_BACKEND_NAME,
+                model_name=settings.VOXHELM_PARAKEET_MODEL_NAME,
+            ),
+        )
+    ]
+    chain.extend(
+        invocation
+        for invocation in get_backend_services_for_model("auto")
+        if invocation.name != PARAKEET_BACKEND_NAME
+    )
+    return chain
+
+
 def known_speaker_backend_chain(
     request_model: str, *, language: str | None = None
 ) -> list[str] | None:
@@ -1238,8 +1264,14 @@ def get_backend_services_for_params(params: TranscribeParams) -> list[BackendInv
 
 
 def explicit_backend_chain(params: TranscribeParams) -> list[BackendInvocation]:
-    """The requested backend, then mlx-whisper if that one is unavailable."""
+    """The requested backend, then mlx-whisper if that one is unavailable.
+
+    ``parakeet`` (sync requests for Parakeet) falls back to the whole automatic
+    Whisper chain instead.
+    """
     assert params.backend
+    if params.backend == PARAKEET_BACKEND_NAME:
+        return parakeet_backend_chain()
     chain = [
         BackendInvocation(
             params.backend,
@@ -1392,12 +1424,21 @@ def transcribe_audio(audio_path: Path, params: TranscribeParams) -> Transcriptio
         invocations = get_backend_services_for_params(params)
         if not params.allow_backend_fallback:
             invocations = invocations[:1]
-        for invocation in invocations:
+        for index, invocation in enumerate(invocations):
             _raise_if_cancelled(params)
             try:
                 result = invocation.service.transcribe(audio_path, params)
             except BackendUnavailableError as exc:
                 unavailable_errors.append(f"{invocation.name}: {exc}")
+                if index + 1 < len(invocations):
+                    _LOGGER.warning(
+                        "stt backend unavailable backend=%s request_model=%s, "
+                        "falling back to %s: %s",
+                        invocation.name,
+                        _log_safe(params.request_model),
+                        invocations[index + 1].name,
+                        _log_safe(str(exc)),
+                    )
                 continue
             return sanitize_result(
                 result,
@@ -1410,6 +1451,16 @@ def transcribe_audio(audio_path: Path, params: TranscribeParams) -> Transcriptio
         _raise_if_cancelled(params)
         joined = "; ".join(unavailable_errors)
         raise BackendUnavailableError(f"No configured STT backend is available. {joined}")
+
+
+def _log_safe(text: str, *, limit: int = 300) -> str:
+    """One bounded log line: control characters (a request's language can
+    carry line breaks) are escaped, so a caller cannot forge log lines."""
+    escaped = "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in text
+    )
+    return escaped if len(escaped) <= limit else escaped[:limit] + "..."
 
 
 def serialize_health() -> str:

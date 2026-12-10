@@ -86,7 +86,7 @@ OpenClaw is an architectural placeholder for v1. It will consume interface 1 and
 |-------|------|----------|-------|
 | `file` | binary | yes if using multipart upload | Audio file. Field name must be `file`; filename is informational. |
 | `url` | string | yes if using URL mode | Remote media URL for Voxhelm to fetch directly. |
-| `model` | string | yes | Model identifier. Voxhelm maps this to a backend+model pair internally. `gpt-4o-mini-transcribe` must be accepted for Archive compatibility; `whisper-1` is also accepted as an OpenAI-style alias. |
+| `model` | string | yes | Model identifier. Voxhelm maps this to a backend+model pair internally. `gpt-4o-mini-transcribe` must be accepted for Archive compatibility; `whisper-1` is also accepted as an OpenAI-style alias. `parakeet` and `VOXHELM_PARAKEET_MODEL_NAME` (`parakeet-tdt-0.6b-v3`) select NVIDIA Parakeet TDT with the default Whisper chain as fallback (sync endpoint only; either name keeps its existing meaning when it already names something else, WhisperKit's names even while WhisperKit is disabled). Unknown names return 400. |
 | `prompt` | string | no | Transcription guidance/context string. |
 | `language` | string | no | ISO 639-1 hint (e.g. `de`, `en`). |
 | `response_format` | string | no | `json` (default), `verbose_json`, `text`, `vtt`. DOTe and Podlove are not part of the sync contract; if exposed by Voxhelm they remain batch/UI-layer derivatives of the canonical transcript JSON. |
@@ -126,6 +126,8 @@ Larger URL-driven inputs can be handled through this interface or through the ba
 **Contract constraints:**
 - `response_format=json` returns `Content-Type: application/json` with `{"text": "..."}`.
 - `response_format=verbose_json` returns Whisper-style segments with `id`, `seek`, `start`, `end`, and `text`.
+- Successful responses carry `X-Voxhelm-Backend` (`parakeet`, `whisper.cpp`, `mlx-whisper`, `whisperkit`) and `X-Voxhelm-Model` headers naming what produced the transcript (each only when the backend reports a value); the body keeps the OpenAI shape.
+- A Parakeet request is answered by the default Whisper chain when Parakeet is unavailable on the host (CLI or model missing) or the request's `language` is one Parakeet does not support; the fallback is logged as a warning and visible in `X-Voxhelm-Backend`. Without `language`, Parakeet detects the language itself and reports none, so audio in an unsupported language gets no fallback.
 - Clients may provide either an uploaded file or a source URL; the producer-facing contract stays the same regardless of how Voxhelm fetches media.
 - URL fetch policy for v1: allow `https://` by default; allow `http://` only for explicitly configured trusted internal hosts; reject URLs outside the configured host allowlist. The same policy applies to every redirect hop (at most 5), and resolved IPs must be public unless the host is listed in `VOXHELM_PRIVATE_URL_HOSTS` or `VOXHELM_TRUSTED_HTTP_HOSTS`; link-local/metadata, multicast and reserved addresses are always refused.
 - This is a synchronous HTTP transcription contract for blocking clients; it is not the Wyoming interactive voice path.

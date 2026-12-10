@@ -241,6 +241,31 @@ def get_accepted_stt_models() -> set[str]:
     )
 
 
+def get_sync_parakeet_model_names() -> set[str]:
+    """Sync model names that select Parakeet: ``parakeet`` and
+    ``VOXHELM_PARAKEET_MODEL_NAME``, unless a name already means something else.
+
+    Batch jobs and Wyoming do not take them; remote workers route by backend
+    profile, Wyoming by its configured backend.
+    """
+    from django.conf import settings as django_settings
+
+    names = {"parakeet", django_settings.VOXHELM_PARAKEET_MODEL_NAME}
+    # WhisperKit's names stay reserved while it is disabled, so they keep
+    # their HTTP 400 instead of selecting Parakeet.
+    reserved = {
+        *get_batch_accepted_stt_models(),
+        "whisperkit",
+        django_settings.VOXHELM_WHISPERKIT_MODEL,
+        "",
+    }
+    return names - reserved
+
+
+def get_sync_accepted_stt_models() -> set[str]:
+    return get_accepted_stt_models() | get_sync_parakeet_model_names()
+
+
 def get_batch_accepted_stt_models() -> set[str]:
     return {"auto", *get_accepted_stt_models()}
 

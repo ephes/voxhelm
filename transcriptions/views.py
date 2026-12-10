@@ -13,13 +13,14 @@ from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from config.settings import get_accepted_stt_models
+from config.settings import get_sync_accepted_stt_models, get_sync_parakeet_model_names
 
 from .errors import ApiError
 from .input_media import detect_suffix, download_allowed_url_to_tempfile, write_upload_to_tempfile
 from .json_input import decode_json_object
 from .observability import emit_transcription_debug_log, summarize_audio_file
 from .service import (
+    PARAKEET_BACKEND_NAME,
     InferenceCancelled,
     TranscribeParams,
     TranscriptionResult,
@@ -116,6 +117,13 @@ def _run_transcription(
                 prompt=parsed_request.prompt,
                 language=parsed_request.language,
                 cancel_event=cancel_event,
+                # Parakeet is chosen here, at the sync endpoint, never from a
+                # model name elsewhere (Wyoming clients send names too).
+                backend=(
+                    PARAKEET_BACKEND_NAME
+                    if parsed_request.request_model in get_sync_parakeet_model_names()
+                    else None
+                ),
             ),
         )
         if settings.VOXHELM_STT_DEBUG_LOGGING:
@@ -238,7 +246,7 @@ def validate_model(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ApiError("The 'model' field is required.")
     normalized = value.strip()
-    accepted_models = get_accepted_stt_models()
+    accepted_models = get_sync_accepted_stt_models()
     if normalized not in accepted_models:
         accepted = ", ".join(sorted(accepted_models))
         raise ApiError(f"Unsupported model '{normalized}'. Accepted values: {accepted}.")
@@ -266,6 +274,21 @@ def optional_string(value: object) -> str | None:
 
 
 def render_response(*, result: TranscriptionResult, response_format: str) -> HttpResponse:
+    response = render_response_body(result=result, response_format=response_format)
+    # Which backend and model produced the transcript, e.g. whisper.cpp after a
+    # Parakeet request fell back. Headers keep the OpenAI body shape unchanged.
+    if result.backend_name:
+        response["X-Voxhelm-Backend"] = result.backend_name
+    if result.model_name:
+        # A whisper.cpp model may be configured as an absolute path; name the file only.
+        model_path = Path(result.model_name)
+        response["X-Voxhelm-Model"] = (
+            model_path.name if model_path.is_absolute() else result.model_name
+        )
+    return response
+
+
+def render_response_body(*, result: TranscriptionResult, response_format: str) -> HttpResponse:
     if response_format == "json":
         return JsonResponse({"text": result.text})
     if response_format == "text":

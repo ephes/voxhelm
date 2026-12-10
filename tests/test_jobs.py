@@ -110,6 +110,25 @@ def stage_upload(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("model", ["parakeet", "parakeet-tdt-0.6b-v3"])
+def test_transcription_job_rejects_the_sync_only_parakeet_models(client, settings, model):
+    configure_task_backend(settings, "django_tasks.backends.dummy.DummyBackend")
+    settings.VOXHELM_ALLOWED_URL_HOSTS = {"media.example.com"}
+    payload = build_job_payload(task_ref="archive-item-parakeet-model")
+    payload["model"] = model
+
+    response = client.post(
+        "/v1/jobs",
+        data=json.dumps(payload),
+        content_type="application/json",
+        HTTP_AUTHORIZATION="Bearer test-token",
+    )
+
+    assert response.status_code == 400
+    assert f"Unsupported model '{model}'" in response.json()["error"]["message"]
+
+
+@pytest.mark.django_db
 def test_jobs_endpoint_requires_bearer_token(client):
     response = client.post(
         "/v1/jobs",
