@@ -268,8 +268,11 @@ edges, every mark exactly one window and no window lacks a mark (marks and
 edges are counted separately, since edges may share a millisecond mark), every
 edge's window identical (ok, clip start, shift, words), the pinned model, no
 database query, no temporary directory left and the research directory
-unwritten. No episode selected or no edge compared also fails. The JSON is
-written in every case; the median time per window is taken over the returned
+unwritten. No episode selected, no edge compared, an edge without its cached
+research window and a window run that raised also fail (the run goes on with
+the next episode); an unavailable window runtime or model writes a report with
+only that failure and exits 1. An `--out` inside the research directory is
+refused. The JSON is written in every case; the median time per window is taken over the returned
 windows and is `null` when there are none.
 
 ### G6 through Delve's real route with a local voxhelm (2026-10-17)

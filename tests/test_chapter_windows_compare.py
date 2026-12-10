@@ -73,9 +73,11 @@ def setup(tmp_path, monkeypatch):
 
     monkeypatch.setattr(compare, "run_chapter_windows", run_chapter_windows)
 
-    def run(edges=EDGES, manifest=None, check=True):
+    def run(edges=EDGES, manifest=None, check=True, skip_cache=frozenset()):
         (research / "out" / "edges.json").write_text(json.dumps(edges))
         for edge in edges:
+            if edge["id"] in skip_cache:
+                continue
             cache = research / "cache" / "w120p" / (edge["id"].replace("#", "_") + ".json")
             cache.write_text(json.dumps(reference(edge["id"], round(edge["t"] * 1000))))
         manifest_path = tmp_path / "manifest.json"
@@ -214,3 +216,65 @@ def test_unpinned_model_fails(setup, monkeypatch):
     code, report = run()
     assert code == 1
     assert report["summary"]["failures"] == ["model is not the pinned turbo model"]
+
+
+def test_missing_research_window_is_missing_evidence(setup):
+    run, _, calls = setup
+    edges = [{"key": "ep1", "id": "ep1#gone", "t": 30.0}]
+    code, report = run(edges=edges, skip_cache={"ep1#gone"})
+    summary = report["summary"]
+    assert code == 1
+    assert calls == [[30000]]
+    assert report["episodes"][0]["missing_references"] == ["ep1#gone"]
+    assert "ep1: no research window for edges ['ep1#gone']" in summary["failures"]
+    assert "no research edge to compare" in summary["failures"]
+
+
+def test_window_run_error_is_recorded_and_the_report_written(setup):
+    run, state, _ = setup
+
+    def fail(marks):
+        raise RuntimeError("whisper.cpp timed out")
+
+    state["windows"] = fail
+    code, report = run()
+    summary = report["summary"]
+    assert code == 1
+    assert summary["episodes_failed"] == 1
+    assert report["episodes"][0]["error"] == "RuntimeError: whisper.cpp timed out"
+    assert "ep1: window run failed: RuntimeError: whisper.cpp timed out" in summary["failures"]
+
+
+def test_unavailable_runtime_writes_a_failed_report(setup, monkeypatch):
+    run, _, calls = setup
+
+    def unavailable():
+        raise compare.BackendUnavailableError("Window model has the wrong SHA-256.")
+
+    monkeypatch.setattr(compare, "resolve_window_runtime", unavailable)
+    code, report = run(check=False)
+    assert code == 1
+    assert calls == []
+    assert report == {
+        "summary": {
+            "passed": False,
+            "failures": ["window runtime unavailable: Window model has the wrong SHA-256."],
+        },
+        "episodes": [],
+    }
+
+
+def test_out_inside_the_research_directory_is_refused(setup, tmp_path):
+    _, _, calls = setup
+    research = tmp_path / "research"
+    edges = research / "out" / "edges.json"
+    edges.write_text("[]")
+    manifest = tmp_path / "m.json"
+    manifest.write_text(json.dumps({"ep1": {"path": "x"}}))
+    with pytest.raises(SystemExit) as raised:
+        compare.main(
+            ["--manifest", str(manifest), "--research", str(research), "--out", str(edges)]
+        )
+    assert raised.value.code == 2
+    assert calls == []
+    assert edges.read_text() == "[]"

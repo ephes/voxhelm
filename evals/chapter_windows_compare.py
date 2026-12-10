@@ -57,6 +57,7 @@ from transcriptions.chapter_windows import (  # noqa: E402
     resolve_ffprobe_binary,
     run_chapter_windows,
 )
+from transcriptions.service import BackendUnavailableError  # noqa: E402
 from transcriptions.windows import WINDOW_MODEL_SHA256, resolve_window_runtime  # noqa: E402
 
 WORKSPACE = Path("/Users/jochen/workspaces/ws-podcast-ad-reassess-20261012")
@@ -99,12 +100,19 @@ def compare_window(reference: dict[str, Any], window: dict[str, Any]) -> dict[st
 
 
 def compare_episode(
-    key: str, references: dict[int, list[dict[str, Any]]], windows: list[dict[str, Any]]
+    key: str,
+    references: dict[int, list[dict[str, Any]]],
+    windows: list[dict[str, Any]],
+    *,
+    missing_references: list[str],
+    error: str | None,
 ) -> dict[str, Any]:
     """Compare one episode's windows with its references, keyed by millisecond mark.
 
     Every mark must have exactly one window and every window a mark; each reference of
-    a mark (several edges may share one) is compared with that mark's window.
+    a mark (several edges may share one) is compared with that mark's window. Edges
+    whose cached research window is absent are listed in ``missing_references``; a
+    window run that raised leaves its ``error`` and no windows.
     """
     counts = Counter(window["mark_ms"] for window in windows)
     duplicate = sorted(mark for mark, count in counts.items() if count > 1)
@@ -125,8 +133,11 @@ def compare_episode(
         "missing_marks": missing,
         "extra_marks": extra,
         "duplicate_marks": duplicate,
+        "missing_references": missing_references,
+        "error": error,
         "identical": bool(rows)
-        and not (missing or extra or duplicate)
+        and error is None
+        and not (missing or extra or duplicate or missing_references)
         and len(rows) == reference_count
         and all(row["identical"] for row in rows),
         "words": sum(row["words"] for row in rows),
@@ -137,8 +148,12 @@ def compare_episode(
 def episode_failures(episode: dict[str, Any]) -> list[str]:
     key = episode["key"]
     failures = []
-    if not episode["references"]:
+    if not episode["marks"]:
         failures.append(f"{key}: no research edges")
+    if episode["missing_references"]:
+        failures.append(f"{key}: no research window for edges {episode['missing_references']}")
+    if episode["error"]:
+        failures.append(f"{key}: window run failed: {episode['error']}")
     if episode["missing_marks"]:
         failures.append(f"{key}: no window for marks {episode['missing_marks']}")
     if episode["extra_marks"]:
@@ -172,7 +187,7 @@ def summary_failures(summary: dict[str, Any], episodes: list[dict[str, Any]]) ->
     failures = []
     if not episodes:
         failures.append("no episode selected")
-    elif not summary["references"]:
+    elif not summary["edges"]:
         failures.append("no research edge to compare")
     for episode in episodes:
         failures.extend(episode_failures(episode))
@@ -185,6 +200,20 @@ def summary_failures(summary: dict[str, Any], episodes: list[dict[str, Any]]) ->
     if summary["research_written"]:
         failures.append("research directory was written")
     return failures
+
+
+def publish(
+    out: Path, summary: dict[str, Any], episodes: list[dict[str, Any]], *, check: bool
+) -> int:
+    """Write the report and return the exit status (1 under ``check`` with failures)."""
+    out.write_text(
+        json.dumps({"summary": summary, "episodes": episodes}, indent=1), encoding="utf-8"
+    )
+    print(json.dumps(summary, indent=1))
+    if check and summary["failures"]:
+        print(f"check failed: {len(summary['failures'])} criteria not met", file=sys.stderr)
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -206,7 +235,13 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [key for key in keys if key not in manifest]
     if unknown:
         parser.error(f"keys not in the manifest: {', '.join(unknown)}")
-    executable, model_path = resolve_window_runtime()
+    if args.out.resolve().is_relative_to(args.research.resolve()):
+        parser.error("--out must not be inside the research directory")
+    try:
+        executable, model_path = resolve_window_runtime()
+    except BackendUnavailableError as exc:
+        failures = [f"window runtime unavailable: {exc}"]
+        return publish(args.out, {"passed": False, "failures": failures}, [], check=True)
     ffprobe = resolve_ffprobe_binary()
     digest = hashlib.sha256()
     with model_path.open("rb") as handle:
@@ -224,32 +259,43 @@ def main(argv: list[str] | None = None) -> int:
         for key in keys:
             audio = Path(manifest[key]["path"])
             references: dict[int, list[dict[str, Any]]] = {}
+            missing_references: list[str] = []
             for edge in edges:
                 if edge["key"] != key:
                     continue
-                cache = args.research / "cache" / "w120p" / (edge["id"].replace("#", "_") + ".json")
-                reference = json.loads(cache.read_text(encoding="utf-8"))
                 mark_ms = round(edge["t"] * 1000)
                 assert abs(mark_ms - edge["t"] * 1000) < 1e-6, edge["id"]
-                references.setdefault(mark_ms, []).append(reference)
+                group = references.setdefault(mark_ms, [])
+                cache = args.research / "cache" / "w120p" / (edge["id"].replace("#", "_") + ".json")
+                if not cache.is_file():
+                    missing_references.append(edge["id"])
+                    continue
+                group.append(json.loads(cache.read_text(encoding="utf-8")))
             marks = sorted(references)
             duration_ms = None
+            error = None
             windows: list[dict[str, Any]] = []
             started = time.monotonic()
             if marks:
-                duration_ms = media_duration_ms(audio, ffprobe=ffprobe)
-                result = run_chapter_windows(
-                    audio,
-                    marks,
-                    executable=executable,
-                    model_path=model_path,
-                    duration_ms=duration_ms,
-                )
-                windows = result.windows
-                identity = result.identity
+                try:
+                    duration_ms = media_duration_ms(audio, ffprobe=ffprobe)
+                    result = run_chapter_windows(
+                        audio,
+                        marks,
+                        executable=executable,
+                        model_path=model_path,
+                        duration_ms=duration_ms,
+                    )
+                except Exception as exc:  # recorded as a failed episode, the run goes on
+                    error = f"{type(exc).__name__}: {exc}"
+                else:
+                    windows = result.windows
+                    identity = result.identity
             elapsed = time.monotonic() - started
             window_seconds.extend(window["seconds"] for window in windows)
-            episode = compare_episode(key, references, windows)
+            episode = compare_episode(
+                key, references, windows, missing_references=missing_references, error=error
+            )
             episode["duration_ms"] = duration_ms
             episode["seconds"] = round(elapsed, 3)
             episodes.append(episode)
@@ -265,6 +311,7 @@ def main(argv: list[str] | None = None) -> int:
         "identity": identity,
         "episodes": len(episodes),
         "episodes_identical": sum(e["identical"] for e in episodes),
+        "episodes_failed": sum(e["error"] is not None for e in episodes),
         "marks": sum(e["marks"] for e in episodes),
         "windows_returned": sum(e["windows_returned"] for e in episodes),
         "references": sum(e["references"] for e in episodes),
@@ -272,6 +319,7 @@ def main(argv: list[str] | None = None) -> int:
         "edges_identical": sum(r["identical"] for e in episodes for r in e["windows"]),
         "missing_windows": sum(len(e["missing_marks"]) for e in episodes),
         "extra_windows": sum(len(e["extra_marks"]) for e in episodes),
+        "missing_references": sum(len(e["missing_references"]) for e in episodes),
         "words": sum(e["words"] for e in episodes),
         "reference_words": sum(r["reference_words"] for e in episodes for r in e["windows"]),
         "windows_not_ok": sum(not r["ok_same"] for e in episodes for r in e["windows"]),
@@ -285,14 +333,7 @@ def main(argv: list[str] | None = None) -> int:
     failures = summary_failures(summary, episodes)
     summary["passed"] = not failures
     summary["failures"] = failures
-    args.out.write_text(
-        json.dumps({"summary": summary, "episodes": episodes}, indent=1), encoding="utf-8"
-    )
-    print(json.dumps(summary, indent=1))
-    if args.check and failures:
-        print(f"check failed: {len(failures)} criteria not met", file=sys.stderr)
-        return 1
-    return 0
+    return publish(args.out, summary, episodes, check=args.check)
 
 
 if __name__ == "__main__":
