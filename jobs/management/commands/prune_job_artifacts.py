@@ -24,7 +24,12 @@ class Command(BaseCommand):
     )
 
     def add_arguments(self, parser) -> None:
-        parser.add_argument("--format", choices=("text", "json"), default="text")
+        parser.add_argument(
+            "--format",
+            choices=("text", "json"),
+            default="text",
+            help="Use json for one compact batch receipt on stdout, including on partial failure.",
+        )
         parser.add_argument(
             "--batch-size",
             type=int,

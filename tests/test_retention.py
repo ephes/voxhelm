@@ -296,6 +296,28 @@ def test_json_preview_and_delete_continue_bounded_batches(settings):
 
 
 @pytest.mark.django_db
+def test_json_reports_superseded_cursor(monkeypatch):
+    winner_cursor = {"artifacts": str(uuid4())}
+
+    def overlapping_prune(**kwargs):
+        result = prune_job_artifacts(**kwargs)
+        RetentionProgress.objects.filter(name="job-artifacts").update(
+            cursor=winner_cursor, generation=1
+        )
+        return result
+
+    monkeypatch.setattr(
+        "jobs.management.commands.prune_job_artifacts.prune_job_artifacts", overlapping_prune
+    )
+    out = StringIO()
+    call_command("prune_job_artifacts", "--format", "json", stdout=out)
+    receipt = json.loads(out.getvalue())
+    assert receipt["cursor_status"] == "superseded"
+    assert receipt["next_cursor"] == {}
+    assert RetentionProgress.objects.get(name="job-artifacts").cursor == winner_cursor
+
+
+@pytest.mark.django_db
 def test_json_partial_failure_reports_counts_only(settings, monkeypatch):
     settings.VOXHELM_SOURCE_ARTIFACT_RETENTION_SECONDS = 60
     job = make_job(state=Job.State.SUCCEEDED, finished_ago=timedelta(hours=1))
