@@ -197,3 +197,39 @@ def test_operator_page_shows_worker_totals_to_superusers_only(client, settings):
     assert "last 24 h: 0 succeeded, 1 failed" in body
     assert "atlas-token" not in body
     assert response.context["worker_totals"] == worker_totals()
+
+
+@pytest.mark.django_db
+def test_totals_cover_every_worker_regardless_of_the_list_cap(settings, monkeypatch):
+    from jobs import worker_admin
+
+    enable_remote_workers(settings)
+    monkeypatch.setattr(worker_admin, "LIST_LIMIT_MAX", 1)
+    now = timezone.now()
+    Worker.objects.create(worker_id="zz-last", enabled=False)
+    remote_job("zz-last", Job.State.FAILED, finished_at=now)
+    remote_job("zz-last", Job.State.RUNNING, lease_expires_at=now + timedelta(minutes=5))
+
+    totals = worker_totals()
+
+    assert (totals.workers, totals.enabled, totals.disabled) == (3, 2, 1)
+    assert (totals.running, totals.failed_24h) == (1, 1)
+
+
+@pytest.mark.django_db
+def test_worker_without_token_and_long_ids_are_reported_exactly(settings):
+    enable_remote_workers(settings)
+    long_a = "w" * 70 + "a"
+    long_b = "w" * 70 + "b"
+    settings.VOXHELM_WORKER_TOKENS = {long_a: "token-a", long_b: "token-b"}
+    Worker.objects.create(worker_id="retired")
+
+    output = run("disable", "retired")
+
+    assert "Worker retired disabled" in output
+    assert "has no token for retired, so every request of this worker gets HTTP 401" in output
+    listing = run("list")
+    assert f"\n{long_a}  " in listing
+    assert f"\n{long_b}  " in listing
+    assert f"Worker {long_b} disabled" in run("disable", long_b)
+    assert "has no token" not in run("enable", long_b)

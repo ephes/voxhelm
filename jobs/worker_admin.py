@@ -72,6 +72,7 @@ class ToggleResult:
     enabled: bool
     changed: bool
     row_exists: bool
+    token_configured: bool
     running: int
 
 
@@ -99,15 +100,16 @@ def worker_status(
     return STATUS_OK
 
 
-def job_counts(worker_ids: list[str], *, now: datetime) -> dict[str, dict[str, int]]:
+def job_counts(worker_ids: list[str] | None, *, now: datetime) -> dict[str, dict[str, int]]:
     """Return active/expired leases and terminal jobs of the last 24 h per worker.
 
     Retried attempts are not attributable: a retryable failure or an expired lease
     with attempts left re-queues the job and clears ``assigned_worker_id``. Only
-    the final outcome counts, for the worker that held the last lease.
+    the final outcome counts, for the worker that held the last lease. ``None``
+    counts every worker without an ``IN`` list.
     """
 
-    if not worker_ids:
+    if worker_ids is not None and not worker_ids:
         return {}
     cutoff = now - RECENT_WINDOW
     running = Q(state=Job.State.RUNNING)
@@ -115,12 +117,13 @@ def job_counts(worker_ids: list[str], *, now: datetime) -> dict[str, dict[str, i
     recent = Q(finished_at__gte=cutoff)
     succeeded = recent & Q(state=Job.State.SUCCEEDED)
     failed = recent & Q(state=Job.State.FAILED)
+    jobs = Job.objects.filter(execution_mode=Job.ExecutionMode.REMOTE_PULL).exclude(
+        assigned_worker_id=""
+    )
+    if worker_ids is not None:
+        jobs = jobs.filter(assigned_worker_id__in=worker_ids)
     rows = (
-        Job.objects.filter(
-            execution_mode=Job.ExecutionMode.REMOTE_PULL,
-            assigned_worker_id__in=worker_ids,
-        )
-        .filter(running | succeeded | failed)
+        jobs.filter(running | succeeded | failed)
         .order_by()
         .values("assigned_worker_id")
         .annotate(
@@ -134,9 +137,11 @@ def job_counts(worker_ids: list[str], *, now: datetime) -> dict[str, dict[str, i
 
 
 def worker_overview(
-    *, limit: int = LIST_LIMIT_DEFAULT, now: datetime | None = None
+    *, limit: int | None = LIST_LIMIT_DEFAULT, now: datetime | None = None
 ) -> WorkerOverview:
-    if not 1 <= limit <= LIST_LIMIT_MAX:
+    """Rows for the first ``limit`` worker IDs in ID order; ``None`` means all of them."""
+
+    if limit is not None and not 1 <= limit <= LIST_LIMIT_MAX:
         raise ValueError(f"limit must be between 1 and {LIST_LIMIT_MAX}.")
     now = now or timezone.now()
     configured = configured_worker_ids()
@@ -144,11 +149,17 @@ def worker_overview(
     with transaction.atomic():
         known_ids = set(Worker.objects.values_list("worker_id", flat=True))
         all_ids = sorted(known_ids | configured)
-        shown_ids = all_ids[:limit]
-        workers = {
-            worker.worker_id: worker for worker in Worker.objects.filter(worker_id__in=shown_ids)
-        }
-        counts = job_counts(shown_ids, now=now)
+        if limit is None:
+            shown_ids = all_ids
+            workers = {worker.worker_id: worker for worker in Worker.objects.all()}
+            counts = job_counts(None, now=now)
+        else:
+            shown_ids = all_ids[:limit]
+            workers = {
+                worker.worker_id: worker
+                for worker in Worker.objects.filter(worker_id__in=shown_ids)
+            }
+            counts = job_counts(shown_ids, now=now)
 
     rows = []
     for worker_id in shown_ids:
@@ -190,7 +201,7 @@ def worker_overview(
 def worker_totals(*, now: datetime | None = None) -> WorkerTotals:
     """Sums over every known or configured worker, for the operator page."""
 
-    overview = worker_overview(limit=LIST_LIMIT_MAX, now=now)
+    overview = worker_overview(limit=None, now=now)
     rows = overview.rows
     return WorkerTotals(
         workers=overview.total,
@@ -251,5 +262,6 @@ def set_worker_enabled(worker_id: str, *, enabled: bool) -> ToggleResult:
         enabled=enabled,
         changed=changed,
         row_exists=row_exists,
+        token_configured=worker_id in configured_worker_ids(),
         running=active_lease_count(worker_id, now=timezone.now()),
     )

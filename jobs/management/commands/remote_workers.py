@@ -14,10 +14,10 @@ from jobs.worker_admin import (
 HOSTNAME_DISPLAY_MAX = 64
 
 
-def display_text(value: str, *, max_length: int = HOSTNAME_DISPLAY_MAX) -> str:
-    """Make heartbeat-supplied text safe for a terminal: printable and bounded."""
+def display_text(value: str, *, max_length: int | None = None) -> str:
+    """Make text safe for a terminal: printable, and cut at ``max_length`` if given."""
 
-    if len(value) > max_length:
+    if max_length is not None and len(value) > max_length:
         value = value[:max_length] + "…"
     if not value.isprintable():
         return ascii(value)
@@ -41,7 +41,7 @@ def format_row(row: WorkerRow) -> str:
         f"{display_text(row.worker_id)}",
         f"status={row.status}",
         f"enabled={'yes' if row.enabled else 'no'}",
-        f"host={display_text(row.hostname)}",
+        f"host={display_text(row.hostname, max_length=HOSTNAME_DISPLAY_MAX)}",
         f"last_seen={format_age(row.last_seen_age_seconds)}",
         f"running={row.running}/{row.concurrency}",
     ]
@@ -134,4 +134,9 @@ class Command(BaseCommand):
             self.stdout.write(
                 f"Running leases kept: {result.running}. The worker may still heartbeat, "
                 "complete or fail them; disabling never revokes a lease."
+            )
+        if not result.token_configured:
+            self.stdout.write(
+                f"Note: VOXHELM_WORKER_TOKENS has no token for {name}, so every request of "
+                "this worker gets HTTP 401 whatever its enabled flag says."
             )
