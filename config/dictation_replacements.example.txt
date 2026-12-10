@@ -1,0 +1,21 @@
+# Example dictation replacement rules (VOXHELM_DICTATION_REPLACEMENTS_FILE).
+#
+# One rule per line: misheard spellings, comma-separated, "=>", the intended
+# spelling. Literal text, case-insensitive, whole words only; see
+# "Dictation replacements" in README.md. The same lines can be entered in
+# VoiceInk's Dictionary -> Word Replacements (docs/voiceink-dictionary.md).
+#
+# These are recurring mishearings of public product names from real German
+# dictation (Parakeet and Cohere Transcribe 2). A deployment keeps its own
+# rules file with its own names; add a rule only for a misspelling that recurs
+# and whose spelling means nothing else in dictation.
+Merch Request, Merch-Request, MerchRequest => Merge Request
+merchen => mergen
+gemercht => gemergt
+Cloud Code => Claude Code
+Cloud Desktop => Claude Desktop
+Soul => Sol
+Voxel, Voxelm, Voxelem => Voxhelm
+Pi Infra, Pi-Infra, PiInfra => pyinfra
+Voice Inc., Voice Inc, Voice Ink => VoiceInk
+OpenCloud, Open Cloud => OpenClaw

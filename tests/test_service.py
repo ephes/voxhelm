@@ -573,12 +573,31 @@ def test_whispercpp_backend_keeps_processors_without_word_timestamps(
         model_name="ggml-large-v3.bin",
         processors=4,
     )
+    # Long audio: every part gets its minute (test_cohere covers the policy).
+    monkeypatch.setattr(
+        "transcriptions.service.whispercpp_processors_for", lambda path, configured: configured
+    )
     args = _capture_whispercpp_args(
         backend, monkeypatch=monkeypatch, tmp_path=tmp_path, settings=settings
     )
     assert args[args.index("-p") + 1] == "4"
     assert "-oj" in args
     assert "-ojf" not in args
+
+
+def test_whispercpp_backend_runs_short_audio_on_one_processor(
+    monkeypatch, tmp_path: Path, settings
+) -> None:
+    backend = WhisperCppBackend(
+        binary_path="/tmp/fake-whisper-cli",
+        model_name="ggml-large-v3.bin",
+        processors=4,
+    )
+    args = _capture_whispercpp_args(
+        backend, monkeypatch=monkeypatch, tmp_path=tmp_path, settings=settings
+    )
+    # A dictation split into four parts loses words at every cut.
+    assert args[args.index("-p") + 1] == "1"
 
 
 def test_whispercpp_backend_normalizes_input_audio_before_transcribing(

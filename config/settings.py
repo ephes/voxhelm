@@ -270,8 +270,27 @@ def get_sync_parakeet_model_names() -> set[str]:
     return names - reserved
 
 
+def get_sync_cohere_model_names() -> set[str]:
+    """Sync model names that select Cohere Transcribe 2: ``cohere`` and
+    ``VOXHELM_COHERE_MODEL_NAME``, unless a name already means something else
+    (an accepted Whisper name or a Parakeet name)."""
+    from django.conf import settings as django_settings
+
+    names = {"cohere", django_settings.VOXHELM_COHERE_MODEL_NAME}
+    reserved = {
+        *get_batch_accepted_stt_models(),
+        "whisperkit",
+        django_settings.VOXHELM_WHISPERKIT_MODEL,
+        *get_sync_parakeet_model_names(),
+        "",
+    }
+    return names - reserved
+
+
 def get_sync_accepted_stt_models() -> set[str]:
-    return get_accepted_stt_models() | get_sync_parakeet_model_names()
+    return (
+        get_accepted_stt_models() | get_sync_parakeet_model_names() | get_sync_cohere_model_names()
+    )
 
 
 def get_batch_accepted_stt_models() -> set[str]:
@@ -452,6 +471,30 @@ if VOXHELM_KNOWN_SPEAKER_STT_BACKEND not in {"", "parakeet"}:
 VOXHELM_PARAKEET_TIMEOUT_SECONDS = validate_positive_int(
     "VOXHELM_PARAKEET_TIMEOUT_SECONDS", int(os.getenv("VOXHELM_PARAKEET_TIMEOUT_SECONDS", "1800"))
 )
+# Cohere Transcribe 2 (mlx-audio, the ``cohere`` extra), loaded once into the
+# control process and kept resident. Only sync requests with a Cohere model name
+# (``cohere`` or VOXHELM_COHERE_MODEL_NAME) use it. The model directory is
+# deployed at a pinned revision; empty means the backend is unavailable and
+# such requests fall back to the automatic Whisper chain.
+VOXHELM_COHERE_MODEL_DIR = os.getenv("VOXHELM_COHERE_MODEL_DIR", "").strip()
+VOXHELM_COHERE_MODEL_NAME = os.getenv("VOXHELM_COHERE_MODEL_NAME", "cohere-transcribe-2.0").strip()
+# "verbatim" keeps fillers and repetitions; "clean" drops them.
+VOXHELM_COHERE_TRANSCRIPT_MODE = (
+    os.getenv("VOXHELM_COHERE_TRANSCRIPT_MODE", "verbatim").strip() or "verbatim"
+)
+if VOXHELM_COHERE_TRANSCRIPT_MODE not in {"verbatim", "clean"}:
+    raise ValueError("VOXHELM_COHERE_TRANSCRIPT_MODE must be 'verbatim' or 'clean'.")
+# Dictation replacements (transcriptions/replacements.py): the rules file
+# (config/dictation_replacements.example.txt shows the format); empty, the
+# default, switches them off. "dictation" applies them to sync requests for the
+# dictation models (Cohere and Parakeet names), "all" to every sync request,
+# "off" to none. Batch jobs and Wyoming never use them.
+VOXHELM_DICTATION_REPLACEMENTS_FILE = os.getenv("VOXHELM_DICTATION_REPLACEMENTS_FILE", "").strip()
+VOXHELM_DICTATION_REPLACEMENTS_SCOPE = (
+    os.getenv("VOXHELM_DICTATION_REPLACEMENTS_SCOPE", "dictation").strip().lower() or "dictation"
+)
+if VOXHELM_DICTATION_REPLACEMENTS_SCOPE not in {"dictation", "all", "off"}:
+    raise ValueError("VOXHELM_DICTATION_REPLACEMENTS_SCOPE must be 'dictation', 'all' or 'off'.")
 # Window transcription (D-27): whisper large-v3-turbo on one 32 s clip, run through
 # VOXHELM_WHISPERCPP_BIN. The file (a name in VOXHELM_MODEL_CACHE_DIR or a path) must
 # have the pinned SHA-256 (transcriptions/windows.py); any other file is refused.

@@ -162,6 +162,13 @@ with more than half of the audio missing. The remote workers on `atlas` and
 `studio` therefore run with one processor (ops-control host config); with `-p 1`
 such an error reaches whisper-cli's non-zero exit.
 
+Audio shorter than two minutes always runs on one processor, whatever
+`VOXHELM_WHISPERCPP_PROCESSORS` says: each part gets at least 60 s. `-p N`
+cuts the audio into N equal parts and decodes them without context across
+the cuts, so a 10 s dictation with `-p 4` was decoded as four 2.5 s pieces with
+words split at every cut (on 60 real dictations 61 % instead of 86 % of the
+technical terms right).
+
 As a backstop, every whisper.cpp run checks its raw segments against the real
 duration of the normalized WAV (frames / rate) before the temporary WAV is
 removed (`transcriptions/coverage.py`). Segment records require string text.
@@ -531,6 +538,17 @@ export VOXHELM_PARAKEET_CHUNK_SECONDS="600"
 export VOXHELM_PARAKEET_OVERLAP_SECONDS="30"
 export VOXHELM_PARAKEET_MAX_SENTENCE_SECONDS=""  # unset: no --max-duration
 export VOXHELM_PARAKEET_TIMEOUT_SECONDS="1800"
+# Cohere Transcribe 2 for sync requests with model=cohere (see "Cohere
+# Transcribe 2 for dictation"): the `cohere` extra and a local model directory
+# at a pinned revision; empty leaves the backend unavailable. "clean" drops
+# fillers and repetitions.
+export VOXHELM_COHERE_MODEL_DIR=""
+export VOXHELM_COHERE_MODEL_NAME="cohere-transcribe-2.0"
+export VOXHELM_COHERE_TRANSCRIPT_MODE="verbatim"
+# Dictation replacements (see "Dictation replacements"): the rules file (empty
+# switches them off) and which sync requests get them: dictation | all | off.
+export VOXHELM_DICTATION_REPLACEMENTS_FILE=""
+export VOXHELM_DICTATION_REPLACEMENTS_SCOPE="dictation"
 # Window transcription for the ad-analysis drift check (D-27): whisper
 # large-v3-turbo through VOXHELM_WHISPERCPP_BIN. A file name in
 # VOXHELM_MODEL_CACHE_DIR or a path; the file must have the pinned SHA-256
@@ -814,6 +832,7 @@ curl -X POST http://127.0.0.1:8000/v1/audio/transcriptions \
 | --- | --- |
 | `whisper-1`, `gpt-4o-mini-transcribe` | The configured default chain: `VOXHELM_STT_BACKEND` (whisper.cpp large-v3 in production), then `VOXHELM_STT_FALLBACK_BACKEND` (mlx-whisper) |
 | `parakeet`, `parakeet-tdt-0.6b-v3` (the value of `VOXHELM_PARAKEET_MODEL_NAME`) | NVIDIA Parakeet TDT 0.6B v3 through the `parakeet-mlx` CLI, then the default Whisper chain |
+| `cohere`, `cohere-transcribe-2.0` (the value of `VOXHELM_COHERE_MODEL_NAME`) | Cohere Transcribe 2 (2B) resident in the control process through mlx-audio, then the default Whisper chain; the recommended model for dictation |
 | `VOXHELM_WHISPERCPP_MODEL` (e.g. `ggml-large-v3.bin`) | whisper.cpp only |
 | `VOXHELM_MLX_MODEL` (e.g. `mlx-community/whisper-large-v3-mlx`) | mlx-whisper only |
 | `whisperkit`, `VOXHELM_WHISPERKIT_MODEL` | WhisperKit only, and only with `VOXHELM_WHISPERKIT_ENABLED=true` |
@@ -857,6 +876,89 @@ The `parakeet` backend runs the CLI once per request and loads the model each
 time, unlike the resident `parakeet-mlx` backend of the Wyoming sidecar. On the
 Studio a 15 s German dictation took 0.6-1.7 s end to end with Parakeet and
 2.9-3.0 s with `whisper-1` (whisper.cpp large-v3), measured 2026-12-10.
+
+### Cohere Transcribe 2 for dictation
+
+`model=cohere` (or `cohere-transcribe-2.0`, the value of
+`VOXHELM_COHERE_MODEL_NAME`) runs Cohere Transcribe 2 (2B, Apache-2.0) through
+mlx-audio inside the control process. The model is loaded on the first such
+request (about 3 s) and stays resident (about 4.3 GB), so a 10 s dictation takes
+about 0.2 s of inference. It needs the `cohere` extra (`uv sync --extra cohere`,
+Apple Silicon only) and `VOXHELM_COHERE_MODEL_DIR`, a local copy of
+`mlx-community/cohere-transcribe-2.0-bf16` at a pinned revision
+(`config.json`, `model.safetensors` and the tokenizer files); the model is only
+ever loaded from that path, never from the Hugging Face Hub. Replacing the
+files at that path makes the next request load them again. One MLX model runs
+at a time in the control process: Cohere and the mlx-whisper fallback share a
+lock.
+
+Cohere knows 14 languages (ar de el en es fr it ja ko nl pl pt vi zh). A
+request for another `language`, a missing extra or an empty or incomplete model
+directory falls back to the default Whisper chain, logged like the Parakeet
+fallback. Without `language` Cohere picks the language itself; Cohere
+recommends sending it for clips under 4 s. `prompt` is ignored: the model takes
+no prompt, vocabulary or hotwords. `VOXHELM_COHERE_TRANSCRIPT_MODE=clean`
+drops fillers and repetitions; the default `verbatim` keeps them. Segments are
+the decoded windows (up to 35 s each, cut at quiet points), so `vtt` and
+`verbose_json` carry coarse times; use a Whisper model for subtitles.
+
+Why it is the dictation model, and why `whisper-1` stays on Whisper: on 58 real
+German and English dictations of the owner (ops-meta
+`reviews/asr-recherche-20261210.md`) Cohere got 90.5 % of the technical terms
+right against 86.5 % for whisper.cpp large-v3 on one processor and 82.5 % for
+Parakeet, with fewer than half the word errors and no hallucinated text on
+unintelligible audio. The other sync clients (podcast archive, voice memos,
+OpenClaw voice notes) send `whisper-1` and rely on Whisper's segment times and
+long-form behaviour, and the model was three days old when it was added, so
+dictation clients choose it by name instead of it replacing the default.
+
+### Dictation replacements
+
+With `VOXHELM_DICTATION_REPLACEMENTS_FILE` set, sync responses for the
+dictation models (the Cohere and Parakeet names) go through a list of word
+replacements after transcription: fixed spellings for names and terms that the
+models mishear the same way again and again ("Merch Request" to "Merge
+Request", "Cloud Code" to "Claude Code", "GPT-6 Soul" to "GPT-6 Sol"). The
+file holds one rule per line; see
+[`config/dictation_replacements.example.txt`](config/dictation_replacements.example.txt):
+
+```text
+Merch Request, Merch-Request, MerchRequest => Merge Request
+```
+
+Matching is literal and case-insensitive and only takes whole words: a rule
+never fires inside a longer word ("Soul" leaves "Soulmusik" alone), a hyphen
+counts as a word boundary ("Soul-Review" becomes "Sol-Review"), a space matches
+any whitespace, and the longest spelling wins. A rule written in lowercase on
+both sides is an ordinary word and keeps a capital at the start of a sentence
+("Merchen" becomes "Mergen"); any other replacement is used as written. A
+spelling ending in a period ("Voice Inc.") keeps the period when it ends the
+sentence. The replacements change `text` and every segment's text in all
+response formats; the `X-Voxhelm-Replacements` header says how many were made
+(`0` when none matched, absent when the rules did not run). Batch jobs and
+Wyoming never use them.
+
+A deployment keeps its own rules, made from its own recurring mistakes; the
+production rules are deployment configuration (ops-control), not part of this
+repository, because they contain private names. Their starting set, 16 rules
+counted in the owner's VoiceInk dictations outside the test set of the ASR
+research, lifts Cohere from 90.5 % to 96.8 % of the terms on the 58-clip test
+set and Parakeet from 82.5 % to 88.1 %, without a wrong replacement; across
+all 6955 dictations 143 of the 144 matches were the intended term and one was
+unclear. Add a rule only for a recurring mishearing whose spelling means
+nothing else in dictation (a bare "Cloud" is sometimes really the cloud, so it
+has no rule). The file is read again when it changes, without a restart; a
+file that does not parse or cannot be read fails sync requests in scope with
+HTTP 500 naming the problem, rather than silently skipping the rules. Empty
+`VOXHELM_DICTATION_REPLACEMENTS_FILE` (the default) switches the rules off;
+`VOXHELM_DICTATION_REPLACEMENTS_SCOPE` is `dictation` (default), `all` (every
+sync request, `whisper-1` included) or `off`. To use the same
+rules in VoiceInk, see [docs/voiceink-dictionary.md](docs/voiceink-dictionary.md);
+when VoiceInk transcribes through Voxhelm, keep both lists the same.
+
+`evals/dictation_endpoint_bench.py` sends a set of clips to a running sync
+endpoint and records text, latency and the `X-Voxhelm-*` headers per clip, in
+the shape the research's `score.py` reads.
 
 ## Batch Large-Input Contract
 

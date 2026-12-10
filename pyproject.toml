@@ -39,6 +39,10 @@ routing = [
 parakeet = [
     "parakeet-mlx==0.5.3; platform_system == 'Darwin' and platform_machine == 'arm64'",
 ]
+# In-process Cohere Transcribe 2 for the sync endpoint (backend "cohere").
+cohere = [
+    "mlx-audio==0.6.10; platform_system == 'Darwin' and platform_machine == 'arm64'",
+]
 
 [dependency-groups]
 dev = [
@@ -86,6 +90,12 @@ module = ["mlx_whisper"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+# The optional "cohere" extra; untyped when installed, absent otherwise.
+module = ["mlx_audio", "mlx_audio.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
 module = ["boto3", "boto3.*", "botocore", "botocore.*"]
 ignore_missing_imports = true
 
@@ -104,3 +114,8 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["config", "jobs", "operators", "synthesis", "transcriptions"]
 force-include = { "lane_scheduler.py" = "lane_scheduler.py" }
+
+[tool.uv]
+# mlx-audio (the cohere extra) would otherwise lift huggingface-hub to 2.x under
+# mlx-whisper and pyannote on every Apple Silicon install.
+constraint-dependencies = ["huggingface-hub<2"]

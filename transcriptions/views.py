@@ -13,7 +13,11 @@ from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from config.settings import get_sync_accepted_stt_models, get_sync_parakeet_model_names
+from config.settings import (
+    get_sync_accepted_stt_models,
+    get_sync_cohere_model_names,
+    get_sync_parakeet_model_names,
+)
 
 from .errors import ApiError
 from .input_media import (
@@ -24,7 +28,9 @@ from .input_media import (
 )
 from .json_input import decode_json_object
 from .observability import emit_transcription_debug_log, summarize_audio_file
+from .replacements import Replacements, apply_to_result, load_replacements
 from .service import (
+    COHERE_BACKEND_NAME,
     PARAKEET_BACKEND_NAME,
     InferenceCancelled,
     TranscribeParams,
@@ -44,6 +50,13 @@ class ParsedRequest:
     prompt: str | None
     language: str | None
     response_format: str
+
+
+@dataclass(frozen=True)
+class SyncTranscription:
+    result: TranscriptionResult
+    # Dictation replacements made; ``None`` when they did not run for this request.
+    replacements: int | None
 
 
 @require_GET
@@ -100,7 +113,11 @@ async def audio_transcriptions(request: HttpRequest) -> HttpResponse:
         return openai_error_response(
             "Transcription was cancelled.", status=500, error_type="server_error"
         )
-    return render_response(result=result, response_format=parsed_request.response_format)
+    return render_response(
+        result=result.result,
+        response_format=parsed_request.response_format,
+        replacements=result.replacements,
+    )
 
 
 def _parse_request(request: HttpRequest) -> ParsedRequest:
@@ -108,12 +125,60 @@ def _parse_request(request: HttpRequest) -> ParsedRequest:
     return parse_transcription_request(request)
 
 
+def sync_backend_for_model(request_model: str) -> str | None:
+    """The backend a sync model name selects explicitly, or ``None`` for the
+    automatic chain. Chosen here, at the sync endpoint, never from a model
+    name elsewhere (Wyoming clients send names too)."""
+    if request_model in get_sync_parakeet_model_names():
+        return PARAKEET_BACKEND_NAME
+    if request_model in get_sync_cohere_model_names():
+        return COHERE_BACKEND_NAME
+    return None
+
+
+_REPLACEMENTS_LOCK = threading.Lock()
+_REPLACEMENTS_CACHE: dict[str, tuple[tuple[int, int, int, int], Replacements]] = {}
+
+
+def dictation_replacements(request_model: str) -> Replacements | None:
+    """The replacement rules for this sync request, or ``None`` when they do not apply.
+
+    The rules file is read again when its size, mtime or inode changes, so an
+    edited file takes effect without a restart. A broken file fails the request
+    (HTTP 500 naming the file and line) instead of silently skipping the rules.
+    """
+    scope = settings.VOXHELM_DICTATION_REPLACEMENTS_SCOPE
+    path = settings.VOXHELM_DICTATION_REPLACEMENTS_FILE
+    if scope == "off" or not path:
+        return None
+    if scope == "dictation" and sync_backend_for_model(request_model) is None:
+        return None
+    try:
+        info = Path(path).stat()
+    except OSError as exc:
+        raise RuntimeError(f"Dictation replacements file {path} cannot be read.") from exc
+    stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    with _REPLACEMENTS_LOCK:
+        cached = _REPLACEMENTS_CACHE.get(path)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        try:
+            replacements = load_replacements(path)
+        except ValueError as exc:
+            raise RuntimeError(f"Dictation replacements are invalid: {exc}") from exc
+        _REPLACEMENTS_CACHE.clear()
+        _REPLACEMENTS_CACHE[path] = (stamp, replacements)
+        return replacements
+
+
 def _run_transcription(
     parsed_request: ParsedRequest,
     cancel_event: threading.Event,
-) -> TranscriptionResult | None:
+) -> SyncTranscription | None:
     """Run the transcription; return None when it was cancelled by the caller."""
     try:
+        # Before the inference: a broken rules file fails fast.
+        replacements = dictation_replacements(parsed_request.request_model)
         started_at = time.monotonic()
         result = transcribe_audio(
             parsed_request.input_path,
@@ -122,15 +187,12 @@ def _run_transcription(
                 prompt=parsed_request.prompt,
                 language=parsed_request.language,
                 cancel_event=cancel_event,
-                # Parakeet is chosen here, at the sync endpoint, never from a
-                # model name elsewhere (Wyoming clients send names too).
-                backend=(
-                    PARAKEET_BACKEND_NAME
-                    if parsed_request.request_model in get_sync_parakeet_model_names()
-                    else None
-                ),
+                backend=sync_backend_for_model(parsed_request.request_model),
             ),
         )
+        replaced: int | None = None
+        if replacements is not None:
+            result, replaced = apply_to_result(result, replacements)
         if settings.VOXHELM_STT_DEBUG_LOGGING:
             emit_transcription_debug_log(
                 source="http.audio_transcriptions",
@@ -141,7 +203,7 @@ def _run_transcription(
                 result=result,
                 duration_ms=int((time.monotonic() - started_at) * 1000),
             )
-        return result
+        return SyncTranscription(result=result, replacements=replaced)
     except InferenceCancelled:
         if not cancel_event.is_set():
             raise
@@ -276,8 +338,13 @@ def optional_string(value: object) -> str | None:
     return normalized or None
 
 
-def render_response(*, result: TranscriptionResult, response_format: str) -> HttpResponse:
+def render_response(
+    *, result: TranscriptionResult, response_format: str, replacements: int | None = None
+) -> HttpResponse:
     response = render_response_body(result=result, response_format=response_format)
+    if replacements is not None:
+        # How many dictation replacements changed the text (0 when none matched).
+        response["X-Voxhelm-Replacements"] = str(replacements)
     # Which backend and model produced the transcript, e.g. whisper.cpp after a
     # Parakeet request fell back. Headers keep the OpenAI body shape unchanged.
     if result.backend_name:

@@ -59,6 +59,12 @@ PARAKEET_LANGUAGES = frozenset(
     "bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk".split()
 )
 PARAKEET_MODEL_FILES = ("config.json", "model.safetensors")
+# Cohere Transcribe 2 through mlx-audio, loaded once into this process; needs
+# the ``cohere`` extra. Only the sync endpoint selects it (``model=cohere``).
+COHERE_BACKEND_NAME = "cohere"
+# The 14 languages of Cohere Transcribe 2; without a language it detects one.
+COHERE_LANGUAGES = frozenset("ar de el en es fr it ja ko nl pl pt vi zh".split())
+COHERE_MODEL_FILES = ("config.json", "model.safetensors")
 _LOGGER = logging.getLogger(__name__)
 LEADING_FILLER_WORDS = {
     "de": ("okay", "ok", "und", "also", "äh", "ah", "hm", "hmm"),
@@ -76,6 +82,8 @@ LEADING_FILLER_PATTERNS = {
 # ``-np`` would silence. Bounded so a noisy run cannot flood logs or errors.
 _WHISPERCPP_ERROR_LINE = re.compile(r"fail|error|abort|out of memory", re.IGNORECASE)
 WHISPERCPP_DIAGNOSTIC_MAX_LINES = 20
+# Shortest part of the audio worth its own whisper.cpp processor (``-p``).
+WHISPERCPP_MIN_PART_SECONDS = 60
 WHISPERCPP_DIAGNOSTIC_MAX_LINE_CHARS = 300
 GERMAN_DISCOURSE_PARTICLE_PATTERN = re.compile(
     r"^(?P<prefix>(?:wie|was)\s+ist)\s+(?P<particle>denn|eigentlich|mal)\s+",
@@ -100,8 +108,9 @@ class TranscribeParams:
     cancel_event: threading.Event | None = field(default=None, compare=False, repr=False)
     # Run exactly this backend (then the mlx fallback if it is unavailable)
     # instead of resolving one from the model name. The Wyoming sidecar sets
-    # it for ``parakeet-mlx``; the sync endpoint sets ``parakeet`` for a
-    # Parakeet model name, which falls back to the automatic Whisper chain.
+    # it for ``parakeet-mlx``; the sync endpoint sets ``parakeet`` or
+    # ``cohere`` for their model names, which fall back to the automatic
+    # Whisper chain.
     backend: str | None = None
     allow_backend_fallback: bool = True
 
@@ -263,7 +272,11 @@ class WhisperCppBackend:
             # Token offsets of the later chunks are chunk-relative when
             # whisper.cpp splits the audio across processors, so word timings
             # need a single processor.
-            processors = 1 if params.word_timestamps else self.processors
+            processors = (
+                1
+                if params.word_timestamps
+                else whispercpp_processors_for(normalized_audio_path, self.processors)
+            )
             args = [
                 executable,
                 "-m",
@@ -336,6 +349,24 @@ class WhisperCppBackend:
                 )
                 raise
         return replace(result, coverage=coverage)
+
+
+def whispercpp_processors_for(wav_path: Path, configured: int) -> int:
+    """Processors for a run: each part of the audio gets at least
+    ``WHISPERCPP_MIN_PART_SECONDS`` (the configured count when the duration
+    cannot be read; the coverage check after the run reports that).
+
+    ``-p N`` cuts the audio into N equal parts and decodes them without
+    context across the cuts. On a 10 s dictation ``-p 4`` decodes four 2.5 s
+    pieces and splits words at every cut (measured on 60 dictations: 61 %
+    instead of 86 % of the technical terms right); a single part is barely
+    slower there.
+    """
+    try:
+        duration_seconds = wav_duration_seconds(wav_path)
+    except RuntimeError:
+        return configured
+    return max(1, min(configured, int(duration_seconds // WHISPERCPP_MIN_PART_SECONDS)))
 
 
 def whispercpp_error_lines(stderr: object) -> list[str]:
@@ -713,6 +744,121 @@ class ParakeetInProcessBackend:
         }
         normalized = normalize_parakeet_payload(payload, model_name=self.model_name)
         return replace(normalized, backend_name=PARAKEET_INPROCESS_BACKEND_NAME)
+
+
+_COHERE_MODELS: dict[Path, tuple[_ParakeetGeneration, Any]] = {}
+
+
+def _cohere_installed_generation(configured: Path) -> _ParakeetGeneration:
+    directory = configured.resolve()
+    try:
+        files = [(directory / name).stat() for name in COHERE_MODEL_FILES]
+    except OSError as exc:
+        raise BackendUnavailableError("Cohere model files are unavailable.") from exc
+    if not all(S_ISREG(metadata.st_mode) for metadata in files):
+        raise BackendUnavailableError("Cohere model files must be regular files.")
+    return directory, tuple(map(file_generation, files))
+
+
+class CohereBackend:
+    """Cohere Transcribe 2 through ``mlx_audio`` in this process, model kept loaded.
+
+    For dictation on the sync endpoint: the resident model answers a 10 s
+    dictation in about 0.3 s, where a per-request load would cost seconds. The
+    model directory is deployed at a pinned revision and loaded from its local
+    path only, so mlx-audio never contacts the Hugging Face Hub. Inference
+    shares ``_MLX_LOCK`` with mlx-whisper: one MLX model runs at a time in this
+    process. The first request after a start or a model update loads it.
+    """
+
+    def __init__(self, *, model_dir: str, model_name: str, transcript_mode: str) -> None:
+        self.model_dir = model_dir
+        self.model_name = model_name
+        self.transcript_mode = transcript_mode
+
+    def transcribe(self, audio_path: Path, params: TranscribeParams) -> TranscriptionResult:
+        language = normalize_language_code(params.language) or "auto"
+        if language != "auto" and language not in COHERE_LANGUAGES:
+            raise BackendUnavailableError(f"Cohere does not support language '{params.language}'.")
+        try:
+            from mlx_audio.stt import load
+        except ModuleNotFoundError as exc:
+            raise BackendUnavailableError(
+                "mlx-audio is not installed. Install the 'cohere' extra."
+            ) from exc
+        if not self.model_dir:
+            raise BackendUnavailableError(
+                "Cohere is not configured. Set VOXHELM_COHERE_MODEL_DIR to the deployed model."
+            )
+        configured = Path(self.model_dir).expanduser().absolute()
+        with process_output_directory(prefix="voxhelm-cohere-") as temp_dir:
+            # mlx-audio decodes only WAV, FLAC, MP3 and Vorbis; ffmpeg takes the rest (m4a).
+            normalized_audio_path = Path(temp_dir) / "input.wav"
+            normalize_audio_to_wav_16k_mono(
+                input_path=audio_path, output_path=normalized_audio_path
+            )
+            with _MLX_LOCK:
+                _raise_if_cancelled(params)
+                generation = _cohere_installed_generation(configured)
+                resident = _COHERE_MODELS.get(configured)
+                if resident is None or resident[0] != generation:
+                    del resident
+                    _COHERE_MODELS.pop(configured, None)
+                    started = monotonic()
+                    # A Path, never a str: a str is resolved as a Hub repo id first.
+                    model = load(generation[0])
+                    if _cohere_installed_generation(configured) != generation:
+                        raise BackendUnavailableError("Cohere model changed while loading.")
+                    _COHERE_MODELS[configured] = (generation, model)
+                    _LOGGER.info("cohere model loaded seconds=%.1f", monotonic() - started)
+                else:
+                    model = resident[1]
+                _raise_if_cancelled(params)
+                output = model.generate(
+                    str(normalized_audio_path),
+                    language=language,
+                    transcript_mode=self.transcript_mode,
+                )
+        _raise_if_cancelled(params)
+        return normalize_cohere_output(
+            output, language=language if language != "auto" else None, model_name=self.model_name
+        )
+
+
+def normalize_cohere_output(
+    output: object, *, language: str | None, model_name: str
+) -> TranscriptionResult:
+    """One segment per decoded window (mlx-audio splits audio at quiet points
+    into windows of at most 35 s); Cohere returns no finer timings here."""
+    segments: list[TranscriptionSegment] = []
+    raw_segments = getattr(output, "segments", None)
+    if isinstance(raw_segments, list):
+        for raw_segment in raw_segments:
+            if not isinstance(raw_segment, dict):
+                continue
+            segment_text = raw_segment.get("text")
+            start = _finite_seconds(raw_segment.get("start"))
+            end = _finite_seconds(raw_segment.get("end"))
+            if not isinstance(segment_text, str) or not segment_text.strip():
+                continue
+            if start is None or end is None:
+                continue
+            segments.append(
+                TranscriptionSegment(
+                    id=len(segments), start=start, end=max(end, start), text=segment_text.strip()
+                )
+            )
+    raw_text = getattr(output, "text", None)
+    text = " ".join(raw_text.split()) if isinstance(raw_text, str) else ""
+    if not text:
+        text = " ".join(segment.text for segment in segments)
+    return TranscriptionResult(
+        text=text,
+        language=language,
+        segments=segments,
+        backend_name=COHERE_BACKEND_NAME,
+        model_name=model_name,
+    )
 
 
 class WhisperKitBackend:
@@ -1212,6 +1358,30 @@ def parakeet_backend_chain() -> list[BackendInvocation]:
     return chain
 
 
+def cohere_backend_chain() -> list[BackendInvocation]:
+    """Cohere, then the automatic Whisper chain (as for Parakeet).
+
+    Only the sync HTTP endpoint asks for it (``backend="cohere"``). It falls
+    back to Whisper when Cohere is not available here or does not support the
+    requested language.
+    """
+    chain = [
+        BackendInvocation(
+            COHERE_BACKEND_NAME,
+            build_backend_service(
+                backend_name=COHERE_BACKEND_NAME,
+                model_name=settings.VOXHELM_COHERE_MODEL_NAME,
+            ),
+        )
+    ]
+    chain.extend(
+        invocation
+        for invocation in get_backend_services_for_model("auto")
+        if invocation.name != COHERE_BACKEND_NAME
+    )
+    return chain
+
+
 def known_speaker_backend_chain(
     request_model: str, *, language: str | None = None
 ) -> list[str] | None:
@@ -1266,12 +1436,14 @@ def get_backend_services_for_params(params: TranscribeParams) -> list[BackendInv
 def explicit_backend_chain(params: TranscribeParams) -> list[BackendInvocation]:
     """The requested backend, then mlx-whisper if that one is unavailable.
 
-    ``parakeet`` (sync requests for Parakeet) falls back to the whole automatic
-    Whisper chain instead.
+    ``parakeet`` and ``cohere`` (sync requests for those models) fall back to
+    the whole automatic Whisper chain instead.
     """
     assert params.backend
     if params.backend == PARAKEET_BACKEND_NAME:
         return parakeet_backend_chain()
+    if params.backend == COHERE_BACKEND_NAME:
+        return cohere_backend_chain()
     chain = [
         BackendInvocation(
             params.backend,
@@ -1344,6 +1516,12 @@ def build_backend_service(*, backend_name: str, model_name: str) -> BackendProto
             model_dir=settings.VOXHELM_PARAKEET_MODEL_DIR,
             model_name=model_name,
         )
+    if backend_name == COHERE_BACKEND_NAME:
+        return CohereBackend(
+            model_dir=settings.VOXHELM_COHERE_MODEL_DIR,
+            model_name=model_name,
+            transcript_mode=settings.VOXHELM_COHERE_TRANSCRIPT_MODE,
+        )
     raise RuntimeError(f"Unsupported STT backend '{backend_name}'.")
 
 
@@ -1379,6 +1557,8 @@ def resolve_model_name_for_backend(*, request_model: str, backend_name: str) -> 
         return settings.VOXHELM_WHISPERKIT_MODEL
     if backend_name in (PARAKEET_BACKEND_NAME, PARAKEET_INPROCESS_BACKEND_NAME):
         return settings.VOXHELM_PARAKEET_MODEL_NAME
+    if backend_name == COHERE_BACKEND_NAME:
+        return settings.VOXHELM_COHERE_MODEL_NAME
     raise RuntimeError(f"Unsupported STT backend '{backend_name}'.")
 
 
