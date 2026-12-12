@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remote workers retry an interrupted completion or HTTP 503 once with the original result and manifest, preserving a transcription whose acknowledgement was lost.
+
 - Remote workers reject staged uploads whose downloaded length differs from the claim before transcribing or publishing artifacts. They also clean up the temporary file if opening the artifact store fails.
 
 - Page through `remote_workers list` using the printed `--after` cursor to reach workers beyond the per-page limit.

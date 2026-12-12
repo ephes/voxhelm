@@ -1250,6 +1250,18 @@ the staged row. For transport or ambiguous deletion errors, Voxhelm logs the
 staged upload ID and keeps the row for retry. An identical completion request
 from the same worker and lease retries cleanup and preserves the committed
 manifest and finish time. Changed result metadata is refused with a conflict.
+
+After a connection failure, request timeout or HTTP 503, the remote worker sends
+the same completion once more after a pause of up to one second, including the original processing time and artifact
+manifest. Each send has the configured HTTP timeout. Inference and uploads run
+once. Heartbeats continue during completion. A heartbeat conflict can arrive
+after the server has committed, so the completion response decides the outcome.
+If the replay is unconfirmed or the lease is refused, the worker reports an
+error locally. The server keeps any committed success and recovers an outstanding
+lease through normal expiry. Other HTTP 5xx statuses and unreadable success
+responses also leave settlement to the server, without a replay. Until expiry,
+an outstanding lease occupies the worker’s claim slot.
+
 `tests/test_remote_recovery_contracts.py` covers these boundaries with process
 death, reopened connections and a portable synthetic object store.
 

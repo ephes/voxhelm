@@ -1210,3 +1210,108 @@ def test_accepted_again_after_mixed_failure_streak(monkeypatch, caplog):
     assert caplog.records[-1].getMessage() == (
         "control plane accepted worker again after 2 failed poll(s) worker_id=atlas"
     )
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [
+        (503, 200),
+        ("disconnect", 200),
+        ("timeout", 200),
+        ("proxy", 200),
+        (503, 503),
+        (503, 409),
+        (409,),
+        (500,),
+        ("invalid",),
+        ("oversized",),
+    ],
+)
+def test_worker_replays_only_completion(monkeypatch, tmp_path, responses):
+    import httpx
+
+    client = RecordingClient()
+    monkeypatch.setattr(
+        client, "complete_job", worker_cli.WorkerClient.complete_job.__get__(client)
+    )
+    monkeypatch.setattr(client, "heartbeat_worker", Mock(return_value={}))
+    monkeypatch.setattr(client, "claim", Mock(return_value=base_claim()))
+    fail = Mock()
+    monkeypatch.setattr(client, "fail_job", fail)
+    install_fake_download(monkeypatch, tmp_path)
+    infer = Mock(return_value=sample_transcription_result())
+    monkeypatch.setattr(worker_cli, "transcribe_claim_audio", infer)
+    store = get_artifact_store()
+    files = Mock(wraps=store.put_file)
+    buffers = Mock(wraps=store.put_bytes)
+    monkeypatch.setattr(store, "put_file", files)
+    monkeypatch.setattr(store, "put_bytes", buffers)
+    requests = []
+    pause = Mock()
+    monkeypatch.setattr(worker_cli, "sleep", pause)
+    monkeypatch.setattr(worker_cli, "MAX_CONTROL_RESPONSE_BYTES", 16)
+
+    def respond(request):
+        assert request.url.path.endswith("/complete")
+        requests.append(request.content)
+        status = responses[len(requests) - 1]
+        if status == "disconnect":
+            raise httpx.RemoteProtocolError("connection closed")
+        if status == "timeout":
+            raise httpx.ReadTimeout("response timed out")
+        if status == "proxy":
+            raise httpx.ProxyError("503 Service Unavailable")
+        if status in {"invalid", "oversized"}:
+            body = b"?" if status == "invalid" else b" " * 17
+            return httpx.Response(200, stream=httpx.ByteStream(body))
+        return httpx.Response(status, stream=httpx.ByteStream(b"{}"))
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(respond), **kw)
+    )
+    if responses[-1] == 200:
+        outcome = worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+        assert outcome is worker_cli.WorkerOutcome.SUCCEEDED
+    else:
+        expected = (
+            worker_cli.WorkerLeaseLost
+            if responses[-1] == 409
+            else worker_cli.WorkerCompletionUnconfirmed
+        )
+        with pytest.raises(expected):
+            worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+
+    assert pause.call_count == len(responses) - 1
+    assert requests == [requests[0]] * len(responses)
+    infer.assert_called_once()
+    assert files.call_count == 1
+    assert buffers.call_count == 2
+    fail.assert_not_called()
+
+
+def test_invalid_completion_payload_fails_claim_before_send(monkeypatch, tmp_path):
+    client = RecordingClient()
+    monkeypatch.setattr(
+        client, "complete_job", worker_cli.WorkerClient.complete_job.__get__(client)
+    )
+    monkeypatch.setattr(client, "heartbeat_worker", Mock(return_value={}))
+    monkeypatch.setattr(client, "claim", Mock(return_value=base_claim()))
+    fail = Mock()
+    monkeypatch.setattr(client, "fail_job", fail)
+    install_fake_download(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        worker_cli, "transcribe_claim_audio", Mock(return_value=sample_transcription_result())
+    )
+    monkeypatch.setattr(
+        worker_cli, "build_result_metadata", Mock(return_value={"duration_seconds": float("nan")})
+    )
+    transport = Mock(side_effect=AssertionError("invalid payload sent"))
+    monkeypatch.setattr(worker_cli.httpx, "AsyncClient", transport)
+    assert (
+        worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+        is worker_cli.WorkerOutcome.FAILED
+    )
+    transport.assert_not_called()
+    fail.assert_called_once()
+    assert "non-finite" in fail.call_args.kwargs["error_detail"]

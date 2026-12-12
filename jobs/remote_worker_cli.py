@@ -133,6 +133,18 @@ class WorkerHeartbeatShutdownError(WorkerError):
     """Heartbeat teardown failed; do not change an already published outcome."""
 
 
+class WorkerTransportError(WorkerError):
+    """The control request timed out or its connection was interrupted."""
+
+
+class WorkerResponseError(WorkerError):
+    """A successful HTTP response could not be consumed."""
+
+
+class WorkerCompletionUnconfirmed(WorkerError):
+    """Completion may have committed; leave settlement to the control plane."""
+
+
 class WorkerLeaseLost(WorkerError):
     """The server definitively revoked this attempt."""
 
@@ -235,7 +247,28 @@ class WorkerClient:
             "result_metadata": result_metadata,
             "artifacts": artifacts,
         }
-        return self._request_json("POST", f"/v1/internal/work/{job_id}/complete", payload)
+        path = f"/v1/internal/work/{job_id}/complete"
+        replay = False
+        while True:
+            try:
+                return self._request_json("POST", path, payload)
+            except WorkerHttpError as exc:
+                if exc.status in {401, 403, 404, 409}:
+                    raise WorkerLeaseLost("Remote completion or lease was refused.") from exc
+                if not replay and 400 <= exc.status < 500:
+                    raise
+                if exc.status != 503 or replay:
+                    raise WorkerCompletionUnconfirmed("Remote completion unconfirmed.") from exc
+            except WorkerTransportError as exc:
+                if replay:
+                    raise WorkerCompletionUnconfirmed("Remote completion unconfirmed.") from exc
+            except WorkerError as exc:
+                if not replay and not isinstance(exc, WorkerResponseError):
+                    raise
+                raise WorkerCompletionUnconfirmed("Remote completion unconfirmed.") from exc
+            replay = True
+            LOGGER.warning("Retrying unconfirmed remote completion job_id=%s", job_id)
+            sleep(min(1, self.config.http_timeout_seconds))
 
     def fail_job(
         self,
@@ -339,16 +372,20 @@ class WorkerClient:
                         # that ignores our identity encoding request.
                         async for chunk in response.aiter_raw(chunk_size=min(65536, limit + 1)):
                             if len(body) + len(chunk) > limit:
-                                raise WorkerError(
+                                raise WorkerResponseError(
                                     f"Voxhelm worker API response exceeded the {limit}-byte limit."
                                 )
                             body.extend(chunk)
                         return status, parse_json_response(bytes(body))
         except TimeoutError, httpx.TimeoutException:
-            raise WorkerError(
+            raise WorkerTransportError(
                 "Voxhelm worker API request exceeded the configured elapsed budget."
             ) from None
-        except (httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+        except (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ProxyError, OSError) as exc:
+            raise WorkerTransportError(
+                f"Could not reach Voxhelm worker API: {type(exc).__name__}."
+            ) from None
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise WorkerError(
                 f"Could not reach Voxhelm worker API: {type(exc).__name__}."
             ) from None
@@ -437,7 +474,7 @@ def parse_json_response(body: bytes) -> Any:
     try:
         return json.loads(body.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
-        raise WorkerError("Voxhelm worker API returned invalid JSON.") from exc
+        raise WorkerResponseError("Voxhelm worker API returned invalid JSON.") from exc
 
 
 def process_claim(
@@ -648,7 +685,7 @@ def run_worker_once(
     LOGGER.info("claimed remote job job_id=%s worker_id=%s", job_id, config.worker_id)
     try:
         process_claim(claim, config=config, client=client)
-    except WorkerLeaseLost, WorkerHeartbeatShutdownError:
+    except WorkerLeaseLost, WorkerHeartbeatShutdownError, WorkerCompletionUnconfirmed:
         raise
     except Exception as exc:
         LOGGER.exception("remote job failed job_id=%s worker_id=%s", job_id, config.worker_id)
