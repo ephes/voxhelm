@@ -1587,6 +1587,12 @@ only. `VOXHELM_TRANSCRIPTION_EXECUTION_MODE` must be either `django_tasks` or
 integers. URL inputs are validated against `VOXHELM_ALLOWED_URL_HOSTS` when the
 job is submitted, before a remote job can remain queued.
 
+For staged uploads the remote worker compares the downloaded file length with
+`input.size_bytes` before uploading artifacts or transcribing. A mismatch fails
+the attempt and the worker removes the temporary file. The size must be a
+non-negative integer, so zero requires an empty file. Older claims that omit
+the size or send JSON `null` continue without a length check.
+
 URL fetches (sync transcription, batch jobs, the operator UI and remote
 workers) share one SSRF-guarded fetcher:
 

@@ -705,10 +705,22 @@ def materialize_staged_upload(raw_input: dict[str, Any]) -> DownloadedMedia:
     suffix = detect_media_suffix(filename, content_type)
     if not suffix:
         raise WorkerError("Staged upload has an unsupported media type.")
+    expected_size = raw_input.get("size_bytes")
+    if expected_size is not None and (
+        isinstance(expected_size, bool) or not isinstance(expected_size, int) or expected_size < 0
+    ):
+        raise WorkerError("claim.input.size_bytes must be a non-negative integer.")
     destination = reserve_temp_media_path(suffix=suffix)
-    store = get_artifact_store_for_identity(optional_dict(staged.get("storage_identity")))
     try:
+        store = get_artifact_store_for_identity(optional_dict(staged.get("storage_identity")))
         store.download_file(key=storage_key, destination_path=destination)
+        if expected_size is not None:
+            actual_size = destination.stat().st_size
+            if actual_size != expected_size:
+                raise WorkerError(
+                    f"Staged upload size mismatch: expected {expected_size} bytes, "
+                    f"got {actual_size}."
+                )
     except Exception:
         destination.unlink(missing_ok=True)
         raise

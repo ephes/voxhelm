@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remote workers reject staged uploads whose downloaded length differs from the claim before transcribing or publishing artifacts. They also clean up the temporary file if opening the artifact store fails.
+
 - Page through `remote_workers list` using the printed `--after` cursor to reach workers beyond the per-page limit.
 
 - Let `POST /v1/audio/transcriptions` select Cohere Transcribe 2 (2B) with `model=cohere` or `model=cohere-transcribe-2.0` (the value of `VOXHELM_COHERE_MODEL_NAME`), the recommended model for dictation. It runs through mlx-audio in the control process and stays loaded after the first request (about 0.2 s for a 10 s dictation on the Studio, about 4.3 GB of memory). It needs the new `cohere` extra (mlx-audio 0.6.10, Apple Silicon) and `VOXHELM_COHERE_MODEL_DIR`, a local copy of `mlx-community/cohere-transcribe-2.0-bf16` at a pinned revision, and falls back to the default Whisper chain like Parakeet when either is missing or the requested `language` is not one of its 14. `VOXHELM_COHERE_TRANSCRIPT_MODE=clean` drops fillers. `whisper-1` and the other Whisper names stay on Whisper, and `VOXHELM_STT_BACKEND`/`VOXHELM_STT_FALLBACK_BACKEND` refuse `cohere`, so batch jobs and Wyoming never load it. `uv.lock` adds mlx-audio and its dependencies and moves mlx 0.31.0 -> 0.32.5 and huggingface-hub 1.6.0 -> 1.33.0 for every install on Apple Silicon (`huggingface-hub<2` is now a uv constraint).

@@ -428,6 +428,79 @@ def test_parse_worker_config_uses_django_token_map(settings: Any) -> None:
     assert config.token == "json-style-token"
 
 
+@pytest.mark.parametrize(
+    ("size_fields", "data", "error"),
+    [
+        ({"size_bytes": 7}, b"abc", "Staged upload size mismatch: expected 7 bytes, got 3."),
+        ({"size_bytes": 7}, b"abcdefgh", "Staged upload size mismatch: expected 7 bytes, got 8."),
+        ({"size_bytes": 7}, b"abcdefg", None),
+        ({"size_bytes": 0}, b"a", "Staged upload size mismatch: expected 0 bytes, got 1."),
+        ({"size_bytes": 0}, b"", None),
+        ({}, b"legacy", None),
+        ({"size_bytes": None}, b"legacy", None),
+        ({"size_bytes": 7}, None, "Filesystem artifact store identity is missing root."),
+    ],
+)
+def test_worker_checks_staged_upload(monkeypatch, settings, tmp_path, size_fields, data, error):
+    root = tmp_path / "artifacts"
+    configure_filesystem_store(settings, root)
+    staged: dict[str, Any] = {"storage_key": "input.mp3"}
+    if data is None:
+        staged["storage_identity"] = {"backend": "filesystem"}
+    else:
+        root.mkdir()
+        (root / "input.mp3").write_bytes(data)
+    claim = base_claim()
+    claim["input"] = {
+        "kind": "upload",
+        "filename": "input.mp3",
+        "staged_artifact": staged,
+        **size_fields,
+    }
+    destination = tmp_path / "reserved.mp3"
+
+    def reserve(*, suffix):
+        destination.touch(exist_ok=False)
+        return destination
+
+    monkeypatch.setattr(worker_cli, "reserve_temp_media_path", reserve)
+    transcribe = Mock(return_value=sample_transcription_result())
+    monkeypatch.setattr(worker_cli, "transcribe_claim_audio", transcribe)
+    client = RecordingClient()
+    monkeypatch.setattr(client, "claim", lambda **_: claim)
+    monkeypatch.setattr(client, "heartbeat_worker", lambda **_: {})
+    report_failure = Mock()
+    monkeypatch.setattr(client, "fail_job", report_failure)
+
+    outcome = worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+
+    assert not destination.exists()
+    if error is None:
+        assert outcome is worker_cli.WorkerOutcome.SUCCEEDED
+        transcribe.assert_called_once()
+        assert "transcript.txt" in artifact_by_name(completed_payload(client))
+        report_failure.assert_not_called()
+    else:
+        assert outcome is worker_cli.WorkerOutcome.FAILED
+        transcribe.assert_not_called()
+        assert client.completed is None
+        assert not (root / claim["artifact_prefix"]).exists()
+        report_failure.assert_called_once_with(
+            job_id=claim["id"], lease_token=claim["lease_token"], error_detail=error, retryable=True
+        )
+
+
+@pytest.mark.parametrize("size", [-1, True, 7.0, "7"])
+def test_invalid_staged_size_fails_before_download(monkeypatch, size):
+    open_store = Mock()
+    monkeypatch.setattr(worker_cli, "get_artifact_store_for_identity", open_store)
+    with pytest.raises(worker_cli.WorkerError, match=r"claim\.input\.size_bytes"):
+        worker_cli.materialize_staged_upload(
+            {"filename": "input.mp3", "size_bytes": size, "staged_artifact": {"storage_key": "src"}}
+        )
+    open_store.assert_not_called()
+
+
 def test_materialize_staged_upload_removes_reserved_file_on_download_failure(
     monkeypatch: Any,
     tmp_path: Path,
