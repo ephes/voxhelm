@@ -77,11 +77,13 @@ from transcriptions.profiles import (
 )
 from transcriptions.sanitizer import sanitize_result
 from transcriptions.service import (
+    COHERE_BACKEND_NAME,
     PARAKEET_BACKEND_NAME,
     BackendUnavailableError,
     TranscribeParams,
     TranscriptionResult,
     build_backend_service,
+    check_cohere_model_dir,
     resolve_model_name_for_backend,
     resolve_parakeet_runtime,
     resolve_whispercpp_binary,
@@ -794,6 +796,7 @@ def transcribe_claim_audio(*, claim: dict[str, Any], audio_path: Path) -> Transc
                         prompt=None,
                         language=language,
                         word_timestamps=word_timestamps,
+                        segment_timings=True,
                     ),
                 )
             except BackendUnavailableError as exc:
@@ -1152,15 +1155,7 @@ def build_capabilities() -> dict[str, Any]:
             models.add(resolve_model_name_for_backend(request_model="auto", backend_name=backend))
         except RuntimeError:
             continue
-    models.update(
-        model
-        for model in (
-            settings.VOXHELM_WHISPERCPP_MODEL,
-            settings.VOXHELM_MLX_MODEL,
-            settings.VOXHELM_WHISPERKIT_MODEL if settings.VOXHELM_WHISPERKIT_ENABLED else "",
-        )
-        if model
-    )
+    models.update(whisper_model_names())
 
     diarization_available = diarization_runtime_available()
     output_formats = ["text", "json", "vtt", "dote", "podlove"]
@@ -1189,7 +1184,9 @@ def with_current_stt_runtimes(capabilities: dict[str, Any]) -> dict[str, Any]:
 
     Called on every heartbeat: a worker advertises Parakeet only while its CLI
     resolves and its model directory is complete, so a worker whose model went
-    away gets whisper.cpp claims from the next poll on. Transcription profiles
+    away gets whisper.cpp claims from the next poll on. Cohere is advertised the
+    same way, while mlx-audio is installed and its model directory is complete;
+    a worker without it runs a Cohere job's automatic target. Transcription profiles
     (``ad-analysis-v1``) are advertised under ``profiles`` by the same check, and
     only while the window runtime of the drift check and the chapter windows
     (``whisper-cli`` and the pinned turbo model) and ffprobe resolve too; a worker
@@ -1199,11 +1196,18 @@ def with_current_stt_runtimes(capabilities: dict[str, Any]) -> dict[str, Any]:
     models = {str(name) for name in capabilities.get("models", [])}
     backends.discard(PARAKEET_BACKEND_NAME)
     models.discard(settings.VOXHELM_PARAKEET_MODEL_NAME)
+    backends.discard(COHERE_BACKEND_NAME)
+    if settings.VOXHELM_COHERE_MODEL_NAME not in whisper_model_names():
+        # A Cohere name that equals a Whisper model stays advertised for Whisper.
+        models.discard(settings.VOXHELM_COHERE_MODEL_NAME)
     profiles: list[str] = []
     if parakeet_runtime_available():
         backends.add(PARAKEET_BACKEND_NAME)
         models.add(settings.VOXHELM_PARAKEET_MODEL_NAME)
         profiles = available_profile_names()
+    if cohere_runtime_available():
+        backends.add(COHERE_BACKEND_NAME)
+        models.add(settings.VOXHELM_COHERE_MODEL_NAME)
     return {
         **capabilities,
         "backends": sorted(backends),
@@ -1240,6 +1244,37 @@ def parakeet_runtime_available() -> bool:
     ):
         LOGGER.info("parakeet capability available=%s %s", available, detail)
     _parakeet_last_available = available
+    return available
+
+
+def whisper_model_names() -> set[str]:
+    return {
+        settings.VOXHELM_WHISPERCPP_MODEL,
+        settings.VOXHELM_MLX_MODEL,
+        settings.VOXHELM_WHISPERKIT_MODEL if settings.VOXHELM_WHISPERKIT_ENABLED else "",
+    } - {""}
+
+
+_cohere_last_available: bool | None = None
+
+
+def cohere_runtime_available() -> bool:
+    global _cohere_last_available
+    available, detail = False, ""
+    if not module_available("mlx_audio"):
+        detail = "mlx-audio is not installed"
+    else:
+        try:
+            check_cohere_model_dir(settings.VOXHELM_COHERE_MODEL_DIR)
+        except BackendUnavailableError as exc:
+            detail = str(exc)
+        else:
+            available = True
+    if available != _cohere_last_available and (
+        settings.VOXHELM_COHERE_MODEL_DIR or _cohere_last_available
+    ):
+        LOGGER.info("cohere capability available=%s %s", available, detail)
+    _cohere_last_available = available
     return available
 
 

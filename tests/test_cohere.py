@@ -15,7 +15,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 
 import transcriptions.service as service
 import transcriptions.views as views
-from config.settings import get_sync_cohere_model_names
+from config.settings import get_cohere_model_names
 from transcriptions.service import (
     BackendUnavailableError,
     CohereBackend,
@@ -223,10 +223,10 @@ def test_cohere_names_never_take_over_an_existing_name(settings) -> None:
     settings.VOXHELM_WHISPERCPP_MODEL = "ggml-large-v3.bin"
     settings.VOXHELM_PARAKEET_MODEL_NAME = "parakeet-tdt-0.6b-v3"
     settings.VOXHELM_COHERE_MODEL_NAME = "cohere-transcribe-2.0"
-    assert get_sync_cohere_model_names() == {"cohere", "cohere-transcribe-2.0"}
+    assert get_cohere_model_names() == {"cohere", "cohere-transcribe-2.0"}
     for taken in ["whisper-1", "auto", "ggml-large-v3.bin", "parakeet", "parakeet-tdt-0.6b-v3", ""]:
         settings.VOXHELM_COHERE_MODEL_NAME = taken
-        assert get_sync_cohere_model_names() == {"cohere"}
+        assert get_cohere_model_names() == {"cohere"}
 
 
 # --- sync endpoint ---------------------------------------------------------------

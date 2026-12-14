@@ -270,10 +270,10 @@ def get_sync_parakeet_model_names() -> set[str]:
     return names - reserved
 
 
-def get_sync_cohere_model_names() -> set[str]:
-    """Sync model names that select Cohere Transcribe 2: ``cohere`` and
-    ``VOXHELM_COHERE_MODEL_NAME``, unless a name already means something else
-    (an accepted Whisper name or a Parakeet name)."""
+def get_cohere_model_names() -> set[str]:
+    """Model names that select Cohere Transcribe 2 for sync requests and batch
+    jobs: ``cohere`` and ``VOXHELM_COHERE_MODEL_NAME``, unless a name already
+    means something else (an accepted Whisper name or a Parakeet name)."""
     from django.conf import settings as django_settings
 
     names = {"cohere", django_settings.VOXHELM_COHERE_MODEL_NAME}
@@ -288,13 +288,17 @@ def get_sync_cohere_model_names() -> set[str]:
 
 
 def get_sync_accepted_stt_models() -> set[str]:
-    return (
-        get_accepted_stt_models() | get_sync_parakeet_model_names() | get_sync_cohere_model_names()
-    )
+    return get_accepted_stt_models() | get_sync_parakeet_model_names() | get_cohere_model_names()
 
 
 def get_batch_accepted_stt_models() -> set[str]:
     return {"auto", *get_accepted_stt_models()}
+
+
+def get_batch_job_stt_models() -> set[str]:
+    """Model names a batch transcription job takes: ``auto``, the Whisper names
+    and the Cohere names."""
+    return get_batch_accepted_stt_models() | get_cohere_model_names()
 
 
 DEBUG = os.getenv("DJANGO_DEBUG", "").lower() in {"1", "true", "yes", "on"}
@@ -411,12 +415,12 @@ VOXHELM_WORKER_TOKENS = validate_disjoint_token_values(
 VOXHELM_STT_BACKEND = os.getenv("VOXHELM_STT_BACKEND", "whispercpp").strip()
 VOXHELM_STT_FALLBACK_BACKEND = os.getenv("VOXHELM_STT_FALLBACK_BACKEND", "mlx").strip()
 # Cohere loads a 4 GB model into the process that runs it; only sync requests
-# that name it (model=cohere) may start it, never the shared default chain,
-# which batch jobs and the Wyoming sidecar use too.
+# and batch jobs that name it (model=cohere) may start it, never the shared
+# default chain, which the Wyoming sidecar uses too.
 if "cohere" in {VOXHELM_STT_BACKEND, VOXHELM_STT_FALLBACK_BACKEND}:
     raise ValueError(
         "VOXHELM_STT_BACKEND and VOXHELM_STT_FALLBACK_BACKEND cannot be 'cohere'; "
-        "sync requests select it with model=cohere."
+        "sync requests and batch jobs select it with model=cohere."
     )
 VOXHELM_MLX_MODEL = os.getenv("VOXHELM_MLX_MODEL", "mlx-community/whisper-large-v3-mlx")
 # Conditioning the decoder on previously generated text is Whisper's main cause of
@@ -480,10 +484,12 @@ VOXHELM_PARAKEET_TIMEOUT_SECONDS = validate_positive_int(
     "VOXHELM_PARAKEET_TIMEOUT_SECONDS", int(os.getenv("VOXHELM_PARAKEET_TIMEOUT_SECONDS", "1800"))
 )
 # Cohere Transcribe 2 (mlx-audio, the ``cohere`` extra), loaded once into the
-# control process and kept resident. Only sync requests with a Cohere model name
-# (``cohere`` or VOXHELM_COHERE_MODEL_NAME) use it. The model directory is
-# deployed at a pinned revision; empty means the backend is unavailable and
-# such requests fall back to the automatic Whisper chain.
+# process that runs it (control process or remote worker) and kept resident.
+# Only sync requests and batch jobs with a Cohere model name (``cohere`` or
+# VOXHELM_COHERE_MODEL_NAME) use it. The model directory is deployed at a
+# pinned revision; empty means the backend is unavailable and such requests
+# fall back to the automatic Whisper chain (a remote worker then does not
+# advertise it).
 VOXHELM_COHERE_MODEL_DIR = os.getenv("VOXHELM_COHERE_MODEL_DIR", "").strip()
 VOXHELM_COHERE_MODEL_NAME = os.getenv("VOXHELM_COHERE_MODEL_NAME", "cohere-transcribe-2.0").strip()
 # "verbatim" keeps fillers and repetitions; "clean" drops them.

@@ -14,8 +14,8 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from config.settings import (
+    get_cohere_model_names,
     get_sync_accepted_stt_models,
-    get_sync_cohere_model_names,
     get_sync_parakeet_model_names,
 )
 
@@ -131,7 +131,7 @@ def sync_backend_for_model(request_model: str) -> str | None:
     name elsewhere (Wyoming clients send names too)."""
     if request_model in get_sync_parakeet_model_names():
         return PARAKEET_BACKEND_NAME
-    if request_model in get_sync_cohere_model_names():
+    if request_model in get_cohere_model_names():
         return COHERE_BACKEND_NAME
     return None
 
@@ -188,6 +188,7 @@ def _run_transcription(
                 language=parsed_request.language,
                 cancel_event=cancel_event,
                 backend=sync_backend_for_model(parsed_request.request_model),
+                segment_timings=parsed_request.response_format in {"verbose_json", "vtt"},
             ),
         )
         replaced: int | None = None

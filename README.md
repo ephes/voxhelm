@@ -538,10 +538,11 @@ export VOXHELM_PARAKEET_CHUNK_SECONDS="600"
 export VOXHELM_PARAKEET_OVERLAP_SECONDS="30"
 export VOXHELM_PARAKEET_MAX_SENTENCE_SECONDS=""  # unset: no --max-duration
 export VOXHELM_PARAKEET_TIMEOUT_SECONDS="1800"
-# Cohere Transcribe 2 for sync requests with model=cohere (see "Cohere
-# Transcribe 2 for dictation"): the `cohere` extra and a local model directory
-# at a pinned revision; empty leaves the backend unavailable. "clean" drops
-# fillers and repetitions.
+# Cohere Transcribe 2 for sync requests and batch jobs with model=cohere (see
+# "Cohere Transcribe 2 for dictation" and "Cohere Transcribe 2 for batch
+# jobs"): the `cohere` extra and a local model directory at a pinned revision;
+# empty leaves the backend unavailable (a remote worker then does not
+# advertise it). "clean" drops fillers and repetitions.
 export VOXHELM_COHERE_MODEL_DIR=""
 export VOXHELM_COHERE_MODEL_NAME="cohere-transcribe-2.0"
 export VOXHELM_COHERE_TRANSCRIPT_MODE="verbatim"
@@ -832,14 +833,16 @@ curl -X POST http://127.0.0.1:8000/v1/audio/transcriptions \
 | --- | --- |
 | `whisper-1`, `gpt-4o-mini-transcribe` | The configured default chain: `VOXHELM_STT_BACKEND` (whisper.cpp large-v3 in production), then `VOXHELM_STT_FALLBACK_BACKEND` (mlx-whisper) |
 | `parakeet`, `parakeet-tdt-0.6b-v3` (the value of `VOXHELM_PARAKEET_MODEL_NAME`) | NVIDIA Parakeet TDT 0.6B v3 through the `parakeet-mlx` CLI, then the default Whisper chain |
-| `cohere`, `cohere-transcribe-2.0` (the value of `VOXHELM_COHERE_MODEL_NAME`) | Cohere Transcribe 2 (2B) resident in the control process through mlx-audio, then the default Whisper chain; the recommended model for dictation |
+| `cohere`, `cohere-transcribe-2.0` (the value of `VOXHELM_COHERE_MODEL_NAME`) | Cohere Transcribe 2 (2B) resident in the process that runs it through mlx-audio, then the default Whisper chain; the recommended model for dictation, also accepted by `/v1/jobs` |
 | `VOXHELM_WHISPERCPP_MODEL` (e.g. `ggml-large-v3.bin`) | whisper.cpp only |
 | `VOXHELM_MLX_MODEL` (e.g. `mlx-community/whisper-large-v3-mlx`) | mlx-whisper only |
 | `whisperkit`, `VOXHELM_WHISPERKIT_MODEL` | WhisperKit only, and only with `VOXHELM_WHISPERKIT_ENABLED=true` |
 
 Any other name returns HTTP 400 `Unsupported model '<name>'. Accepted values: …`.
 Only this synchronous endpoint selects Parakeet by name: `/v1/jobs` rejects
-the Parakeet names, and Wyoming clients cannot select Parakeet by name. Either
+the Parakeet names, and Wyoming clients cannot select Parakeet by name. The
+Cohere names select Cohere for `/v1/jobs` too (see "Cohere Transcribe 2 for
+batch jobs"); Wyoming cannot select it. Either
 Parakeet name that equals a name which already means something else (`auto`,
 `whisper-1`, a Whisper model, or `whisperkit` and `VOXHELM_WHISPERKIT_MODEL`
 even while WhisperKit is disabled) keeps that meaning everywhere, batch jobs
@@ -900,9 +903,18 @@ directory falls back to the default Whisper chain, logged like the Parakeet
 fallback. Without `language` Cohere picks the language itself; Cohere
 recommends sending it for clips under 4 s. `prompt` is ignored: the model takes
 no prompt, vocabulary or hotwords. `VOXHELM_COHERE_TRANSCRIPT_MODE=clean`
-drops fillers and repetitions; the default `verbatim` keeps them. Segments are
-the decoded windows (up to 35 s each, cut at quiet points), so `vtt` and
-`verbose_json` carry coarse times; use a Whisper model for subtitles.
+drops fillers and repetitions; the default `verbatim` keeps them. Cohere
+decodes windows of up to 35 s, cut at quiet points. For `verbose_json` and
+`vtt` (and for batch jobs) it also times every word with the alignment heads of
+the checkpoint, which costs about 30 ms on a 10 s dictation, and the segments
+are sentences built from those words; `json` and `text` skip that and keep one
+segment per window. A segment ends after a word with `.`, `!`, `?` or `…` (closing quotes or
+brackets may follow) or before it would grow past 30 s, and a sentence may run
+on into the next window. The segment text is cut from the decoded text, so
+punctuation that is not a word of its own (a dash, Chinese `。`) stays. When mlx-audio cannot align the words of a window it
+fails the whole run; Voxhelm then decodes the audio again without word timings
+and returns one segment per window, logged as `cohere word timestamps
+unavailable`.
 
 Why it is the dictation model, and why `whisper-1` stays on Whisper: on 58 real
 German and English dictations of the owner (ops-meta
@@ -910,9 +922,49 @@ German and English dictations of the owner (ops-meta
 right against 86.5 % for whisper.cpp large-v3 on one processor and 82.5 % for
 Parakeet, with fewer than half the word errors and no hallucinated text on
 unintelligible audio. The other sync clients (podcast archive, voice memos,
-OpenClaw voice notes) send `whisper-1` and rely on Whisper's segment times and
-long-form behaviour, and the model was three days old when it was added, so
-dictation clients choose it by name instead of it replacing the default.
+OpenClaw voice notes) send `whisper-1` and rely on Whisper's long-form
+behaviour, and the model was three days old when it was added, so dictation
+clients choose it by name instead of it replacing the default.
+
+### Cohere Transcribe 2 for batch jobs
+
+A transcription job (`POST /v1/jobs`) with `"model": "cohere"` (or
+`cohere-transcribe-2.0`) runs Cohere instead of the default chain; `auto` and
+the Whisper names are unchanged. The job gets the sentence segments described
+above, so `vtt`, `json`, `dote` and `podlove` carry sentence cues, diarization
+labels them by overlap like Whisper segments, and known-speaker jobs with the
+re-cut split them at speaker changes with Cohere's word timings. Dictation
+replacements never apply to jobs.
+
+- Local execution: Cohere in the control process, then the default Whisper
+  chain when Cohere is unavailable there or does not know the job's `language`.
+- `remote_pull`: a worker that advertises `cohere` claims the job with Cohere
+  and the configured default target as `fallbacks`; a worker without Cohere
+  claims it with the default target alone, so the job never waits for a Cohere
+  worker. A job whose `language` Cohere does not know goes to the default
+  target directly. The result metadata names the backend that ran. A worker advertises
+  `cohere` (and the model `VOXHELM_COHERE_MODEL_NAME`) while mlx-audio is
+  installed (the `cohere` extra) and `VOXHELM_COHERE_MODEL_DIR` is complete,
+  checked on every heartbeat; the model stays loaded in the worker process
+  after the first job (about 4.8 GB of MLX memory, 7.2 GB resident).
+
+Remote workers read their own `VOXHELM_COHERE_TRANSCRIPT_MODE`; `clean` suits
+published transcripts (it drops fillers and repetitions much as Whisper does),
+while the control process keeps `verbatim` for dictation.
+
+Measured on the Studio (M4 Max, 2026-12-14; ops-meta
+`reviews/cohere-batch-20261214.md`) on three episodes (Django Chat, English,
+56 min; two Python Podcast episodes, German, 70 and 43 min): Cohere with word
+timings took 42-73 s per episode against 194-307 s for whisper.cpp large-v3 on
+one processor (what the workers run for `auto` jobs) and 127-213 s for
+mlx-whisper large-v3. Its word starts lie within 0.07-0.08 s (median) and
+0.17-0.20 s (p90) of Parakeet's; its sentence segments start within 0.29-0.38 s
+(p90) of Parakeet's word starts, whisper.cpp's segments within 0.44-0.60 s. A
+sample of the differences to Whisper showed mostly kept repetitions and
+fillers (verbatim) and, in German, clearly better technical terms (PyPy,
+mypy, Pyrefly, "Bill of Materials" where Whisper wrote "pipi", "mypi", "pi
+refly", "bildung mit t reels"); Cohere hyphenates German compounds less
+("Frozen Dict").
 
 ### Dictation replacements
 
@@ -1759,7 +1811,11 @@ resolves and `VOXHELM_PARAKEET_MODEL_DIR` holds `config.json` and
 `model.safetensors`, re-checked on every heartbeat, and log the CLI version at
 startup; they also advertise `whispercpp` whenever its binary and model are
 present, even outside their configured chain, so the fallback keeps word
-timings. Routed jobs with a language Parakeet does not support skip it. Remote STT runs are admitted through the non-interactive lane of the
+timings. Routed jobs with a language Parakeet does not support skip it. Jobs
+with a Cohere model name follow the same pattern: Cohere first for a worker
+that advertises `cohere` (while mlx-audio and `VOXHELM_COHERE_MODEL_DIR`
+resolve, re-checked on every heartbeat), then the configured default target,
+which a worker without Cohere claims alone. Remote STT runs are admitted through the non-interactive lane of the
 lane scheduler, like local ones.
 Workers advertise transcription profiles (`"profiles": ["ad-analysis-v1"]`) by
 the same per-heartbeat Parakeet check, and only while `whisper-cli` and the

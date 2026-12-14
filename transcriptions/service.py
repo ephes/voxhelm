@@ -10,9 +10,11 @@ import re
 import shutil
 import subprocess
 import threading
+import unicodedata
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from pathlib import Path
 from stat import S_ISREG
 from threading import Lock
@@ -60,7 +62,8 @@ PARAKEET_LANGUAGES = frozenset(
 )
 PARAKEET_MODEL_FILES = ("config.json", "model.safetensors")
 # Cohere Transcribe 2 through mlx-audio, loaded once into this process; needs
-# the ``cohere`` extra. Only the sync endpoint selects it (``model=cohere``).
+# the ``cohere`` extra. Sync requests and batch jobs select it by its model
+# names (``model=cohere``), never the automatic chain.
 COHERE_BACKEND_NAME = "cohere"
 # The 14 languages of Cohere Transcribe 2; without a language it detects one.
 COHERE_LANGUAGES = frozenset("ar de el en es fr it ja ko nl pl pt vi zh".split())
@@ -71,6 +74,19 @@ COHERE_MODEL_FILES = (
     "model.safetensors",
     "processor_config.json",
     "tokenizer.json",
+)
+# A Cohere segment ends after a word with sentence-final punctuation (closing
+# quotes or brackets may follow) or before it would grow past this length.
+COHERE_MAX_SEGMENT_SECONDS = 30.0
+_SENTENCE_END = re.compile(r"[.!?…。！？][\s\"'»«›‹“”’)\]」』）］】》〉]*$")
+_OPENING = "([{¿¡“„‚「『（［【《〈"
+# Quotes that open only after whitespace: guillemets close in German (»Ja.«)
+# and French spaces them (« Oui. »).
+_SPACED_OPENING = "\"'«»‹›"
+# Chinese characters and kana, as mlx-audio counts them for Cohere.
+_CJK = re.compile(
+    "[\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f"
+    "\U00020000-\U0002a6df\U0002a700-\U0002ceaf\U0002f800-\U0002fa1f]"
 )
 _LOGGER = logging.getLogger(__name__)
 LEADING_FILLER_WORDS = {
@@ -109,6 +125,11 @@ class TranscribeParams:
     # the re-cut set it, so it also selects their backend chain (see
     # ``known_speaker_backend_chain``).
     word_timestamps: bool = False
+    # Ask for sentence-level segment times where they cost extra: Cohere times
+    # its words (about 30 ms on a 10 s clip) only then and cuts its 35 s decode
+    # windows into sentences. Batch jobs, operator transcriptions and sync
+    # responses that show segment times set it; dictation text does not.
+    segment_timings: bool = False
     # Cooperative cancellation: set by the caller (the sync HTTP view on client
     # disconnect). Excluded from equality/repr so parameter comparisons and log
     # lines stay unchanged.
@@ -767,11 +788,19 @@ def _cohere_installed_generation(configured: Path) -> _ParakeetGeneration:
     return directory, tuple(map(file_generation, files))
 
 
+def check_cohere_model_dir(model_dir: str) -> None:
+    """Raise ``BackendUnavailableError`` unless ``model_dir`` holds the model files."""
+    if not model_dir:
+        raise BackendUnavailableError("Cohere is not configured.")
+    _cohere_installed_generation(Path(model_dir).expanduser().absolute())
+
+
 class CohereBackend:
     """Cohere Transcribe 2 through ``mlx_audio`` in this process, model kept loaded.
 
-    For dictation on the sync endpoint: the resident model answers a 10 s
-    dictation in about 0.3 s, where a per-request load would cost seconds. The
+    For dictation on the sync endpoint and for batch jobs that name it: the
+    resident model answers a 10 s dictation in about 0.3 s, where a
+    per-request load would cost seconds. The
     model directory is deployed at a pinned revision and loaded from its local
     path only, so mlx-audio never contacts the Hugging Face Hub. Inference
     shares ``_MLX_LOCK`` with mlx-whisper: one MLX model runs at a time in this
@@ -830,26 +859,78 @@ class CohereBackend:
                 else:
                     model = resident[1]
                 _raise_if_cancelled(params)
-                output = model.generate(
-                    str(normalized_audio_path),
-                    language=language,
-                    transcript_mode=self.transcript_mode,
-                )
+                output = None
+                if params.segment_timings or params.word_timestamps:
+                    try:
+                        # Word timings from the checkpoint's alignment heads cut
+                        # the 35 s decode windows into sentences (subtitle cues,
+                        # speaker turns, the known-speaker re-cut).
+                        output = model.generate(
+                            str(normalized_audio_path),
+                            language=language,
+                            transcript_mode=self.transcript_mode,
+                            word_timestamps=True,
+                        )
+                    except ValueError as exc:
+                        # A checkpoint without the heads, or a window the aligner
+                        # cannot place: keep the transcript with window segments.
+                        _LOGGER.warning("cohere word timestamps unavailable: %s", exc)
+                        _raise_if_cancelled(params)
+                if output is None:
+                    output = model.generate(
+                        str(normalized_audio_path),
+                        language=language,
+                        transcript_mode=self.transcript_mode,
+                    )
         _raise_if_cancelled(params)
         return normalize_cohere_output(
-            output, language=language if language != "auto" else None, model_name=self.model_name
+            output,
+            language=language if language != "auto" else None,
+            model_name=self.model_name,
+            include_words=params.word_timestamps,
         )
 
 
 def normalize_cohere_output(
-    output: object, *, language: str | None, model_name: str
+    output: object, *, language: str | None, model_name: str, include_words: bool = False
 ) -> TranscriptionResult:
-    """One segment per decoded window (mlx-audio splits audio at quiet points
-    into windows of at most 35 s); Cohere returns no finer timings here."""
+    """Sentence segments from Cohere's word timings.
+
+    mlx-audio decodes windows of at most 35 s, split at quiet points. A window
+    with word timings is cut into sentences (see ``cohere_sentences``); a
+    window without them stays one segment. A sentence's text is cut from the
+    decoded window text, so punctuation the aligner leaves out and the spacing
+    stay as decoded. The words stay on the segments only when asked for
+    (``include_words``), as for the other backends.
+    """
+    raw_text = getattr(output, "text", None)
+    text = " ".join(raw_text.split()) if isinstance(raw_text, str) else ""
+    no_space = language in {"ja", "zh"} or (language is None and mostly_cjk(text))
+    separator = "" if no_space else " "
     segments: list[TranscriptionSegment] = []
+    pending: list[_CohereWord] = []
+
+    def flush() -> None:
+        for sentence in cohere_sentences(pending):
+            pieces: list[str] = []
+            for _window, group in groupby(sentence, key=lambda item: item.window):
+                items = list(group)
+                first, last = items[0], items[-1]
+                pieces.append(first.window_text[first.span[0] : last.span[1]].strip())
+            segments.append(
+                TranscriptionSegment(
+                    id=len(segments),
+                    start=sentence[0].word.start,
+                    end=sentence[-1].word.end,
+                    text=separator.join(piece for piece in pieces if piece),
+                    words=tuple(item.word for item in sentence) if include_words else (),
+                )
+            )
+        pending.clear()
+
     raw_segments = getattr(output, "segments", None)
     if isinstance(raw_segments, list):
-        for raw_segment in raw_segments:
+        for window, raw_segment in enumerate(raw_segments):
             if not isinstance(raw_segment, dict):
                 continue
             segment_text = raw_segment.get("text")
@@ -859,15 +940,20 @@ def normalize_cohere_output(
                 continue
             if start is None or end is None:
                 continue
+            words = cohere_window_words(raw_segment.get("words"))
+            if words:
+                # A sentence may run on into the next window.
+                pending.extend(cohere_word_spans(window, segment_text.strip(), words))
+                continue
+            flush()
             segments.append(
                 TranscriptionSegment(
                     id=len(segments), start=start, end=max(end, start), text=segment_text.strip()
                 )
             )
-    raw_text = getattr(output, "text", None)
-    text = " ".join(raw_text.split()) if isinstance(raw_text, str) else ""
+    flush()
     if not text:
-        text = " ".join(segment.text for segment in segments)
+        text = separator.join(segment.text for segment in segments)
     return TranscriptionResult(
         text=text,
         language=language,
@@ -875,6 +961,115 @@ def normalize_cohere_output(
         backend_name=COHERE_BACKEND_NAME,
         model_name=model_name,
     )
+
+
+def mostly_cjk(text: str) -> bool:
+    """Whether most letters are Chinese characters or kana, mlx-audio's test for
+    joining Cohere windows without spaces under automatic language detection."""
+    letters = [char for char in text if unicodedata.category(char).startswith("L")]
+    return 2 * sum(bool(_CJK.match(char)) for char in letters) > len(letters)
+
+
+@dataclass(frozen=True)
+class _CohereWord:
+    word: TranscriptionWord
+    window: int
+    # The decoded text of the word's window and the word's part of it: from the
+    # word to the next one (punctuation of its own included), the first word
+    # from the start of the window, the last word to its end.
+    window_text: str
+    span: tuple[int, int]
+
+
+def cohere_word_spans(
+    window: int, window_text: str, words: list[TranscriptionWord]
+) -> list[_CohereWord]:
+    """Place each word in its window's text, in order.
+
+    A word that cannot be found there (the aligner decodes word pieces on
+    their own) makes the window fall back to its words joined by spaces.
+    """
+    starts: list[int] = []
+    cursor = 0
+    for word in words:
+        index = window_text.find(word.text, cursor)
+        if index < 0:
+            return cohere_word_spans(window, " ".join(word.text for word in words), words)
+        starts.append(index)
+        cursor = index + len(word.text)
+    bounds = [0, *(opening_start(window_text, start) for start in starts[1:]), len(window_text)]
+    return [
+        _CohereWord(
+            # The word as decoded, with its own punctuation: the known-speaker
+            # re-cut rebuilds the text of split segments from these.
+            word=replace(word, text=window_text[bounds[i] : bounds[i + 1]].strip() or word.text),
+            window=window,
+            window_text=window_text,
+            span=(bounds[i], bounds[i + 1]),
+        )
+        for i, word in enumerate(words)
+    ]
+
+
+def opening_start(text: str, start: int) -> int:
+    """Move a word's start back over opening punctuation before it.
+
+    That is an opener right before the word, a quote or guillemet after
+    whitespace right before the word (»Ja), or a French « ‹ after whitespace
+    and before the word's space (« Oui). A » after whitespace and before a
+    space closes a French quote and stays with the previous word.
+    """
+
+    def after_space(index: int) -> bool:
+        return index == 0 or text[index - 1].isspace()
+
+    while start > 0:
+        before = text[start - 1]
+        if before in _OPENING or (before in _SPACED_OPENING and after_space(start - 1)):
+            start -= 1
+            continue
+        spaced = len(text[:start]) - len(text[:start].rstrip())
+        quote = start - spaced - 1
+        if spaced and quote >= 0 and text[quote] in "«‹" and after_space(quote):
+            start = quote
+            continue
+        return start
+    return start
+
+
+def cohere_window_words(raw_words: object) -> list[TranscriptionWord]:
+    """The words of one decoded window, or none if any of them is malformed."""
+    if not isinstance(raw_words, list):
+        return []
+    words: list[TranscriptionWord] = []
+    for raw_word in raw_words:
+        if not isinstance(raw_word, dict):
+            return []
+        text = raw_word.get("text")
+        start = _finite_seconds(raw_word.get("start"))
+        end = _finite_seconds(raw_word.get("end"))
+        if not isinstance(text, str) or start is None or end is None:
+            return []
+        if text.strip():
+            words.append(TranscriptionWord(start=start, end=max(end, start), text=text.strip()))
+    return words
+
+
+def cohere_sentences(words: list[_CohereWord]) -> list[list[_CohereWord]]:
+    """Group words into sentences of at most ``COHERE_MAX_SEGMENT_SECONDS``."""
+    sentences: list[list[_CohereWord]] = []
+    current: list[_CohereWord] = []
+    for item in words:
+        if current and item.word.end - current[0].word.start > COHERE_MAX_SEGMENT_SECONDS:
+            sentences.append(current)
+            current = []
+        current.append(item)
+        if _SENTENCE_END.search(item.window_text[item.span[0] : item.span[1]].rstrip()):
+            sentences.append(current)
+            current = []
+    if current:
+        sentences.append(current)
+    return sentences
 
 
 class WhisperKitBackend:
@@ -1377,8 +1572,9 @@ def parakeet_backend_chain() -> list[BackendInvocation]:
 def cohere_backend_chain() -> list[BackendInvocation]:
     """Cohere, then the automatic Whisper chain (as for Parakeet).
 
-    Only the sync HTTP endpoint asks for it (``backend="cohere"``). It falls
-    back to Whisper when Cohere is not available here or does not support the
+    Sync requests and local batch jobs with a Cohere model name ask for it
+    (``backend="cohere"``, set by those entry points only). It falls back to
+    Whisper when Cohere is not available here or does not support the
     requested language.
     """
     chain = [
@@ -1563,6 +1759,11 @@ def resolve_model_name_for_backend(*, request_model: str, backend_name: str) -> 
             "Cannot resolve WhisperKit request model "
             f"'{request_model}' for backend '{backend_name}'."
         )
+    if is_cohere_model_request(request_model):
+        if backend_name == COHERE_BACKEND_NAME:
+            return settings.VOXHELM_COHERE_MODEL_NAME
+        # Another backend standing in for Cohere runs its automatic model.
+        request_model = "auto"
     if not is_auto_backend_model_request(request_model):
         return request_model
     if backend_name == "whispercpp":
@@ -1576,6 +1777,29 @@ def resolve_model_name_for_backend(*, request_model: str, backend_name: str) -> 
     if backend_name == COHERE_BACKEND_NAME:
         return settings.VOXHELM_COHERE_MODEL_NAME
     raise RuntimeError(f"Unsupported STT backend '{backend_name}'.")
+
+
+def is_cohere_model_request(request_model: str) -> bool:
+    """``cohere`` or ``VOXHELM_COHERE_MODEL_NAME`` (see ``get_cohere_model_names``).
+
+    Only the sync endpoint and batch jobs route these names to Cohere, through
+    an explicit ``backend``; the shared model lookup never does, because
+    Wyoming clients send model names too.
+    """
+    from config.settings import get_cohere_model_names
+
+    return request_model in get_cohere_model_names()
+
+
+def job_backend_for_model(request_model: str) -> str | None:
+    """The backend a batch job's model name selects explicitly, or ``None``."""
+    return COHERE_BACKEND_NAME if is_cohere_model_request(request_model) else None
+
+
+def cohere_supports_language(language: str | None) -> bool:
+    """A job without a language is passed through; Cohere detects it."""
+    normalized = normalize_language_code(language)
+    return normalized in {"", "auto"} or normalized in COHERE_LANGUAGES
 
 
 def is_auto_backend_model_request(request_model: str) -> bool:

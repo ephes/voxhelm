@@ -70,6 +70,9 @@ from transcriptions.profiles import (
     get_transcription_profile,
 )
 from transcriptions.service import (
+    COHERE_BACKEND_NAME,
+    cohere_supports_language,
+    is_cohere_model_request,
     known_speaker_backend_chain,
     resolve_backend_name_for_model,
     resolve_model_name_for_backend,
@@ -1134,8 +1137,8 @@ def remote_stt_targets_for_worker(
 
 
 def remote_stt_targets(job: Job) -> list[ResolvedSttTarget]:
-    """Ordered STT targets for a job: the profile's engine, the known-speaker chain, or
-    the one target."""
+    """Ordered STT targets for a job: the profile's engine, the known-speaker chain,
+    Cohere then the automatic target, or the one target."""
     if job.profile:
         profile = get_transcription_profile(job.profile)
         return [
@@ -1147,6 +1150,27 @@ def remote_stt_targets(job: Job) -> list[ResolvedSttTarget]:
             )
         ]
     requested_model = job.model or "auto"
+    if (job.backend or "auto") == "auto" and is_cohere_model_request(requested_model):
+        # A worker without Cohere runs the automatic target instead, as the sync
+        # endpoint falls back to Whisper; a language Cohere does not know skips it.
+        automatic = resolve_backend_name_for_model("auto")
+        targets = [
+            ResolvedSttTarget(
+                backend=automatic,
+                model=resolve_model_name_for_backend(request_model="auto", backend_name=automatic),
+            )
+        ]
+        if cohere_supports_language(job.language or None):
+            targets.insert(
+                0,
+                ResolvedSttTarget(
+                    backend=COHERE_BACKEND_NAME,
+                    model=resolve_model_name_for_backend(
+                        request_model=requested_model, backend_name=COHERE_BACKEND_NAME
+                    ),
+                ),
+            )
+        return targets
     chain = (
         known_speaker_backend_chain(requested_model, language=job.language or None)
         if (job.backend or "auto") == "auto" and job_wants_word_timestamps(job)

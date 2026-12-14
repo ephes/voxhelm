@@ -21,7 +21,7 @@ from django_tasks import default_task_backend
 from django_tasks.base import TaskResultStatus
 from django_tasks.exceptions import TaskResultDoesNotExist
 
-from config.settings import get_batch_accepted_stt_models
+from config.settings import get_batch_job_stt_models
 from jobs.artifacts import current_artifact_store_identity, get_artifact_store
 from jobs.fingerprints import job_request_fingerprint_from_fields
 from jobs.media import (
@@ -103,6 +103,7 @@ from transcriptions.profiles import (
 from transcriptions.service import (
     TranscribeParams,
     TranscriptionResult,
+    job_backend_for_model,
     render_verbose_json,
     render_vtt,
     transcribe_audio,
@@ -393,6 +394,8 @@ def create_operator_sync_transcription(
                 request_model=request_model,
                 prompt=prompt,
                 language=language,
+                segment_timings=True,
+                backend=job_backend_for_model(request_model),
             ),
         )
         metadata = build_transcription_metadata(
@@ -922,7 +925,7 @@ def ensure_transcription_model(value: object) -> str:
     if not isinstance(value, str):
         raise ApiError("model must be a string.")
     normalized = value.strip()
-    accepted_models = get_batch_accepted_stt_models()
+    accepted_models = get_batch_job_stt_models()
     if normalized not in accepted_models:
         accepted = ", ".join(sorted(accepted_models))
         raise ApiError(f"Unsupported model '{normalized}'. Accepted values: {accepted}.")
@@ -1010,6 +1013,8 @@ def execute_transcription_job(*, job_id: str, task_result_id: str) -> dict[str, 
                     prompt=None,
                     language=job.language or None,
                     word_timestamps=job_wants_word_timestamps(job),
+                    segment_timings=True,
+                    backend=job_backend_for_model(job.model or "auto"),
                 ),
             )
         speakers_artifact: dict[str, Any] | None = None
