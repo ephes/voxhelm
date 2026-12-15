@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Document in `docs/voiceink-dictionary.md` when VoiceInk should run Cohere Transcribe 2 itself and when through Voxhelm. Measured on the Studio with the same recordings, VoiceInk's local model (a Q4 GGUF) is loaded only while recording (process footprint 0.34-0.62 GB) and streams: 0.22-0.35 s transcription time for 3.8-18 s dictations and 0.27-0.38 s for 41-64 s, against 0.14-0.35 s and 0.56-0.92 s per `model=cohere` request; the whole control process measured 4.8 GB after its first `cohere` request. The page gives the custom-model settings for the Voxhelm route.
+
 ## 0.1.17 (2026-12-15)
 
 Published to PyPI for the remote transcription workers (`atlas`, `studio`),
