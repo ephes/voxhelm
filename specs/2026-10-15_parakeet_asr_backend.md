@@ -209,8 +209,10 @@ Parakeet child; the budget was the Parakeet peak plus the warmed worker's
 resident size, verified by two consecutive long jobs on a warmed `atlas`
 worker (64 GB) before rollout, and compared with whisper.cpp's 5.8 GB. Since
 2026-12-15 the worker releases the speaker models and torch's MPS cache after
-each job's diarization (README, "Pyannote diarization"): between jobs the
-worker holds 0.5-2.8 GB, so the next Parakeet child overlaps only that.
+each job's diarization (README, "Pyannote diarization"). Measured on the
+Studio (2026-12-15, pyannote alone on three Python Podcast episodes of 118-191
+min in one process), the process then held 0.5-2.8 GB between jobs instead of
+7.6-10.2 GB; this is an observation, not a bound for `atlas`.
 
 ### Observability
 
