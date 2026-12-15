@@ -63,6 +63,20 @@ def test_release_without_models_still_empties_an_initialized_cuda_cache(monkeypa
     assert emptied == ["cuda"]
 
 
+def test_a_failing_device_cache_release_never_fails_the_job(monkeypatch, caplog) -> None:
+    fake_torch(monkeypatch, mps=True, cuda=False)
+
+    def fail() -> None:
+        raise RuntimeError("pending device error")
+
+    monkeypatch.setattr(sys.modules["torch"].mps, "empty_cache", fail)
+    cache_both()
+
+    assert ks.release_speaker_models() is True
+    assert d.get_pyannote_diarization_backend.cache_info().currsize == 0
+    assert "could not empty the torch device cache" in caplog.text
+
+
 def test_release_without_torch_loaded_never_imports_it(monkeypatch) -> None:
     monkeypatch.delitem(sys.modules, "torch", raising=False)
     cache_both()

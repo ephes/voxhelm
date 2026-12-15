@@ -33,7 +33,8 @@ MAX_SECONDS = 24 * 60 * 60
 # Frozen job audio matches production Pyannote decoding (PYANNOTE_MAX_FRAMES).
 MAX_AUDIO_SECONDS = 4 * 60 * 60
 MAX_WINDOWS = 1000
-MAX_ARRAY_BYTES = 512 * 1024 * 1024
+# Room for the longest job audio and every reference window as float32 at 16 kHz.
+MAX_ARRAY_BYTES = (MAX_AUDIO_SECONDS + MAX_WINDOWS * 5) * 16000 * 4
 
 
 def require(ok: bool, location: str) -> None:

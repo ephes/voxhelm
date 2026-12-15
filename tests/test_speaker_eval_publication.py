@@ -112,6 +112,10 @@ def test_long_job_audio_refuses_before_asr(capture, monkeypatch):
 
     manifest, destination = capture
     assert MAX_AUDIO_SECONDS * 16000 == PYANNOTE_MAX_FRAMES
+    from evals.speaker_inputs import MAX_ARRAY_BYTES, MAX_WINDOWS
+
+    # A bundle at the duration bound with every reference window still fits.
+    assert MAX_ARRAY_BYTES >= (PYANNOTE_MAX_FRAMES + MAX_WINDOWS * 5 * 16000) * 4
     allowances = []
 
     def decode(path, **kwargs):

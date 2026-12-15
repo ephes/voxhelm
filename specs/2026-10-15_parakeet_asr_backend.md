@@ -202,14 +202,15 @@ with the control plane this serializes against it; on `atlas` it is the
 only user.
 
 Memory: the Parakeet child peaks at about 11.5 GB for a 2:16 h episode with
-the settings above. The pyannote pipeline and the embedding model are
-cached in the worker process (`lru_cache`) and stay resident between jobs,
-so from the second job on their memory overlaps the Parakeet child (since
-2026-12-15 the worker releases them, and torch's MPS cache, after each job's
-diarization; see the README, "Pyannote diarization"). The
-budget is the Parakeet peak plus the warmed worker's resident size; it is
-verified by two consecutive long jobs on a warmed `atlas` worker (64 GB)
-before rollout, and compared with whisper.cpp's 5.8 GB today.
+the settings above. At the time of this spec the pyannote pipeline and the
+embedding model were cached in the worker process (`lru_cache`) and stayed
+resident between jobs, so from the second job on their memory overlapped the
+Parakeet child; the budget was the Parakeet peak plus the warmed worker's
+resident size, verified by two consecutive long jobs on a warmed `atlas`
+worker (64 GB) before rollout, and compared with whisper.cpp's 5.8 GB. Since
+2026-12-15 the worker releases the speaker models and torch's MPS cache after
+each job's diarization (README, "Pyannote diarization"): between jobs the
+worker holds 0.5-2.8 GB, so the next Parakeet child overlaps only that.
 
 ### Observability
 

@@ -31,6 +31,7 @@ from __future__ import annotations
 import gc
 import heapq
 import importlib
+import logging
 import math
 import os
 import selectors
@@ -66,6 +67,8 @@ from transcriptions.service import (
     TranscriptionSegment,
     clear_exception_frames,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 KNOWN_SPEAKER_STRATEGY = "pyannote_known_speaker"
 ANONYMOUS_STRATEGY = "pyannote"
@@ -1863,11 +1866,16 @@ def release_speaker_models() -> bool:
     # Without an imported torch this process holds no torch device buffers.
     torch = sys.modules.get("torch")
     if torch is not None:
-        mps_backend = getattr(torch.backends, "mps", None)
-        if mps_backend is not None and mps_backend.is_available():
-            torch.mps.empty_cache()
-        if torch.cuda.is_initialized():
-            torch.cuda.empty_cache()
+        try:
+            mps_backend = getattr(torch.backends, "mps", None)
+            if mps_backend is not None and mps_backend.is_available():
+                torch.mps.empty_cache()
+            if torch.cuda.is_initialized():
+                torch.cuda.empty_cache()
+        except Exception:
+            # Freeing the cache must not decide the job's outcome; a device
+            # error surfacing here would replace a result or the real failure.
+            LOGGER.warning("could not empty the torch device cache", exc_info=True)
     return released
 
 

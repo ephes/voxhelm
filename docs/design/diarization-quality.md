@@ -1026,7 +1026,8 @@ float32 mono vectors. Job audio is limited to four hours at 16 kHz, matching the
 production Pyannote decode bound (`PYANNOTE_MAX_FRAMES`). Capture decodes job
 audio with that allowance first and refuses longer sources before ASR or
 diarization starts. The bundle admits up to 1000 reference windows of at most
-five seconds each and at most 512 MiB of sample bytes in total.
+five seconds each and at most as many sample bytes in total as four hours of
+job audio and all 1000 windows take as float32 (about 1.2 GB).
 
 The loader holds the bundle directory open across both passes. It reopens each
 member relative to that directory and checks
