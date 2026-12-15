@@ -3,10 +3,12 @@ the batch model names, remote routing and the worker capability."""
 
 from __future__ import annotations
 
+import gc
 import json
 import re
 import sys
 import types
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -529,3 +531,151 @@ def test_real_repetitions_as_sentences_meet_the_shared_sanitizer_rule() -> None:
     result = normalize_cohere_output(output(decoded), language="de", model_name="m")
     sanitized = sanitize_result(result, enabled=True, repeat_threshold=4)
     assert [s.text for s in sanitized.segments] == ["Ja.", "Ja.", "Ja."]
+
+
+# --- the worker does not keep Cohere between jobs -----------------------------------
+
+
+def fake_mlx_core(monkeypatch) -> list[bool]:
+    cleared: list[bool] = []
+    core = types.ModuleType("mlx.core")
+    core.clear_cache = lambda: cleared.append(True)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "mlx", types.ModuleType("mlx"))
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    return cleared
+
+
+def test_releasing_drops_the_resident_model_and_the_mlx_cache(fake_cohere, monkeypatch) -> None:
+    cleared = fake_mlx_core(monkeypatch)
+    backend = backend_for(fake_cohere["dir"])
+    backend.transcribe(fake_cohere["audio"], params())
+
+    assert service.release_cohere_models() is True
+    assert service._COHERE_MODELS == {}
+    assert cleared == [True]
+
+    backend.transcribe(fake_cohere["audio"], params())
+    assert len(fake_cohere["loads"]) == 2
+
+
+def test_releasing_empties_the_mlx_cache_without_a_resident_model(monkeypatch) -> None:
+    # A load rejected after it allocated (model changed while loading) leaves
+    # freed buffers in the cache but no registry entry.
+    cleared = fake_mlx_core(monkeypatch)
+    monkeypatch.setattr(service, "_COHERE_MODELS", {})
+
+    assert service.release_cohere_models() is False
+    assert cleared == [True]
+
+
+def test_releasing_without_mlx_loaded_never_imports_it(fake_cohere, monkeypatch) -> None:
+    monkeypatch.delitem(sys.modules, "mlx.core", raising=False)
+    backend_for(fake_cohere["dir"]).transcribe(fake_cohere["audio"], params())
+
+    assert service.release_cohere_models() is True
+    assert service._COHERE_MODELS == {}
+    assert "mlx.core" not in sys.modules
+
+
+def cohere_claim() -> dict[str, Any]:
+    return {
+        "id": "job-1",
+        "backend": "cohere",
+        "model": "cohere-transcribe-2.0",
+        "language": "de",
+        "output": {"formats": ["vtt"], "diarization": {}},
+        "fallbacks": [{"backend": "mlx", "model": "mlx-community/whisper-large-v3-mlx"}],
+    }
+
+
+def record_releases(monkeypatch) -> list[bool]:
+    releases: list[bool] = []
+
+    def release() -> bool:
+        releases.append(True)
+        return True
+
+    monkeypatch.setattr(worker_cli, "release_cohere_models", release)
+    return releases
+
+
+@pytest.mark.parametrize(
+    "errors",
+    [{}, {"cohere": BackendUnavailableError("no model")}],
+    ids=["cohere ran", "cohere fell back"],
+)
+def test_a_worker_releases_cohere_after_a_cohere_job(monkeypatch, errors) -> None:
+    from tests.test_parakeet_routing import install_worker_backends
+
+    install_worker_backends(monkeypatch, errors)
+    releases = record_releases(monkeypatch)
+
+    worker_cli.transcribe_claim_audio(claim=cohere_claim(), audio_path=Path("/tmp/a.wav"))
+
+    assert releases == [True]
+
+
+def test_a_failed_cohere_job_frees_the_model_before_the_release(monkeypatch) -> None:
+    # A decode error propagates with a traceback whose frames hold the model;
+    # the release must not run while they still do.
+    class Model:
+        pass
+
+    held: list[weakref.ref[Model]] = []
+
+    class FailingCohere:
+        def transcribe(self, audio_path: Path, params: TranscribeParams) -> None:
+            model = Model()
+            held.append(weakref.ref(model))
+            raise RuntimeError("decode failed")
+
+    monkeypatch.setattr(
+        worker_cli, "build_backend_service", lambda *, backend_name, model_name: FailingCohere()
+    )
+    alive_at_release: list[bool] = []
+
+    def release() -> bool:
+        gc.collect()
+        alive_at_release.append(held[0]() is not None)
+        return True
+
+    monkeypatch.setattr(worker_cli, "release_cohere_models", release)
+
+    with pytest.raises(RuntimeError, match="decode failed"):
+        worker_cli.transcribe_claim_audio(claim=cohere_claim(), audio_path=Path("/tmp/a.wav"))
+
+    assert alive_at_release == [False]
+
+
+def test_other_worker_jobs_leave_cohere_alone(monkeypatch) -> None:
+    from tests.test_parakeet_routing import install_worker_backends
+
+    install_worker_backends(monkeypatch, {})
+    releases = record_releases(monkeypatch)
+    claim = {**cohere_claim(), "backend": "whispercpp", "model": "ggml-large-v3.bin"}
+    claim["fallbacks"] = []
+
+    worker_cli.transcribe_claim_audio(claim=claim, audio_path=Path("/tmp/a.wav"))
+
+    assert releases == []
+
+
+def test_a_worker_releases_cohere_before_the_admission_slot_is_returned(monkeypatch) -> None:
+    from contextlib import contextmanager
+
+    from tests.test_parakeet_routing import install_worker_backends
+
+    install_worker_backends(monkeypatch, {})
+    releases = record_releases(monkeypatch)
+
+    @contextmanager
+    def admission(lane: str):
+        yield
+        raise RuntimeError("slot release failed")
+
+    monkeypatch.setattr(worker_cli, "admit_local_inference", admission)
+
+    with pytest.raises(RuntimeError, match="slot release failed"):
+        worker_cli.transcribe_claim_audio(claim=cohere_claim(), audio_path=Path("/tmp/a.wav"))
+
+    assert releases == [True]

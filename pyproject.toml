@@ -86,7 +86,7 @@ plugins = ["mypy_django_plugin.main"]
 django_settings_module = "tests.settings"
 
 [[tool.mypy.overrides]]
-module = ["mlx_whisper"]
+module = ["mlx_whisper", "mlx", "mlx.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

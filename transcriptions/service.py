@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 import math
@@ -9,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import unicodedata
 from collections.abc import AsyncGenerator, Mapping
@@ -786,6 +788,30 @@ def _cohere_installed_generation(configured: Path) -> _ParakeetGeneration:
     if not all(S_ISREG(metadata.st_mode) for metadata in files):
         raise BackendUnavailableError("Cohere model files must be regular files.")
     return directory, tuple(map(file_generation, files))
+
+
+def release_cohere_models() -> bool:
+    """Drop the resident Cohere models and hand MLX's freed buffers back.
+
+    For the remote worker, which runs a Cohere job every few minutes at most:
+    keeping the model (about 4 GB, more during a run) between jobs would hold
+    a second copy next to the control service on the same host. The next job
+    loads it again (seconds, against a minute or more of transcription).
+    Returns whether a model was resident. MLX's cache is emptied either way:
+    a load whose model was rejected (changed while loading) left its freed
+    buffers there without a registry entry.
+    """
+    with _MLX_LOCK:
+        released = bool(_COHERE_MODELS)
+        _COHERE_MODELS.clear()
+        # The model's arrays go with their last reference; mlx keeps the freed
+        # buffers in its cache until asked to give them back.
+        gc.collect()
+        # Without an imported mlx this process holds no MLX buffers.
+        mx = sys.modules.get("mlx.core")
+        if mx is not None:
+            mx.clear_cache()
+    return released
 
 
 def check_cohere_model_dir(model_dir: str) -> None:

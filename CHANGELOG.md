@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Remote workers no longer keep Cohere Transcribe 2 loaded between jobs: the worker releases the model (and MLX's cached buffers) when a job's transcription with a Cohere target ends, also after a fallback or failure, before diarization. On the Studio, whose control service keeps its own copy for dictation, a 0.1.17 worker would otherwise hold a second one for good (process footprint 5.3 GB measured after a Cohere job; after the release 0.11-0.17 GB). The next Cohere job loads it again in about 1-2 s. The control service keeps its resident copy for dictation unchanged.
 - Document in `docs/voiceink-dictionary.md` when VoiceInk should run Cohere Transcribe 2 itself and when through Voxhelm. Measured on the Studio with the same recordings, VoiceInk's local model (a Q4 GGUF) is loaded only while recording (process footprint 0.34-0.62 GB) and streams: 0.22-0.35 s transcription time for 3.8-18 s dictations and 0.27-0.38 s for 41-64 s, against 0.14-0.35 s and 0.56-0.92 s per `model=cohere` request; the whole control process measured 4.8 GB after its first `cohere` request. The page gives the custom-model settings for the Voxhelm route.
 
 ## 0.1.17 (2026-12-15)

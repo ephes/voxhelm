@@ -945,8 +945,14 @@ replacements never apply to jobs.
   target directly. The result metadata names the backend that ran. A worker advertises
   `cohere` (and the model `VOXHELM_COHERE_MODEL_NAME`) while mlx-audio is
   installed (the `cohere` extra) and `VOXHELM_COHERE_MODEL_DIR` is complete,
-  checked on every heartbeat; the model stays loaded in the worker process
-  after the first job (about 4.8 GB of MLX memory, 7.2 GB resident).
+  checked on every heartbeat. The worker loads the model for each Cohere job
+  and releases it when the transcription ends (also after a failure), before
+  diarization: during the job it holds about 4.3 GB of MLX memory, between
+  jobs nothing, so on a host whose control service keeps Cohere for dictation
+  there is no second resident copy. The reload costs about 1-2 s per job
+  (the 4 GB model from the page cache on the Studio). Measured 2026-12-15 on
+  the Studio: a worker-like process with the model loaded 5.3 GB footprint,
+  after the release 0.11-0.17 GB.
 
 Remote workers read their own `VOXHELM_COHERE_TRANSCRIPT_MODE`; `clean` suits
 published transcripts (it drops fillers and repetitions much as Whisper does),

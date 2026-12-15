@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum
@@ -84,6 +85,7 @@ from transcriptions.service import (
     TranscriptionResult,
     build_backend_service,
     check_cohere_model_dir,
+    release_cohere_models,
     resolve_model_name_for_backend,
     resolve_parakeet_runtime,
     resolve_whispercpp_binary,
@@ -785,25 +787,38 @@ def transcribe_claim_audio(*, claim: dict[str, Any], audio_path: Path) -> Transc
     result: TranscriptionResult | None = None
     # The STT child shares the GPU with other inference on this host, so it is
     # admitted like the local path and the embedding step.
+    cohere_claimed = any(backend_name == COHERE_BACKEND_NAME for backend_name, _ in targets)
     with admit_local_inference(LANE_NON_INTERACTIVE):
-        for backend_name, model_name in targets:
-            service = build_backend_service(backend_name=backend_name, model_name=model_name)
-            try:
-                result = service.transcribe(
-                    audio_path,
-                    TranscribeParams(
-                        request_model=model_name,
-                        prompt=None,
-                        language=language,
-                        word_timestamps=word_timestamps,
-                        segment_timings=True,
-                    ),
-                )
-            except BackendUnavailableError as exc:
-                LOGGER.warning("stt backend unavailable backend=%s detail=%s", backend_name, exc)
-                unavailable_errors.append(f"{backend_name}: {exc}")
-                continue
-            break
+        try:
+            for backend_name, model_name in targets:
+                service = build_backend_service(backend_name=backend_name, model_name=model_name)
+                try:
+                    result = service.transcribe(
+                        audio_path,
+                        TranscribeParams(
+                            request_model=model_name,
+                            prompt=None,
+                            language=language,
+                            word_timestamps=word_timestamps,
+                            segment_timings=True,
+                        ),
+                    )
+                except BackendUnavailableError as exc:
+                    LOGGER.warning(
+                        "stt backend unavailable backend=%s detail=%s", backend_name, exc
+                    )
+                    unavailable_errors.append(f"{backend_name}: {exc}")
+                    continue
+                break
+        except BaseException as exc:
+            if cohere_claimed:
+                # The traceback's frames (Cohere's transcribe and generate) still
+                # hold the model; drop their locals so the release frees it.
+                clear_exception_frames(exc)
+                release_cohere_after_job()
+            raise
+        if cohere_claimed:
+            release_cohere_after_job()
     if result is None:
         joined = "; ".join(unavailable_errors)
         raise WorkerError(f"No claimed STT backend is available on this worker. {joined}")
@@ -814,6 +829,26 @@ def transcribe_claim_audio(*, claim: dict[str, Any], audio_path: Path) -> Transc
         enabled=settings.VOXHELM_SANITIZE_TRANSCRIPT,
         repeat_threshold=settings.VOXHELM_SANITIZE_REPEAT_THRESHOLD,
     )
+
+
+def release_cohere_after_job() -> None:
+    """Not resident between jobs: on studio the control service keeps its own
+    copy of Cohere for dictation."""
+    if release_cohere_models():
+        LOGGER.info("cohere model released")
+
+
+def clear_exception_frames(exc: BaseException) -> None:
+    """Drop the locals of the frames in ``exc``'s traceback and its chain."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [exc]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        traceback.clear_frames(current.__traceback__)
+        pending.extend((current.__cause__, current.__context__))
 
 
 def transcribe_claim_profile(*, claim: dict[str, Any], audio_path: Path) -> ProfileTranscription:
