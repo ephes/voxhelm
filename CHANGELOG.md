@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Pyannote diarization accepts up to four decoded hours instead of two, so all published Python Podcast episodes can be diarized again (18 of 68 are longer than two hours, the longest, PP05, runs 191 min). The two-hour bound came from the November decode hardening (`85ff275`) as a bound on the compressed-to-decoded expansion, not from a measured limit. Measured on the Studio: PP05 took 225 s with a 7.9 GB peak process footprint.
+- Job workers (remote and local) release the pyannote pipelines, the speaker embedding models and torch's MPS/CUDA cache when a job's diarization ends, also after a failure. Kept, torch's cached MPS buffers grew with every job (three long episodes in one process: 7.6, 8.6 and 10.2 GB held after each job, 11.2 GB peak); with the release the process holds 0.5-2.8 GB between jobs and peaks at 7.3-7.9 GB, with no measurable reload cost.
+
 ## 0.1.18 (2026-12-15)
 
 Published to PyPI for the remote transcription workers so that `studio`

@@ -89,6 +89,7 @@ from transcriptions.known_speaker import (
     normalized_speaker_name,
     resegmentation_enabled,
     run_known_speaker_postprocess,
+    speaker_models_released,
 )
 from transcriptions.profiles import (
     WORDS_ARTIFACT_FORMAT,
@@ -1019,20 +1020,22 @@ def execute_transcription_job(*, job_id: str, task_result_id: str) -> dict[str, 
             )
         speakers_artifact: dict[str, Any] | None = None
         if transcription_diarization_enabled(job):
-            if transcription_diarization_strategy(job) == KNOWN_SPEAKER_STRATEGY:
-                result, speakers_artifact = run_known_speaker_for_job(
-                    job=job,
-                    audio_path=audio_path,
-                    result=result,
-                    source_media=replace(
-                        media, source_url=str(job.input_data.get("url") or media.source_url)
-                    ),
-                )
-            else:
-                result = apply_speaker_labels(
-                    result,
-                    diarize_audio(audio_path, transcription_diarization_params(job)),
-                )
+            # Not resident between jobs, as in the remote worker.
+            with speaker_models_released():
+                if transcription_diarization_strategy(job) == KNOWN_SPEAKER_STRATEGY:
+                    result, speakers_artifact = run_known_speaker_for_job(
+                        job=job,
+                        audio_path=audio_path,
+                        result=result,
+                        source_media=replace(
+                            media, source_url=str(job.input_data.get("url") or media.source_url)
+                        ),
+                    )
+                else:
+                    result = apply_speaker_labels(
+                        result,
+                        diarize_audio(audio_path, transcription_diarization_params(job)),
+                    )
         processing_seconds = round(monotonic() - started, 3)
         metadata = build_transcription_result_metadata(
             job=job,

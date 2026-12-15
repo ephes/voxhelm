@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import traceback
 import unicodedata
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
@@ -812,6 +813,19 @@ def release_cohere_models() -> bool:
         if mx is not None:
             mx.clear_cache()
     return released
+
+
+def clear_exception_frames(exc: BaseException) -> None:
+    """Drop the locals of the frames in ``exc``'s traceback and its chain."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [exc]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        traceback.clear_frames(current.__traceback__)
+        pending.extend((current.__cause__, current.__context__))
 
 
 def check_cohere_model_dir(model_dir: str) -> None:

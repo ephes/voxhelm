@@ -19,8 +19,10 @@ from transcriptions.audio_decode import AudioDecodeError, run_audio_decode
 from transcriptions.owned_process import process_output_directory
 from transcriptions.service import TranscriptionResult
 
-# Two hours of 16 kHz PCM; bound the compressed-to-decoded expansion.
-PYANNOTE_MAX_FRAMES = 2 * 60 * 60 * 16000
+# Four hours of 16 kHz PCM; bound the compressed-to-decoded expansion. Covers the
+# longest published episode (Python Podcast PP05, 191 min: 225 s and a 7.9 GB peak
+# footprint on the Studio, 2026-12-15); clustering grows quadratically with length.
+PYANNOTE_MAX_FRAMES = 4 * 60 * 60 * 16000
 
 
 @dataclass(frozen=True)
@@ -329,6 +331,18 @@ def get_pyannote_diarization_backend(
         auth_token=auth_token,
         device_name=device_name,
     )
+
+
+def release_pyannote_pipelines() -> bool:
+    """Forget the cached pipelines; returns whether one was cached.
+
+    Waits for a running diarization, so a pipeline is never dropped mid-run.
+    The caller frees the device memory (``release_speaker_models``).
+    """
+    with _DIARIZATION_LOCK:
+        released = get_pyannote_diarization_backend.cache_info().currsize > 0
+        get_pyannote_diarization_backend.cache_clear()
+    return released
 
 
 def apply_speaker_labels(

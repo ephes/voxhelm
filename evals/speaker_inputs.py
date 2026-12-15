@@ -31,7 +31,7 @@ MAX_FRAME_VISITS = 5_000_000
 # Timestamps bound arithmetic only; allocation has its own frame/array limits.
 MAX_SECONDS = 24 * 60 * 60
 # Frozen job audio matches production Pyannote decoding (PYANNOTE_MAX_FRAMES).
-MAX_AUDIO_SECONDS = 2 * 60 * 60
+MAX_AUDIO_SECONDS = 4 * 60 * 60
 MAX_WINDOWS = 1000
 MAX_ARRAY_BYTES = 512 * 1024 * 1024
 

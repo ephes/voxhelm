@@ -257,8 +257,13 @@ A Parakeet run that fails for any other reason fails the job. Other jobs, and
 jobs naming a concrete model, are never rerouted. See
 `specs/2026-10-15_parakeet_asr_backend.md`.
 
-Pyannote diarization accepts at most two decoded hours of 16 kHz, 16-bit mono
-PCM. Decode stops after one extra sample to detect oversized compressed inputs;
+Pyannote diarization accepts at most four decoded hours of 16 kHz, 16-bit mono
+PCM (two hours before 2026-12-15, which refused 18 of the 68 Python Podcast
+episodes; the longest, PP05, runs 191 min). Measured on the Studio
+(2026-12-15, `speaker-diarization-3.1` on MPS): PP05 took 225 s with a 7.9 GB
+peak process footprint; clustering its 12,334 embeddings took 5 s. Clustering
+memory grows quadratically with length, so raise the bound only with a
+measurement. Decode stops after one extra sample to detect oversized compressed inputs;
 WAV geometry, frame count and complete PCM bytes are checked before waveform
 allocation. Decoder stdout is discarded; stderr has a 64 KiB allowance and at most
 a 2 KiB prefix is logged on nonzero exit. The configured decode deadline applies;
@@ -269,6 +274,16 @@ initiating timeout/diagnostic failure. Uncertain retirement retains the
 `voxhelm-pyannote-*` scratch for operator recovery under the native cleanup policy.
 Otherwise temporary decoded audio is removed on every exit. Pipeline initialization is
 cached only after successful device placement, so failed placement can be retried.
+
+Job workers (the remote worker and the local job worker) do not keep the
+speaker models between jobs: when a job's diarization ends (also after a
+failure) they drop the cached pyannote pipelines and embedding models and
+empty torch's MPS (or CUDA) cache. Kept, torch's cached MPS buffers grew with
+every job, because each episode length leaves differently sized buffers behind:
+measured on the Studio for three episodes in one process (191, 153 and 118 min),
+the process held 7.6, 8.6 and 10.2 GB after each job and peaked at 11.2 GB.
+With the release it holds 0.5-2.8 GB between jobs and peaks at 7.3-7.9 GB per
+job; reloading the models from the local cache costs no measurable time.
 
 ## WebVTT Output
 

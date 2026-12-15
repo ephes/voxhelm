@@ -1022,7 +1022,7 @@ are also refused. Recapture bundles that reuse a member.
 
 Preflight opens one member at a time and checks every NumPy 1.0/2.0 header and
 exact file length before sample allocation. Arrays must be nonempty native
-float32 mono vectors. Job audio is limited to two hours at 16 kHz, matching the
+float32 mono vectors. Job audio is limited to four hours at 16 kHz, matching the
 production Pyannote decode bound (`PYANNOTE_MAX_FRAMES`). Capture decodes job
 audio with that allowance first and refuses longer sources before ASR or
 diarization starts. The bundle admits up to 1000 reference windows of at most

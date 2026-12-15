@@ -1633,6 +1633,10 @@ def test_diarized_transcription_job_labels_server_owned_artifacts(
         ]
 
     monkeypatch.setattr("jobs.services.diarize_audio", fake_diarize)
+    releases: list[bool] = []
+    monkeypatch.setattr(
+        "transcriptions.known_speaker.release_speaker_models", lambda: releases.append(True)
+    )
     payload = build_job_payload(task_ref="archive-item-diarized")
     payload["diarization"] = {"enabled": True}
     payload["output"] = {"formats": ["text", "json", "vtt", "dote", "podlove"]}
@@ -1648,6 +1652,7 @@ def test_diarized_transcription_job_labels_server_owned_artifacts(
     assert response.status_code == 201
     assert response.json()["state"] == "succeeded"
     assert diarization_calls == [media_path]
+    assert releases == [True]
     job = Job.objects.get(id=response.json()["id"])
     assert job.output_data["diarization"] == {"enabled": True}
     assert result["metadata"]["diarization"] == {"enabled": True}
@@ -1813,6 +1818,10 @@ def test_requested_diarization_fails_when_backend_returns_no_usable_turns(
     )
     monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
     monkeypatch.setattr("jobs.services.diarize_audio", lambda audio_path, params=None: [])
+    releases: list[bool] = []
+    monkeypatch.setattr(
+        "transcriptions.known_speaker.release_speaker_models", lambda: releases.append(True)
+    )
     payload = build_job_payload(task_ref="archive-item-diarization-empty")
     payload["diarization"] = {"enabled": True}
 
@@ -1826,6 +1835,8 @@ def test_requested_diarization_fails_when_backend_returns_no_usable_turns(
     assert response.status_code == 201
     assert response.json()["state"] == "failed"
     assert "no usable speaker turns" in response.json()["error"]["message"]
+    # A failed diarization releases the models too.
+    assert releases == [True]
     assert not JobArtifact.objects.filter(kind=JobArtifact.Kind.TRANSCRIPT_JSON).exists()
 
 

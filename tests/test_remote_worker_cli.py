@@ -326,6 +326,10 @@ def test_process_claim_uploads_known_speaker_sidecar(
         }
 
     monkeypatch.setattr(worker_cli, "run_known_speaker_for_claim", fake_known_speaker_for_claim)
+    releases: list[bool] = []
+    monkeypatch.setattr(
+        "transcriptions.known_speaker.release_speaker_models", lambda: releases.append(True)
+    )
     claim = base_claim()
     claim["output"] = {
         "formats": ["text"],
@@ -361,6 +365,8 @@ def test_process_claim_uploads_known_speaker_sidecar(
         ).read_text()
     )
     assert sidecar["summary"]["known_speakers"] == ["Johannes"]
+    # Not resident between jobs.
+    assert releases == [True]
     assert (
         payload["result_metadata"]["diarization"]["known_speaker_summary"]["strategy"]
         == "pyannote_known_speaker"

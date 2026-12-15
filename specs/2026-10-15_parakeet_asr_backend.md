@@ -204,7 +204,9 @@ only user.
 Memory: the Parakeet child peaks at about 11.5 GB for a 2:16 h episode with
 the settings above. The pyannote pipeline and the embedding model are
 cached in the worker process (`lru_cache`) and stay resident between jobs,
-so from the second job on their memory overlaps the Parakeet child. The
+so from the second job on their memory overlaps the Parakeet child (since
+2026-12-15 the worker releases them, and torch's MPS cache, after each job's
+diarization; see the README, "Pyannote diarization"). The
 budget is the Parakeet peak plus the warmed worker's resident size; it is
 verified by two consecutive long jobs on a warmed `atlas` worker (64 GB)
 before rollout, and compared with whisper.cpp's 5.8 GB today.

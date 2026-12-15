@@ -28,16 +28,20 @@ backend, so the classification logic stays testable without torch/pyannote.
 
 from __future__ import annotations
 
+import gc
 import heapq
 import importlib
 import math
 import os
 import selectors
 import subprocess
+import sys
 import tempfile
 import unicodedata
 import wave
 from bisect import bisect_left, bisect_right
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -54,11 +58,13 @@ from transcriptions.diarization import (
     choose_speaker_for_segment,
     normalize_speaker_turns,
     overlapping_turns,
+    release_pyannote_pipelines,
     resolve_pyannote_device,
 )
 from transcriptions.service import (
     TranscriptionResult,
     TranscriptionSegment,
+    clear_exception_frames,
 )
 
 KNOWN_SPEAKER_STRATEGY = "pyannote_known_speaker"
@@ -1839,6 +1845,46 @@ def get_pyannote_embedding_backend(
     )
 
 
+def release_speaker_models() -> bool:
+    """Drop the cached pyannote pipelines and embedding models, free device memory.
+
+    For long-lived workers (remote worker, local job worker): kept between
+    jobs, torch's cached MPS buffers grew with every job (7.6, 8.6, 10.2 GB
+    held after three long episodes on the Studio; 0.5-2.8 GB after a release).
+    The next job loads the models again from the local model cache (no
+    measurable cost against minutes of diarization). Returns whether anything
+    was cached; the device cache is emptied either way.
+    """
+    released = release_pyannote_pipelines()
+    with _EMBEDDING_LOCK:
+        released = get_pyannote_embedding_backend.cache_info().currsize > 0 or released
+        get_pyannote_embedding_backend.cache_clear()
+    gc.collect()
+    # Without an imported torch this process holds no torch device buffers.
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        mps_backend = getattr(torch.backends, "mps", None)
+        if mps_backend is not None and mps_backend.is_available():
+            torch.mps.empty_cache()
+        if torch.cuda.is_initialized():
+            torch.cuda.empty_cache()
+    return released
+
+
+@contextmanager
+def speaker_models_released() -> Iterator[None]:
+    """Release the speaker models when the block ends, also after a failure."""
+    try:
+        yield
+    except BaseException as exc:
+        # The traceback's frames (pipeline call, embedding loop) still hold the
+        # models and their tensors; drop their locals so the release frees them.
+        clear_exception_frames(exc)
+        release_speaker_models()
+        raise
+    release_speaker_models()
+
+
 def build_known_speaker_backend(
     *,
     backend_name: str,
@@ -1901,7 +1947,9 @@ __all__ = [
     "is_confident",
     "known_speaker_config_from_mapping",
     "mixed_window_bounds",
+    "release_speaker_models",
     "run_known_speaker_postprocess",
     "select_reference_window_bounds",
+    "speaker_models_released",
     "slice_samples",
 ]

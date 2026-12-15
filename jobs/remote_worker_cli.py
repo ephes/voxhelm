@@ -14,7 +14,6 @@ import ssl
 import subprocess
 import sys
 import threading
-import traceback
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum
@@ -66,6 +65,7 @@ from transcriptions.known_speaker import (
     known_speaker_config_from_mapping,
     resegmentation_enabled,
     run_known_speaker_postprocess,
+    speaker_models_released,
 )
 from transcriptions.profiles import (
     WORDS_ARTIFACT_FORMAT,
@@ -85,6 +85,7 @@ from transcriptions.service import (
     TranscriptionResult,
     build_backend_service,
     check_cohere_model_dir,
+    clear_exception_frames,
     release_cohere_models,
     resolve_model_name_for_backend,
     resolve_parakeet_runtime,
@@ -550,28 +551,33 @@ def process_claim(
             speakers_artifact_payload: dict[str, Any] | None = None
             diarization = claim_diarization(claim)
             if diarization.get("enabled") is True:
-                strategy = str(diarization.get("strategy") or ANONYMOUS_STRATEGY)
-                if strategy == KNOWN_SPEAKER_STRATEGY:
-                    heartbeater.update(phase="known_speaker_diarization")
-                    result, speakers_artifact_payload = run_known_speaker_for_claim(
-                        cancel_event=heartbeater.cancel_event,
-                        diarization=diarization,
-                        audio_path=audio_path,
-                        result=result,
-                        source_media=replace(
-                            media,
-                            source_url=str(claim.get("input", {}).get("url") or media.source_url),
-                        ),
-                    )
-                elif strategy == ANONYMOUS_STRATEGY:
-                    heartbeater.update(phase="diarization")
-                    result = run_anonymous_diarization_for_claim(
-                        diarization=diarization,
-                        audio_path=audio_path,
-                        result=result,
-                    )
-                else:
-                    raise WorkerError(f"Unsupported diarization strategy '{strategy}'.")
+                # Not resident between jobs: torch's MPS cache grew with every
+                # diarized job (see release_speaker_models).
+                with speaker_models_released():
+                    strategy = str(diarization.get("strategy") or ANONYMOUS_STRATEGY)
+                    if strategy == KNOWN_SPEAKER_STRATEGY:
+                        heartbeater.update(phase="known_speaker_diarization")
+                        result, speakers_artifact_payload = run_known_speaker_for_claim(
+                            cancel_event=heartbeater.cancel_event,
+                            diarization=diarization,
+                            audio_path=audio_path,
+                            result=result,
+                            source_media=replace(
+                                media,
+                                source_url=str(
+                                    claim.get("input", {}).get("url") or media.source_url
+                                ),
+                            ),
+                        )
+                    elif strategy == ANONYMOUS_STRATEGY:
+                        heartbeater.update(phase="diarization")
+                        result = run_anonymous_diarization_for_claim(
+                            diarization=diarization,
+                            audio_path=audio_path,
+                            result=result,
+                        )
+                    else:
+                        raise WorkerError(f"Unsupported diarization strategy '{strategy}'.")
 
             heartbeater.update(phase="render_artifacts")
             artifacts.extend(
@@ -836,19 +842,6 @@ def release_cohere_after_job() -> None:
     copy of Cohere for dictation."""
     if release_cohere_models():
         LOGGER.info("cohere model released")
-
-
-def clear_exception_frames(exc: BaseException) -> None:
-    """Drop the locals of the frames in ``exc``'s traceback and its chain."""
-    seen: set[int] = set()
-    pending: list[BaseException | None] = [exc]
-    while pending:
-        current = pending.pop()
-        if current is None or id(current) in seen:
-            continue
-        seen.add(id(current))
-        traceback.clear_frames(current.__traceback__)
-        pending.extend((current.__cause__, current.__context__))
 
 
 def transcribe_claim_profile(*, claim: dict[str, Any], audio_path: Path) -> ProfileTranscription:
