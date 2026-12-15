@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.1.17 (2026-12-15)
+
+Published to PyPI for the remote transcription workers (`atlas`, `studio`),
+which run 0.1.16. It carries the changes merged since 0.1.16, above all
+Cohere Transcribe 2 for batch jobs: a worker installed with the new `cohere`
+extra (mlx-audio 0.6.10, Apple Silicon) and a complete
+`VOXHELM_COHERE_MODEL_DIR` advertises `cohere` and runs the jobs that ask for
+`"model": "cohere"`; a worker without them runs such jobs on its `auto`
+target, as 0.1.16 does. For the workers it also brings the completion retry
+with the original result and the length check of staged uploads. The worker
+install with the `diarization` extra now requires Django 5.2.20 and
+`filelock>=4.3.0` and gains no new package. The `huggingface-hub<2`
+constraint of `uv.lock` is not part of the package metadata; a PyPI install
+resolves huggingface-hub 2.x, as the 0.1.16 workers already do. The workers
+pick it up only after the ops-control worker pin moves to 0.1.17 and they are
+redeployed.
+
 - Let batch transcription jobs select Cohere Transcribe 2 with `"model": "cohere"` (or `cohere-transcribe-2.0`); `auto` and the Whisper names are unchanged. Cohere segments are now sentences built from its word timings (the alignment heads of the pinned checkpoint, `word_timestamps=True` in mlx-audio), ending at `.`, `!`, `?` or `…` or before 30 s and cut from the decoded text, instead of one segment per 35 s decode window, and when mlx-audio cannot align a window the audio is decoded again without word timings, one segment per window. Known-speaker jobs re-cut Cohere segments at speaker changes with those words. In `remote_pull` mode a worker advertises `cohere` while mlx-audio and a complete `VOXHELM_COHERE_MODEL_DIR` resolve (re-checked on every heartbeat) and gets Cohere with the default target as fallback; a worker without it, or a job in a language Cohere does not know, gets the default target alone. Wyoming still cannot select Cohere. The workers need a release with the `cohere` extra and the model directory before they run Cohere. Sync requests ask for the word timings only with `response_format` `verbose_json` or `vtt` (they cost about 30 ms on a 10 s dictation); `json` and `text` keep one segment per window. On three podcast episodes (56-70 min) Cohere took 42-73 s against 194-307 s for whisper.cpp large-v3 (the workers' `auto` target), with word starts within 0.2 s (p90) of Parakeet's and better German technical terms; details in the README.
 
 - Remote workers retry an interrupted completion or HTTP 503 once with the original result and manifest, preserving a transcription whose acknowledgement was lost.
