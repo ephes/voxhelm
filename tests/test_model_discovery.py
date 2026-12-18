@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from transcriptions.service import COHERE_MODEL_FILES, PARAKEET_MODEL_FILES
+from transcriptions.views import sync_backend_for_model, validate_model
 
 AUTH = {"HTTP_AUTHORIZATION": "Bearer test-token"}
 
@@ -50,13 +51,42 @@ def test_requires_producer_token_before_probing(client, monkeypatch):
     assert client.post("/v1/models", **AUTH).status_code == 405
 
 
+def test_only_canonical_choices_even_when_every_alias_works(client, settings, monkeypatch):
+    monkeypatch.setattr("transcriptions.views.sync_backend_available", lambda _: True)
+    assert listed(client) == {"cohere", "parakeet", "whisper-1"}
+    for alias in (
+        settings.VOXHELM_COHERE_MODEL_NAME,
+        settings.VOXHELM_PARAKEET_MODEL_NAME,
+        "gpt-4o-mini-transcribe",
+        settings.VOXHELM_MLX_MODEL,
+        settings.VOXHELM_WHISPERCPP_MODEL,
+        "whisperkit",
+        settings.VOXHELM_WHISPERKIT_MODEL,
+    ):
+        assert validate_model(alias) == alias
+
+
+def test_short_names_keep_post_precedence(client, settings, monkeypatch):
+    monkeypatch.setattr("transcriptions.views.sync_backend_available", lambda _: True)
+    settings.VOXHELM_PARAKEET_MODEL_NAME = "cohere"
+    assert sync_backend_for_model("cohere") == "parakeet"
+    assert listed(client) == {"parakeet", "whisper-1"}
+    settings.VOXHELM_PARAKEET_MODEL_NAME = "whisper-1"
+    assert sync_backend_for_model("whisper-1") is None
+    assert listed(client) == {"cohere", "parakeet", "whisper-1"}
+    settings.VOXHELM_WHISPERCPP_MODEL = "parakeet"
+    assert sync_backend_for_model("parakeet") is None
+    assert listed(client) == {"cohere", "whisper-1"}
+
+
 def test_only_ready_primary_no_fallback_or_sidecar(client, settings, tmp_path):
     assert listed(client) == set()
     (tmp_path / "model.bin").touch()
-    assert listed(client) == {"model.bin", "whisper-1", "gpt-4o-mini-transcribe"}
+    assert listed(client) == {"whisper-1"}
     settings.VOXHELM_STT_BACKEND = "mlx"
     settings.VOXHELM_STT_FALLBACK_BACKEND = "whispercpp"
-    assert listed(client) == {"model.bin"}
+    assert listed(client) == set()
+    settings.VOXHELM_STT_BACKEND = "whispercpp"
     settings.VOXHELM_WHISPERCPP_BIN = str(tmp_path / "missing")
     assert listed(client) == set()
 
@@ -66,25 +96,26 @@ def test_cohere_needs_files_and_import_no_load(client, settings, tmp_path, monke
         (tmp_path / name).touch()
     assert listed(client) == set()
     monkeypatch.setitem(sys.modules, "mlx_audio.stt", SimpleNamespace(load=pytest.fail))
-    assert listed(client) == {"cohere", settings.VOXHELM_COHERE_MODEL_NAME}
+    assert listed(client) == {"cohere"}
     settings.VOXHELM_COHERE_MODEL_NAME = "whisper-1"
     assert listed(client) == {"cohere"}
     (tmp_path / "tokenizer.json").unlink()
     assert listed(client) == set()
 
 
-def test_parakeet_needs_executable_and_complete_directory(client, settings, tmp_path):
+def test_parakeet_needs_executable_and_complete_directory(client, tmp_path):
     for name in PARAKEET_MODEL_FILES:
         (tmp_path / name).touch()
     (tmp_path / "cli").touch(mode=0o600)
     assert listed(client) == set()
     (tmp_path / "cli").chmod(0o700)
-    assert listed(client) == {"parakeet", settings.VOXHELM_PARAKEET_MODEL_NAME}
+    assert listed(client) == {"parakeet"}
     (tmp_path / "model.safetensors").unlink()
     assert listed(client) == set()
 
 
 def test_mlx_needs_local_weights(client, settings, tmp_path, monkeypatch):
+    settings.VOXHELM_STT_BACKEND = "mlx"
     monkeypatch.setitem(sys.modules, "mlx_whisper", SimpleNamespace(transcribe=pytest.fail))
     cache = SimpleNamespace(try_to_load_from_cache=lambda repo, file: str(tmp_path / file))
     monkeypatch.setitem(sys.modules, "huggingface_hub", cache)
@@ -92,4 +123,4 @@ def test_mlx_needs_local_weights(client, settings, tmp_path, monkeypatch):
     (tmp_path / "config.json").touch()
     assert listed(client) == set()
     (tmp_path / "weights.safetensors").touch()
-    assert listed(client) == {settings.VOXHELM_MLX_MODEL}
+    assert listed(client) == {"whisper-1"}

@@ -847,10 +847,17 @@ curl -X POST http://127.0.0.1:8000/v1/audio/transcriptions \
 
 `GET /v1/models` takes the same bearer token as the transcription POST. It returns
 an OpenAI list such as `{"object":"list","data":[{"id":"cohere","object":"model","created":0,"owned_by":"voxhelm"}]}`.
-`created` is zero (unknown). Each accepted spelling appears once, including
-short and configured aliases, so a client can check an existing selection by ID.
-Only the primary backend counts. A working Whisper fallback alone never puts
-Cohere or Parakeet on the list.
+`created` is zero (unknown). The picker offers up to three IDs, `cohere`,
+`parakeet` and `whisper-1`. The last represents the automatic Whisper chain
+when its primary backend (whisper.cpp or mlx-whisper) is ready. A working
+fallback alone never qualifies a model. The other names in the table below
+remain valid for the POST even though discovery omits them.
+
+Discovery follows the POST's existing name precedence. Whisper names take
+priority over Parakeet names, which take priority over Cohere names. If a
+short ID no longer selects its intended backend, it is omitted. For example,
+`VOXHELM_PARAKEET_MODEL_NAME=cohere` keeps `cohere` routed to Parakeet and
+leaves it out of discovery. Use `parakeet` for that backend.
 
 This is a local readiness check for automatic language detection. It checks
 executables, imports and deployed files (including local or cached MLX Whisper

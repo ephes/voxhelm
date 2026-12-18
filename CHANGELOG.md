@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `GET /v1/models` lists locally ready synchronous transcription models and their aliases in OpenAI format with the transcription bearer token. A fallback alone does not qualify a model.
+- `GET /v1/models` lists only the ready choices `cohere`, `parakeet` and `whisper-1` in OpenAI format with the transcription bearer token. A fallback alone does not qualify a model. The transcription POST still accepts aliases and explicit Whisper model names.
 
 ## 0.1.18 (2026-12-15)
 

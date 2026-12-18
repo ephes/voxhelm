@@ -74,13 +74,21 @@ def list_models(request: HttpRequest) -> JsonResponse:
     except ApiError as exc:
         return openai_error_response(exc.message, status=exc.status, error_type=exc.error_type)
 
-    ready: dict[str, bool] = {}
+    # Keep POST's name precedence. A configured alias may already own a
+    # short ID, in which case advertising the intended model would misroute it.
+    choices = (
+        ("cohere", COHERE_BACKEND_NAME),
+        ("parakeet", PARAKEET_BACKEND_NAME),
+        ("whisper-1", None),
+    )
     models = []
-    for name in sorted(get_sync_accepted_stt_models() - {""}):
-        backend = sync_backend_for_model(name) or resolve_backend_name_for_model(name)
-        if backend not in ready:
-            ready[backend] = sync_backend_available(backend)
-        if ready[backend]:
+    for name, explicit in choices:
+        if sync_backend_for_model(name) != explicit:
+            continue
+        backend = explicit or resolve_backend_name_for_model(name)
+        if explicit is None and backend not in {"whispercpp", "mlx"}:
+            continue
+        if sync_backend_available(backend):
             models.append({"id": name, "object": "model", "created": 0, "owned_by": "voxhelm"})
     return JsonResponse({"object": "list", "data": models}, headers={"Cache-Control": "no-store"})
 

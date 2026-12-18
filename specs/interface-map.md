@@ -76,8 +76,11 @@ OpenClaw is an architectural placeholder for v1. It will consume interface 1 and
 
 **Model discovery:** `GET /v1/models` uses the same producer bearer token and
 returns an OpenAI list such as `{"object":"list","data":[{"id":"cohere","object":"model","created":0,"owned_by":"voxhelm"}]}`.
-It lists each accepted sync alias whose primary backend passes local checks
-for automatic language detection. Fallback availability does not count.
+It lists only `cohere`, `parakeet` and `whisper-1` (automatic Whisper chain)
+when their primary backends pass local checks for automatic language detection.
+Fallback availability does not count. The POST still accepts aliases. Its
+name precedence (Whisper, then Parakeet, then Cohere) also governs discovery,
+which omits a short ID if it selects a different backend.
 The external WhisperKit sidecar cannot be verified locally and is omitted.
 
 **Transcription protocol:** HTTP/1.1, POST
