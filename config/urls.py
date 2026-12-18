@@ -2,7 +2,7 @@ from django.urls import include, path
 
 from operators.views import logout_view, operator_artifact, root
 from synthesis.views import audio_speech
-from transcriptions.views import audio_transcriptions, health
+from transcriptions.views import audio_transcriptions, health, list_models
 
 urlpatterns = [
     path("", root, name="root"),
@@ -18,6 +18,7 @@ urlpatterns = [
         name="operator-artifact",
     ),
     path("v1/health", health, name="health"),
+    path("v1/models", list_models, name="models"),
     path("v1/audio/speech", audio_speech, name="audio-speech"),
     path("v1/audio/transcriptions", audio_transcriptions, name="audio-transcriptions"),
     path("v1/", include("jobs.urls")),

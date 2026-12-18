@@ -27,6 +27,7 @@ from .input_media import (
     write_upload_to_tempfile,
 )
 from .json_input import decode_json_object
+from .model_discovery import sync_backend_available
 from .observability import emit_transcription_debug_log, summarize_audio_file
 from .replacements import Replacements, apply_to_result, load_replacements
 from .service import (
@@ -37,6 +38,7 @@ from .service import (
     TranscriptionResult,
     render_verbose_json,
     render_vtt,
+    resolve_backend_name_for_model,
     transcribe_audio,
 )
 
@@ -63,6 +65,24 @@ class SyncTranscription:
 def health(request: HttpRequest) -> JsonResponse:
     del request
     return JsonResponse({"status": "ok"})
+
+
+@require_GET
+def list_models(request: HttpRequest) -> JsonResponse:
+    try:
+        require_bearer_token(request)
+    except ApiError as exc:
+        return openai_error_response(exc.message, status=exc.status, error_type=exc.error_type)
+
+    ready: dict[str, bool] = {}
+    models = []
+    for name in sorted(get_sync_accepted_stt_models() - {""}):
+        backend = sync_backend_for_model(name) or resolve_backend_name_for_model(name)
+        if backend not in ready:
+            ready[backend] = sync_backend_available(backend)
+        if ready[backend]:
+            models.append({"id": name, "object": "model", "created": 0, "owned_by": "voxhelm"})
+    return JsonResponse({"object": "list", "data": models}, headers={"Cache-Control": "no-store"})
 
 
 @csrf_exempt

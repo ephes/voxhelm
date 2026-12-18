@@ -74,7 +74,13 @@ OpenClaw is an architectural placeholder for v1. It will consume interface 1 and
 
 **Implemented in M1a:** yes
 
-**Protocol:** HTTP/1.1, POST
+**Model discovery:** `GET /v1/models` uses the same producer bearer token and
+returns an OpenAI list such as `{"object":"list","data":[{"id":"cohere","object":"model","created":0,"owned_by":"voxhelm"}]}`.
+It lists each accepted sync alias whose primary backend passes local checks
+for automatic language detection. Fallback availability does not count.
+The external WhisperKit sidecar cannot be verified locally and is omitted.
+
+**Transcription protocol:** HTTP/1.1, POST
 
 **Endpoint:** `POST /v1/audio/transcriptions`
 

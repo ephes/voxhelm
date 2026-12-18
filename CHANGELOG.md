@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `GET /v1/models` lists locally ready synchronous transcription models and their aliases in OpenAI format with the transcription bearer token. A fallback alone does not qualify a model.
+
 ## 0.1.18 (2026-12-15)
 
 Published to PyPI for the remote transcription workers so that `studio`

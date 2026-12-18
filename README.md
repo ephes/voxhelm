@@ -6,6 +6,7 @@ Milestone 1a provides a synchronous, OpenAI-compatible transcription API for
 Archive:
 
 - `GET /v1/health`
+- `GET /v1/models`
 - `POST /v1/audio/transcriptions`
 
 The current slice also adds the first Voxhelm-owned operator UI:
@@ -843,6 +844,20 @@ curl -X POST http://127.0.0.1:8000/v1/audio/transcriptions \
 ```
 
 ### Model names (`model` field)
+
+`GET /v1/models` takes the same bearer token as the transcription POST. It returns
+an OpenAI list such as `{"object":"list","data":[{"id":"cohere","object":"model","created":0,"owned_by":"voxhelm"}]}`.
+`created` is zero (unknown). Each accepted spelling appears once, including
+short and configured aliases, so a client can check an existing selection by ID.
+Only the primary backend counts. A working Whisper fallback alone never puts
+Cohere or Parakeet on the list.
+
+This is a local readiness check for automatic language detection. It checks
+executables, imports and deployed files (including local or cached MLX Whisper
+weights) without downloading or loading models. The experimental WhisperKit
+sidecar has no local readiness check and stays off the list, as do TTS and
+batch-only models. A language hint can still cause fallback, and discovery
+cannot verify weight contents or guarantee inference succeeds.
 
 | `model` | Backend |
 | --- | --- |
