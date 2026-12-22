@@ -1,17 +1,12 @@
+"""The Wyoming STT/TTS listener: connections, sessions, inference and shutdown."""
+
 from __future__ import annotations
 
-import array
 import asyncio
-import fcntl
 import io
-import json
 import logging
-import math
 import os
-import re
 import signal
-import stat
-import sys
 import tempfile
 import threading
 import time
@@ -21,10 +16,8 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from uuid import uuid4
 
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioChunkConverter, AudioStart, AudioStop
 from wyoming.error import Error
@@ -43,85 +36,40 @@ from wyoming.server import AsyncEventHandler, AsyncServer
 from wyoming.tts import Synthesize
 
 from lane_scheduler import LANE_INTERACTIVE, InferenceCancelled
+from synthesis.loudness import apply_pcm16_gain, open_measured_wav
 from synthesis.service import (
     SynthesisInputError,
     SynthesizeParams,
     build_voice_registry,
     cleanup_paths,
-    detect_routing_language,
     normalize_language_key,
     synthesize_text,
 )
-
-from .backends.parakeet import PARAKEET_INPROCESS_BACKEND_NAME
-from .errors import ApiError
-from .languages import normalize_language_code
-from .observability import emit_transcription_debug_log
-from .routing import resolve_model_name_for_backend
-from .service import transcribe_audio
-from .types import BackendUnavailableError, TranscribeParams
-
-_LOGGER = logging.getLogger(__name__)
-
-
-def _best_effort_warning(message: str) -> None:
-    with suppress(Exception):
-        _LOGGER.warning(message)
-
-
-LEADING_FILLER_WORDS = {
-    "de": ("okay", "ok", "und", "also", "äh", "ah", "hm", "hmm"),
-    "en": ("okay", "ok", "and", "so", "well"),
-}
-LEADING_FILLER_PATTERNS = {
-    language: re.compile(
-        r"^(?:" + "|".join(re.escape(word) for word in words) + r")(?:[\s,.;:!?\-…]+|$)",
-        re.IGNORECASE,
-    )
-    for language, words in LEADING_FILLER_WORDS.items()
-}
-GERMAN_DISCOURSE_PARTICLE_PATTERN = re.compile(
-    r"^(?P<prefix>(?:wie|was)\s+ist)\s+(?P<particle>denn|eigentlich|mal)\s+",
-    re.IGNORECASE,
+from transcriptions.backends.parakeet import PARAKEET_INPROCESS_BACKEND_NAME
+from transcriptions.errors import ApiError
+from transcriptions.interactive_text import needs_language_retry, normalize_interactive_transcript
+from transcriptions.observability import best_effort_warning, emit_transcription_debug_log
+from transcriptions.service import transcribe_audio
+from transcriptions.types import BackendUnavailableError, TranscribeParams
+from transcriptions.voice_turns import RecordingWriter, record_voice_turn
+from transcriptions.wyoming_config import (
+    DEFAULT_MAX_CONNECTIONS,
+    DEFAULT_MAX_INFERENCE_THREADS,
+    PCM_BYTES_PER_SECOND,
+    PCM_CHANNELS,
+    PCM_RATE,
+    PCM_WIDTH,
+    WyomingSttConfig,
+    get_wyoming_stt_config,
+)
+from transcriptions.wyoming_events import (
+    WyomingEventRejected,
+    read_bounded_event,
+    validate_typed_event,
 )
 
-
-def normalize_interactive_transcript(text: str, *, language: str | None) -> str:
-    normalized = " ".join(text.split()).strip()
-    if not normalized:
-        return normalized
-
-    language_key = normalize_language_code(language)
-    pattern = LEADING_FILLER_PATTERNS.get(language_key)
-    if pattern is None:
-        return normalized
-
-    candidate = normalized
-    while True:
-        stripped = pattern.sub("", candidate, count=1).lstrip(" ,.;:!?-…")
-        if not stripped or stripped == candidate:
-            candidate = normalized if not stripped else candidate
-            break
-        candidate = stripped
-
-    if language_key == "de":
-        candidate = GERMAN_DISCOURSE_PARTICLE_PATTERN.sub(r"\g<prefix> ", candidate)
-
-    return candidate
-
-
-# Audio is buffered after conversion to 16 kHz, 16-bit, mono PCM.
-_CONVERTED_RATE = 16000
-_CONVERTED_WIDTH = 2
-_CONVERTED_CHANNELS = 1
-_CONVERTED_BYTES_PER_SECOND = _CONVERTED_RATE * _CONVERTED_WIDTH * _CONVERTED_CHANNELS
-DEFAULT_MAX_AUDIO_SECONDS = 120
-DEFAULT_MAX_EVENT_DATA_BYTES = 256 * 1024
-EVENT_READ_TIMEOUT_SECONDS = 30
+_LOGGER = logging.getLogger(__name__)
 EVENT_WRITE_TIMEOUT_SECONDS = 30
-DEFAULT_MAX_CONNECTIONS = 16
-DEFAULT_MAX_INFERENCE_THREADS = 4
-
 _PIPER_ATTRIBUTION = Attribution(
     name="Piper",
     url="https://github.com/OHF-Voice/piper1-gpl",
@@ -142,40 +90,6 @@ def _tts_voice_attribution(backend: str) -> Attribution:
     if backend == "kokoro":
         return _KOKORO_ATTRIBUTION
     return _VOXHELM_ATTRIBUTION
-
-
-@dataclass(frozen=True)
-class WyomingSttConfig:
-    host: str
-    port: int
-    backend: str
-    model: str
-    language: str | None
-    languages: tuple[str, ...]
-    prompt: str | None
-    max_audio_seconds: int = DEFAULT_MAX_AUDIO_SECONDS
-    max_event_data_bytes: int = DEFAULT_MAX_EVENT_DATA_BYTES
-    # None derives the per-event payload limit from the STT audio cap.
-    max_event_payload_bytes_override: int | None = None
-    max_connections: int = DEFAULT_MAX_CONNECTIONS
-    max_inference_threads: int = DEFAULT_MAX_INFERENCE_THREADS
-    # Run one silent inference at startup so the model is loaded before the first
-    # voice turn (VOXHELM_WYOMING_STT_WARMUP). Off for directly built configs.
-    warm_up: bool = False
-
-    @property
-    def max_audio_bytes(self) -> int:
-        return self.max_audio_seconds * _CONVERTED_BYTES_PER_SECOND
-
-    @property
-    def max_event_payload_bytes(self) -> int:
-        if self.max_event_payload_bytes_override is not None:
-            return self.max_event_payload_bytes_override
-        return self.max_audio_bytes
-
-    @property
-    def uri(self) -> str:
-        return f"tcp://{self.host}:{self.port}"
 
 
 @dataclass
@@ -233,56 +147,6 @@ def _audio_duration_seconds(
     if bytes_per_second <= 0:
         return None
     return round(byte_count / bytes_per_second, 3)
-
-
-def get_wyoming_stt_config() -> WyomingSttConfig:
-    backend = settings.VOXHELM_WYOMING_STT_BACKEND or settings.VOXHELM_STT_BACKEND
-    model = settings.VOXHELM_WYOMING_STT_MODEL or resolve_model_name_for_backend(
-        request_model="auto",
-        backend_name=backend,
-    )
-    language = settings.VOXHELM_WYOMING_STT_LANGUAGE or None
-    languages = tuple(dict.fromkeys(settings.VOXHELM_WYOMING_STT_LANGUAGES))
-    if not languages:
-        languages = (language,) if language else ("en",)
-    max_audio_seconds = settings.VOXHELM_WYOMING_STT_MAX_AUDIO_SECONDS
-    if max_audio_seconds <= 0:
-        raise ImproperlyConfigured(
-            "VOXHELM_WYOMING_STT_MAX_AUDIO_SECONDS must be a positive integer."
-        )
-    max_event_data_bytes = settings.VOXHELM_WYOMING_MAX_EVENT_DATA_BYTES
-    if max_event_data_bytes <= 0:
-        raise ImproperlyConfigured(
-            "VOXHELM_WYOMING_MAX_EVENT_DATA_BYTES must be a positive integer."
-        )
-    max_event_payload_bytes = settings.VOXHELM_WYOMING_MAX_EVENT_PAYLOAD_BYTES
-    if max_event_payload_bytes is not None and max_event_payload_bytes <= 0:
-        raise ImproperlyConfigured(
-            "VOXHELM_WYOMING_MAX_EVENT_PAYLOAD_BYTES must be a positive integer."
-        )
-    max_connections = settings.VOXHELM_WYOMING_MAX_CONNECTIONS
-    if max_connections <= 0:
-        raise ImproperlyConfigured("VOXHELM_WYOMING_MAX_CONNECTIONS must be a positive integer.")
-    max_inference_threads = settings.VOXHELM_WYOMING_MAX_INFERENCE_THREADS
-    if max_inference_threads <= 0:
-        raise ImproperlyConfigured(
-            "VOXHELM_WYOMING_MAX_INFERENCE_THREADS must be a positive integer."
-        )
-    return WyomingSttConfig(
-        host=settings.VOXHELM_WYOMING_STT_HOST,
-        port=settings.VOXHELM_WYOMING_STT_PORT,
-        backend=backend,
-        model=model,
-        language=language,
-        languages=languages,
-        prompt=settings.VOXHELM_WYOMING_STT_PROMPT or None,
-        max_audio_seconds=max_audio_seconds,
-        max_event_data_bytes=max_event_data_bytes,
-        max_event_payload_bytes_override=max_event_payload_bytes,
-        max_connections=max_connections,
-        max_inference_threads=max_inference_threads,
-        warm_up=settings.VOXHELM_WYOMING_STT_WARMUP,
-    )
 
 
 def build_wyoming_info(config: WyomingSttConfig) -> Info:
@@ -453,180 +317,6 @@ def _public_failure_text(exc: Exception, fallback: str) -> str:
     return fallback
 
 
-class WyomingEventRejected(Exception):
-    """A client event was refused before its body was read."""
-
-    def __init__(self, code: str, text: str) -> None:
-        super().__init__(text)
-        self.code = code
-        self.text = text
-
-
-def _declared_length(header: dict, key: str, limit: int) -> int:
-    value = header.get(key)
-    if value is None:
-        return 0
-    # bool is an int subclass; JSON true/false is not a length.
-    if type(value) is not int or value < 0:
-        raise WyomingEventRejected("invalid_event", f"Invalid {key} in event header.")
-    if value > limit:
-        raise WyomingEventRejected(
-            "event_too_large",
-            f"Event {key} {value} exceeds the configured limit of {limit} bytes.",
-        )
-    return value
-
-
-async def read_bounded_event(
-    reader: asyncio.StreamReader,
-    *,
-    max_data_bytes: int,
-    max_payload_bytes: int,
-) -> Event | None:
-    """Apply one elapsed deadline to the header and both bounded event bodies."""
-    try:
-        async with asyncio.timeout(EVENT_READ_TIMEOUT_SECONDS):
-            return await _read_bounded_event(
-                reader, max_data_bytes=max_data_bytes, max_payload_bytes=max_payload_bytes
-            )
-    except TimeoutError as exc:
-        raise WyomingEventRejected("event_timeout", "Event read deadline exceeded.") from exc
-
-
-async def _read_bounded_event(
-    reader: asyncio.StreamReader,
-    *,
-    max_data_bytes: int,
-    max_payload_bytes: int,
-) -> Event | None:
-    """Read one Wyoming event, refusing oversized or malformed ones before reading their body.
-
-    Mirrors ``wyoming.event.async_read_event`` (wyoming 1.8.0), whose ``readexactly`` calls
-    trust the client-declared ``data_length`` and ``payload_length``. The header line itself
-    is bounded by the stream reader's limit (64 KiB by default). Returns ``None`` when the
-    client disconnects, and raises ``WyomingEventRejected`` for an event that must be refused.
-    """
-    try:
-        json_line = await reader.readline()
-    except ValueError as exc:  # header line longer than the stream reader limit
-        raise WyomingEventRejected(
-            "event_too_large", "Event header exceeds the line length limit."
-        ) from exc
-    if not json_line:
-        return None
-
-    try:
-        header = json.loads(json_line)
-    except ValueError as exc:
-        raise WyomingEventRejected("invalid_event", "Event header is not valid JSON.") from exc
-    if not isinstance(header, dict) or not isinstance(header.get("type"), str):
-        raise WyomingEventRejected("invalid_event", "Event header has no valid type.")
-    data = header.get("data")
-    if data is None:
-        data = {}
-    if not isinstance(data, dict):
-        raise WyomingEventRejected("invalid_event", "Event data is not a JSON object.")
-
-    data_length = _declared_length(header, "data_length", max_data_bytes)
-    payload_length = _declared_length(header, "payload_length", max_payload_bytes)
-
-    try:
-        if data_length > 0:
-            data_bytes = await reader.readexactly(data_length)
-            try:
-                extra_data = json.loads(data_bytes)
-            except ValueError as exc:
-                raise WyomingEventRejected(
-                    "invalid_event", "Event data is not valid JSON."
-                ) from exc
-            if not isinstance(extra_data, dict):
-                raise WyomingEventRejected("invalid_event", "Event data is not a JSON object.")
-            data.update(extra_data)
-
-        payload: bytes | None = None
-        if payload_length > 0:
-            payload = await reader.readexactly(payload_length)
-    except asyncio.IncompleteReadError:
-        # The client disconnected in the middle of an event.
-        return None
-
-    return Event(type=header["type"], data=data, payload=payload)
-
-
-def _validate_typed_event(event: Event) -> None:
-    """Check consumed fields before library dataclass parsing or handler state changes."""
-    data = event.data
-    invalid = False
-    if Synthesize.is_type(event.type):
-        invalid = not isinstance(data.get("text"), str)
-        voice = data.get("voice", {})
-        if not isinstance(voice, dict):
-            invalid = True
-        else:
-            invalid |= any(
-                value is not None and not isinstance(value, str)
-                for value in (voice.get(key) for key in ("name", "language", "speaker"))
-            )
-    elif Transcribe.is_type(event.type):
-        invalid = any(
-            value is not None and not isinstance(value, str)
-            for value in (data.get("name"), data.get("language"))
-        )
-    elif AudioStart.is_type(event.type) or AudioChunk.is_type(event.type):
-        invalid = any(
-            type(data.get(key)) is not int or data[key] <= 0
-            for key in ("rate", "width", "channels")
-        )
-        if not invalid:
-            invalid = (
-                not 8000 <= data["rate"] <= 192000
-                or data["width"] not in (1, 2, 4)
-                or data["channels"] not in (1, 2)
-            )
-    if (
-        AudioStart.is_type(event.type)
-        or AudioChunk.is_type(event.type)
-        or AudioStop.is_type(event.type)
-    ):
-        timestamp = data.get("timestamp")
-        invalid |= timestamp is not None and type(timestamp) is not int
-    if invalid:
-        raise WyomingEventRejected("invalid_event", "Invalid event fields.")
-
-
-_RECORDING_QUEUE_SIZE = 4
-_RECORDING_DRAIN_SECONDS = 2
-
-
-class _RecordingWriter:
-    """Own a single off-loop write and a bounded queue for the listener."""
-
-    def __init__(self) -> None:
-        self.queue: asyncio.Queue[Callable[[], None]] = asyncio.Queue(_RECORDING_QUEUE_SIZE)
-
-    def submit(self, write: Callable[[], None]) -> None:
-        with suppress(asyncio.QueueFull):
-            self.queue.put_nowait(write)
-
-    async def run(self) -> None:
-        while True:
-            write = await self.queue.get()
-            try:
-                await asyncio.to_thread(write)
-            finally:
-                self.queue.task_done()
-
-    async def close(self, worker: asyncio.Task[None]) -> None:
-        try:
-            async with asyncio.timeout(_RECORDING_DRAIN_SECONDS):
-                await self.queue.join()
-        except TimeoutError:
-            _best_effort_warning("Wyoming recording shutdown timed out; queued captures dropped")
-        finally:
-            worker.cancel()
-            await asyncio.gather(worker, return_exceptions=True)
-
-
 class WyomingSttEventHandler(AsyncEventHandler):
     def __init__(
         self,
@@ -634,7 +324,7 @@ class WyomingSttEventHandler(AsyncEventHandler):
         info: Info,
         *args,
         admission: WyomingAdmission | None = None,
-        recording_writer: _RecordingWriter | None = None,
+        recording_writer: RecordingWriter | None = None,
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -652,9 +342,9 @@ class WyomingSttEventHandler(AsyncEventHandler):
     def _reset_audio(self) -> None:
         self.audio_buffer = io.BytesIO()
         self.audio_converter = AudioChunkConverter(
-            rate=_CONVERTED_RATE,
-            width=_CONVERTED_WIDTH,
-            channels=_CONVERTED_CHANNELS,
+            rate=PCM_RATE,
+            width=PCM_WIDTH,
+            channels=PCM_CHANNELS,
         )
         self.audio_shape = WyomingAudioShape()
 
@@ -739,7 +429,7 @@ class WyomingSttEventHandler(AsyncEventHandler):
 
     async def handle_event(self, event: Event) -> bool:
         try:
-            _validate_typed_event(event)
+            validate_typed_event(event)
         except WyomingEventRejected as exc:
             _LOGGER.warning("Wyoming event rejected (%s): %s", exc.code, exc.text)
             await self.write_event(Error(text=exc.text, code=exc.code).event())
@@ -846,11 +536,9 @@ class WyomingSttEventHandler(AsyncEventHandler):
             input_frames = input_bytes // (raw_chunk.width * raw_chunk.channels)
             # A fresh fixed-geometry stream produces at most ceil(N * out_rate / in_rate)
             # frames. Use cumulative frames so chunk rounding cannot erode the budget.
-            output_frames_bound = (
-                input_frames * _CONVERTED_RATE + raw_chunk.rate - 1
-            ) // raw_chunk.rate
+            output_frames_bound = (input_frames * PCM_RATE + raw_chunk.rate - 1) // raw_chunk.rate
             max_audio_bytes = self.config.max_audio_bytes
-            if output_frames_bound * _CONVERTED_WIDTH > max_audio_bytes:
+            if output_frames_bound * PCM_WIDTH > max_audio_bytes:
                 _LOGGER.warning(
                     "Wyoming STT audio rejected: buffered audio exceeds limit of %s seconds",
                     self.config.max_audio_seconds,
@@ -959,7 +647,7 @@ class WyomingSttEventHandler(AsyncEventHandler):
             reader, gain = wave.open(str(audio_path), "rb"), 1.0
         else:
             reader, gain = await _run_owned_worker(
-                lambda: _open_measured_wav(audio_path, target),
+                lambda: open_measured_wav(audio_path, target),
                 cleanup=lambda result: result[0].close(),
             )
 
@@ -986,7 +674,7 @@ class WyomingSttEventHandler(AsyncEventHandler):
                 frames_read += frames
                 await self.write_event(
                     AudioChunk(
-                        audio=_apply_pcm16_gain(audio, gain),
+                        audio=apply_pcm16_gain(audio, gain),
                         rate=rate,
                         width=width,
                         channels=channels,
@@ -1013,9 +701,9 @@ def transcribe_pcm(
         temp_path = Path(handle.name)
     try:
         with wave.open(str(temp_path), "wb") as wav_file:
-            wav_file.setframerate(_CONVERTED_RATE)
-            wav_file.setsampwidth(_CONVERTED_WIDTH)
-            wav_file.setnchannels(_CONVERTED_CHANNELS)
+            wav_file.setframerate(PCM_RATE)
+            wav_file.setsampwidth(PCM_WIDTH)
+            wav_file.setnchannels(PCM_CHANNELS)
             wav_file.writeframes(audio_bytes)
 
         result = transcribe_audio(
@@ -1051,72 +739,15 @@ def transcribe_pcm(
                     ),
                 )
             except BackendUnavailableError:
-                _best_effort_warning("Wyoming STT language retry unavailable; serving first pass")
+                best_effort_warning(
+                    _LOGGER, "Wyoming STT language retry unavailable; serving first pass"
+                )
             else:
                 with suppress(Exception):
                     _LOGGER.info("Wyoming STT language retry succeeded; serving retry pass")
         return result
     finally:
         temp_path.unlink(missing_ok=True)
-
-
-_TTS_MAX_BOOST_DB = 8.0
-_TTS_MAX_CUT_DB = 8.0
-_TTS_PEAK_CEILING = 0.89  # about -1 dBFS
-
-
-_TTS_MEASUREMENT_BLOCK_BYTES = 64 * 1024
-
-
-def _pcm16_samples(audio: bytes) -> array.array[int]:
-    samples = array.array("h")
-    samples.frombytes(audio[: len(audio) - len(audio) % 2])
-    if sys.byteorder != "little":
-        samples.byteswap()
-    return samples
-
-
-def _loudness_gain(*, peak: int, squares: int, count: int, target_dbfs: float) -> float:
-    if peak == 0:
-        return 1.0
-    rms = math.sqrt(squares / count)
-    gain_db = target_dbfs - 20 * math.log10(rms / 32768)
-    gain_db = max(-_TTS_MAX_CUT_DB, min(_TTS_MAX_BOOST_DB, gain_db))
-    return min(10 ** (gain_db / 20), _TTS_PEAK_CEILING * 32767 / peak)
-
-
-def _open_measured_wav(audio_path: Path, target_dbfs: float) -> tuple[wave.Wave_read, float]:
-    reader = wave.open(str(audio_path), "rb")
-    try:
-        gain = 1.0
-        if reader.getsampwidth() == 2:
-            gain = _measure_wav_gain(reader, target_dbfs)
-            reader.rewind()
-        return reader, gain
-    except BaseException:
-        reader.close()
-        raise
-
-
-def _measure_wav_gain(reader: wave.Wave_read, target_dbfs: float) -> float:
-    peak = squares = count = 0
-    frames = max(1, _TTS_MEASUREMENT_BLOCK_BYTES // (2 * reader.getnchannels()))
-    while audio := reader.readframes(frames):
-        samples = _pcm16_samples(audio)
-        peak = max(peak, max(map(abs, samples), default=0))
-        squares += sum(sample * sample for sample in samples)
-        count += len(samples)
-    return _loudness_gain(peak=peak, squares=squares, count=count, target_dbfs=target_dbfs)
-
-
-def _apply_pcm16_gain(audio: bytes, gain: float) -> bytes:
-    if abs(gain - 1.0) < 0.01:
-        return audio
-    samples = _pcm16_samples(audio)
-    scaled = array.array("h", (max(-32768, min(32767, round(sample * gain))) for sample in samples))
-    if sys.byteorder != "little":
-        scaled.byteswap()
-    return scaled.tobytes()
 
 
 def wyoming_tts_voice(voice: str | None, language: str | None) -> str | None:
@@ -1135,189 +766,6 @@ def wyoming_tts_voice(voice: str | None, language: str | None) -> str | None:
             if normalize_language_key(key) == wanted and mapped.strip():
                 return mapped.strip()
     return settings.VOXHELM_WYOMING_TTS_DEFAULT_VOICE or None
-
-
-def normalize_loudness(audio: bytes, *, width: int, target_dbfs: float | None) -> bytes:
-    """Scale 16-bit PCM towards the target RMS, with the Wyoming gain and peak limits."""
-    if target_dbfs is None or width != 2:
-        return audio
-    samples = _pcm16_samples(audio)
-    gain = _loudness_gain(
-        peak=max(map(abs, samples), default=0),
-        squares=sum(sample * sample for sample in samples),
-        count=len(samples),
-        target_dbfs=target_dbfs,
-    )
-    return _apply_pcm16_gain(audio, gain)
-
-
-_TURN_NAME = re.compile(r"[0-9]{20}-[0-9a-f]{32}")
-_TURN_FILES = {"audio.wav", "metadata.json"}
-
-
-def _is_owned_turn(path: Path, *, complete: bool) -> bool:
-    if not stat.S_ISDIR(path.lstat().st_mode):
-        return False
-    entries = {entry.name: entry for entry in path.iterdir()}
-    valid_names = entries.keys() == _TURN_FILES if complete else entries.keys() <= _TURN_FILES
-    return valid_names and all(stat.S_ISREG(entry.lstat().st_mode) for entry in entries.values())
-
-
-def _remove_turn(path: Path) -> None:
-    for name in _TURN_FILES:
-        (path / name).unlink(missing_ok=True)
-    path.rmdir()
-
-
-def record_voice_turn(
-    audio_bytes: bytes,
-    *,
-    text: str,
-    backend: str,
-    language: str | None,
-    raw_text: str | None = None,
-    result_language: str | None = None,
-) -> None:
-    """Keep the turn's audio and transcript for an STT comparison, if enabled.
-
-    Off unless VOXHELM_WYOMING_STT_RECORD_DIR is set. The recorder namespace and files are
-    owner-only, and only the newest
-    VOXHELM_WYOMING_STT_RECORD_MAX turns are kept. Failures are logged and
-    never affect the voice turn.
-    """
-    directory = settings.VOXHELM_WYOMING_STT_RECORD_DIR
-    if not directory or not audio_bytes:
-        return
-    try:
-        root = Path(directory) / "voxhelm-turns"
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not stat.S_ISDIR(root.lstat().st_mode):
-            raise OSError("Invalid recording namespace")
-        os.chmod(root, 0o700)
-        lock_fd = os.open(root / ".writer.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            _commit_recording(
-                root,
-                audio_bytes,
-                {
-                    "metadata_version": 2,
-                    "text": text,
-                    "backend": backend,
-                    "language": language,
-                    "raw_text": text if raw_text is None else raw_text,
-                    "result_language": result_language,
-                },
-            )
-        finally:
-            os.close(lock_fd)
-    except Exception:
-        _best_effort_warning("Wyoming STT recording failed")
-
-
-_PENDING_PREFIX = ".pending-"
-# The wave writer emits the standard 44-byte header for this PCM format.
-_PCM_WAV_HEADER_BYTES = 44
-
-
-def _sync_recording_directory(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def _commit_recording(
-    root: Path, audio_bytes: bytes, metadata: dict[str, str | int | None]
-) -> None:
-    for path in root.iterdir():
-        if (
-            path.name.startswith(_PENDING_PREFIX)
-            and _TURN_NAME.fullmatch(path.name.removeprefix(_PENDING_PREFIX))
-            and _is_owned_turn(path, complete=False)
-        ):
-            _remove_turn(path)
-    metadata_bytes = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
-    budget = settings.VOXHELM_WYOMING_STT_RECORD_MAX_BYTES
-    if _PCM_WAV_HEADER_BYTES + len(audio_bytes) + len(metadata_bytes) > budget:
-        _best_effort_warning("Wyoming STT recording exceeds byte budget")
-        _prune_recordings(root, budget)
-        return
-
-    generation = max(0, time.time_ns())
-    latest = max(_complete_recordings(root), default=None)
-    if latest is not None:
-        generation = max(generation, int(latest.name.split("-", 1)[0]) + 1)
-    name = f"{generation:020d}-{uuid4().hex}"
-    if not _TURN_NAME.fullmatch(name):
-        raise OSError("Recording generation is out of range")
-    stage = root / (_PENDING_PREFIX + name)
-    stage.mkdir(mode=0o700)
-    try:
-        with open(
-            os.open(stage / "audio.wav", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
-        ) as raw:
-            with wave.open(raw, "wb") as wav_file:
-                wav_file.setframerate(_CONVERTED_RATE)
-                wav_file.setsampwidth(_CONVERTED_WIDTH)
-                wav_file.setnchannels(_CONVERTED_CHANNELS)
-                wav_file.writeframes(audio_bytes)
-            raw.flush()
-            os.fsync(raw.fileno())
-        with open(
-            os.open(stage / "metadata.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
-        ) as handle:
-            handle.write(metadata_bytes)
-            handle.flush()
-            os.fsync(handle.fileno())
-        _sync_recording_directory(stage)
-        stage.rename(root / name)
-    finally:
-        if stage.exists():
-            _remove_turn(stage)
-
-    _prune_recordings(root, budget)
-
-
-def _complete_recordings(root: Path) -> list[Path]:
-    return [
-        path
-        for path in root.iterdir()
-        if _TURN_NAME.fullmatch(path.name) and _is_owned_turn(path, complete=True)
-    ]
-
-
-def _prune_recordings(root: Path, budget: int) -> None:
-    # An earlier publication may still need this barrier even if this turn was oversized.
-    _sync_recording_directory(root)
-    keep = max(1, settings.VOXHELM_WYOMING_STT_RECORD_MAX)
-    for turn in sorted(_complete_recordings(root), reverse=True):
-        size = sum((turn / name).stat().st_size for name in _TURN_FILES)
-        if keep and size <= budget:
-            keep -= 1
-            budget -= size
-            continue
-        pending = turn.rename(root / (_PENDING_PREFIX + turn.name))
-        _remove_turn(pending)
-
-
-def needs_language_retry(text: str, language: str | None) -> bool:
-    """True when Parakeet's transcript is not in the pipeline's language.
-
-    Parakeet detects the language itself and turns short German follow-ups
-    ("Das linke", "Ja") into English ("Uh, that's linking.", "Yep."); the
-    conversation agent then answers in English. Only de/en are judged, with
-    the TTS routing detector (``routing`` extra); without it nothing retries.
-    """
-    expected = (language or "").strip().lower()[:2]
-    if expected not in {"de", "en"} or not text.strip():
-        return False
-    try:
-        detection = detect_routing_language(text.strip())
-    except Exception:
-        return False
-    return detection is not None and detection.language != expected
 
 
 def explicit_backend(config: WyomingSttConfig) -> str | None:
@@ -1340,7 +788,7 @@ def warm_up_stt(config: WyomingSttConfig, *, cancel_event: threading.Event | Non
         started = time.monotonic()
         try:
             transcribe_pcm(
-                bytes(_CONVERTED_BYTES_PER_SECOND),
+                bytes(PCM_BYTES_PER_SECOND),
                 request_model=model,
                 prompt=config.prompt,
                 language=config.language or next(iter(config.languages), None),
@@ -1381,7 +829,7 @@ class _WarmUp:
             try:
                 warm_up_stt(config, cancel_event=self.cancel_event)
             except Exception:
-                _best_effort_warning("Wyoming STT warm-up worker failed")
+                best_effort_warning(_LOGGER, "Wyoming STT warm-up worker failed")
             finally:
                 if self.cancel_event.is_set():
                     with suppress(Exception):
@@ -1399,7 +847,7 @@ class _WarmUp:
             async with asyncio.timeout(_WARM_UP_DRAIN_SECONDS):
                 await self.finished.wait()
         except TimeoutError:
-            _best_effort_warning("Wyoming STT warm-up still running at shutdown; detached")
+            best_effort_warning(_LOGGER, "Wyoming STT warm-up still running at shutdown; detached")
 
 
 async def run_wyoming_stt_server(*, config: WyomingSttConfig | None = None) -> None:
@@ -1413,7 +861,7 @@ async def run_wyoming_stt_server(*, config: WyomingSttConfig | None = None) -> N
         max_inference_threads=resolved_config.max_inference_threads,
     )
 
-    recording_writer = _RecordingWriter() if settings.VOXHELM_WYOMING_STT_RECORD_DIR else None
+    recording_writer = RecordingWriter() if settings.VOXHELM_WYOMING_STT_RECORD_DIR else None
 
     def request_stop() -> None:
         stop_event.set()

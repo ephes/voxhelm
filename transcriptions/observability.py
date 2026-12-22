@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import wave
+from contextlib import suppress
 from pathlib import Path
 from stat import S_ISREG
 from typing import Any
@@ -110,3 +111,9 @@ def _truncate(value: str | None, *, limit: int) -> str | None:
     if len(normalized) <= limit:
         return normalized
     return f"{normalized[:limit].rstrip()}..."
+
+
+def best_effort_warning(logger: logging.Logger, message: str) -> None:
+    """Warn, but never let a broken log sink stop the caller."""
+    with suppress(Exception):
+        logger.warning(message)

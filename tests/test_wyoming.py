@@ -20,13 +20,12 @@ from wyoming.tts import Synthesize, SynthesizeVoice
 from synthesis.service import SynthesizeParams
 from transcriptions.types import TranscribeParams, TranscriptionResult
 from transcriptions.wyoming import (
-    WyomingSttConfig,
     WyomingSttEventHandler,
     build_wyoming_info,
-    get_wyoming_stt_config,
     warm_up_stt,
     wyoming_tts_voice,
 )
+from transcriptions.wyoming_config import WyomingSttConfig, get_wyoming_stt_config
 
 
 class DummyWriter:

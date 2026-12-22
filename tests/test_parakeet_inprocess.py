@@ -13,7 +13,8 @@ from transcriptions.backends.parakeet import ParakeetInProcessBackend
 from transcriptions.routing import get_backend_services_for_params
 from transcriptions.service import transcribe_audio
 from transcriptions.types import BackendUnavailableError, TranscribeParams, TranscriptionResult
-from transcriptions.wyoming import WyomingSttConfig, explicit_backend
+from transcriptions.wyoming import explicit_backend
+from transcriptions.wyoming_config import WyomingSttConfig
 
 
 @dataclass

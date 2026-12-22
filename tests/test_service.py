@@ -26,6 +26,7 @@ from transcriptions.backends.whispercpp import (
 )
 from transcriptions.backends.whisperkit import WhisperKitBackend
 from transcriptions.cancellation import run_cancellable_process
+from transcriptions.interactive_text import normalize_interactive_transcript
 from transcriptions.routing import (
     BackendInvocation,
     build_backend_service,
@@ -41,7 +42,6 @@ from transcriptions.types import (
     TranscriptionSegment,
     TranscriptionWord,
 )
-from transcriptions.wyoming import normalize_interactive_transcript
 
 
 class OverlappingBackend:

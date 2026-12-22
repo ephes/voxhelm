@@ -18,7 +18,7 @@ from wyoming.error import Error
 from wyoming.info import Describe
 from wyoming.tts import Synthesize
 
-import transcriptions.wyoming as wyoming_module
+from synthesis import loudness
 from tests.test_wyoming import (
     ONE_SECOND_PCM,
     ClosingWriter,
@@ -27,6 +27,7 @@ from tests.test_wyoming import (
     limit_config,
     pcm_chunk,
 )
+from transcriptions import voice_turns, wyoming, wyoming_config, wyoming_events
 from transcriptions.errors import ApiError
 from transcriptions.wyoming import (
     WyomingAdmission,
@@ -71,8 +72,8 @@ def test_cancelled_synthesis_result_is_cleaned_up(monkeypatch, tmp_path, cancel_
         cleaned.extend(paths)
         finished.set()
 
-    monkeypatch.setattr(wyoming_module, "synthesize_text", blocking_synthesize)
-    monkeypatch.setattr(wyoming_module, "cleanup_paths", record_cleanup)
+    monkeypatch.setattr(wyoming, "synthesize_text", blocking_synthesize)
+    monkeypatch.setattr(wyoming, "cleanup_paths", record_cleanup)
     admission = WyomingAdmission()
 
     async def flow() -> None:
@@ -103,7 +104,7 @@ def test_cancelled_synthesis_result_is_cleaned_up(monkeypatch, tmp_path, cancel_
 
 def test_synthesis_refused_before_thread_when_inference_capacity_is_full(monkeypatch) -> None:
     calls: list[str] = []
-    monkeypatch.setattr(wyoming_module, "synthesize_text", lambda text, params: calls.append(text))
+    monkeypatch.setattr(wyoming, "synthesize_text", lambda text, params: calls.append(text))
     admission = WyomingAdmission(max_inference_threads=1, inference_threads=1)
     writer = ClosingWriter()
 
@@ -119,7 +120,7 @@ def test_synthesis_refused_before_thread_when_inference_capacity_is_full(monkeyp
 
 def test_transcription_refused_before_thread_when_inference_capacity_is_full(monkeypatch) -> None:
     calls: list[object] = []
-    monkeypatch.setattr(wyoming_module, "transcribe_audio", lambda *a: calls.append(a))
+    monkeypatch.setattr(wyoming, "transcribe_audio", lambda *a: calls.append(a))
     admission = WyomingAdmission(max_inference_threads=1, inference_threads=1)
     writer = ClosingWriter()
 
@@ -169,7 +170,7 @@ def test_connection_over_limit_is_refused_and_slot_released() -> None:
 def test_config_reads_admission_limits(settings) -> None:
     settings.VOXHELM_WYOMING_MAX_CONNECTIONS = 3
     settings.VOXHELM_WYOMING_MAX_INFERENCE_THREADS = 4
-    config = wyoming_module.get_wyoming_stt_config()
+    config = wyoming_config.get_wyoming_stt_config()
     assert (config.max_connections, config.max_inference_threads) == (3, 4)
 
 
@@ -181,7 +182,7 @@ def test_config_rejects_non_positive_admission_limits(settings, name) -> None:
 
     setattr(settings, name, 0)
     with pytest.raises(ImproperlyConfigured, match=name):
-        wyoming_module.get_wyoming_stt_config()
+        wyoming_config.get_wyoming_stt_config()
 
 
 # --- Outbound write deadline ---------------------------------------------------------------
@@ -207,7 +208,7 @@ class StalledWriter(ClosingWriter):
 
 
 def test_stalled_client_write_is_aborted_after_deadline(monkeypatch) -> None:
-    monkeypatch.setattr(wyoming_module, "EVENT_WRITE_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(wyoming, "EVENT_WRITE_TIMEOUT_SECONDS", 0.05)
     writer = StalledWriter()
     admission = WyomingAdmission()
 
@@ -229,7 +230,7 @@ def test_synthesis_failure_does_not_expose_exception_text(monkeypatch) -> None:
     def fail(text, params):
         raise RuntimeError(f"ffmpeg failed reading {PRIVATE}")
 
-    monkeypatch.setattr(wyoming_module, "synthesize_text", fail)
+    monkeypatch.setattr(wyoming, "synthesize_text", fail)
     writer = ClosingWriter()
 
     async def flow() -> None:
@@ -248,7 +249,7 @@ def test_transcription_failure_does_not_expose_exception_text(monkeypatch) -> No
     def fail(*args):
         raise RuntimeError(f"model missing at {PRIVATE}")
 
-    monkeypatch.setattr(wyoming_module, "transcribe_audio", fail)
+    monkeypatch.setattr(wyoming, "transcribe_audio", fail)
     writer = ClosingWriter()
 
     async def flow() -> None:
@@ -271,7 +272,7 @@ def test_missing_voice_message_remains_client_facing(monkeypatch, tmp_path) -> N
     def resolve_missing(text, params):
         backend.resolve_voice(voice="synthetic-missing", language=None)
 
-    monkeypatch.setattr(wyoming_module, "synthesize_text", resolve_missing)
+    monkeypatch.setattr(wyoming, "synthesize_text", resolve_missing)
     writer = ClosingWriter()
 
     async def flow() -> None:
@@ -289,7 +290,7 @@ def test_api_errors_remain_client_facing(monkeypatch) -> None:
     def fail(text, params):
         raise ApiError("Synthetic request error.")
 
-    monkeypatch.setattr(wyoming_module, "synthesize_text", fail)
+    monkeypatch.setattr(wyoming, "synthesize_text", fail)
     writer = ClosingWriter()
 
     async def flow() -> None:
@@ -320,7 +321,7 @@ class FakeServer:
 
 def test_cancelled_server_stops_listening_and_closes_handlers(monkeypatch) -> None:
     server = FakeServer()
-    monkeypatch.setattr(wyoming_module.AsyncServer, "from_uri", staticmethod(lambda uri: server))
+    monkeypatch.setattr(wyoming.AsyncServer, "from_uri", staticmethod(lambda uri: server))
     writer = ClosingWriter()
     config = replace(limit_config(), host="127.0.0.1", port=0)
 
@@ -381,7 +382,7 @@ def test_normal_transcription_still_round_trips(monkeypatch) -> None:
     from transcriptions.types import TranscriptionResult
 
     monkeypatch.setattr(
-        wyoming_module,
+        wyoming,
         "transcribe_audio",
         lambda path, params: TranscriptionResult(text="hallo", language="de", segments=[]),
     )
@@ -409,9 +410,9 @@ def test_normal_transcription_still_round_trips(monkeypatch) -> None:
 @pytest.mark.parametrize("client_state", ["idle", "inference", "not-reading"])
 def test_real_tcp_shutdown_does_not_wait_for_clients(monkeypatch, tmp_path, client_state) -> None:
     """Shutdown against a real TCP server returns promptly and drops every client."""
-    monkeypatch.setattr(wyoming_module, "EVENT_READ_TIMEOUT_SECONDS", 60)
-    monkeypatch.setattr(wyoming_module, "EVENT_WRITE_TIMEOUT_SECONDS", 60)
-    monkeypatch.setattr(wyoming_module, "cleanup_paths", lambda *paths: None)
+    monkeypatch.setattr(wyoming_events, "EVENT_READ_TIMEOUT_SECONDS", 60)
+    monkeypatch.setattr(wyoming, "EVENT_WRITE_TIMEOUT_SECONDS", 60)
+    monkeypatch.setattr(wyoming, "cleanup_paths", lambda *paths: None)
     entered = threading.Event()
     release = threading.Event()
     speech_path = tmp_path / "speech.wav"
@@ -428,12 +429,12 @@ def test_real_tcp_shutdown_does_not_wait_for_clients(monkeypatch, tmp_path, clie
         release.wait(10)
         raise RuntimeError("synthetic")
 
-    monkeypatch.setattr(wyoming_module, "synthesize_text", blocking_synthesize)
+    monkeypatch.setattr(wyoming, "synthesize_text", blocking_synthesize)
     config = limit_config()
     admission = WyomingAdmission()
 
     async def flow() -> float:
-        server = wyoming_module.AsyncServer.from_uri("tcp://127.0.0.1:0")
+        server = wyoming.AsyncServer.from_uri("tcp://127.0.0.1:0")
         await server.start(
             lambda r, w: WyomingSttEventHandler(
                 config, build_wyoming_info(config), r, w, admission=admission
@@ -499,7 +500,7 @@ def test_server_removes_its_signal_handlers_and_can_run_again(monkeypatch) -> No
         servers.append(FakeServer())
         return servers[-1]
 
-    monkeypatch.setattr(wyoming_module.AsyncServer, "from_uri", staticmethod(make_server))
+    monkeypatch.setattr(wyoming.AsyncServer, "from_uri", staticmethod(make_server))
     config = replace(limit_config(), host="127.0.0.1", port=0)
 
     async def flow() -> None:
@@ -521,13 +522,13 @@ def test_server_removes_its_signal_handlers_and_can_run_again(monkeypatch) -> No
 
 def test_failure_after_start_still_stops_server_and_removes_handlers(monkeypatch) -> None:
     server = FakeServer()
-    monkeypatch.setattr(wyoming_module.AsyncServer, "from_uri", staticmethod(lambda uri: server))
+    monkeypatch.setattr(wyoming.AsyncServer, "from_uri", staticmethod(lambda uri: server))
     config = replace(limit_config(), host="127.0.0.1", port=0)
 
     def broken_log(*args, **kwargs):
         raise RuntimeError("synthetic logging failure")
 
-    monkeypatch.setattr(wyoming_module._LOGGER, "info", broken_log)
+    monkeypatch.setattr(wyoming._LOGGER, "info", broken_log)
 
     async def flow() -> None:
         with pytest.raises(RuntimeError, match="synthetic logging failure"):
@@ -544,7 +545,7 @@ def test_start_failure_removes_signal_handlers(monkeypatch) -> None:
             raise OSError("synthetic bind failure")
 
     server = FailingServer()
-    monkeypatch.setattr(wyoming_module.AsyncServer, "from_uri", staticmethod(lambda uri: server))
+    monkeypatch.setattr(wyoming.AsyncServer, "from_uri", staticmethod(lambda uri: server))
     config = replace(limit_config(), host="127.0.0.1", port=0)
 
     async def flow() -> None:
@@ -563,7 +564,7 @@ def test_concurrent_sidecar_keeps_its_signal_handlers(monkeypatch) -> None:
         servers.append(FakeServer())
         return servers[-1]
 
-    monkeypatch.setattr(wyoming_module.AsyncServer, "from_uri", staticmethod(make_server))
+    monkeypatch.setattr(wyoming.AsyncServer, "from_uri", staticmethod(make_server))
     config = replace(limit_config(), host="127.0.0.1", port=0)
 
     async def flow() -> None:
@@ -589,7 +590,7 @@ def test_concurrent_sidecar_keeps_its_signal_handlers(monkeypatch) -> None:
 
 def test_server_warms_up_stt_after_listening_when_enabled(monkeypatch) -> None:
     server = FakeServer()
-    monkeypatch.setattr(wyoming_module.AsyncServer, "from_uri", staticmethod(lambda uri: server))
+    monkeypatch.setattr(wyoming.AsyncServer, "from_uri", staticmethod(lambda uri: server))
     warmed = threading.Event()
     calls: list[Any] = []
 
@@ -598,7 +599,7 @@ def test_server_warms_up_stt_after_listening_when_enabled(monkeypatch) -> None:
         calls.append(config)
         warmed.set()
 
-    monkeypatch.setattr(wyoming_module, "warm_up_stt", fake_warm_up)
+    monkeypatch.setattr(wyoming, "warm_up_stt", fake_warm_up)
     config = replace(limit_config(), host="127.0.0.1", port=0, warm_up=True)
 
     async def flow() -> None:
@@ -614,10 +615,8 @@ def test_server_warms_up_stt_after_listening_when_enabled(monkeypatch) -> None:
 
 def test_server_skips_warm_up_when_disabled(monkeypatch) -> None:
     server = FakeServer()
-    monkeypatch.setattr(wyoming_module.AsyncServer, "from_uri", staticmethod(lambda uri: server))
-    monkeypatch.setattr(
-        wyoming_module, "warm_up_stt", lambda config: pytest.fail("warm-up must not run")
-    )
+    monkeypatch.setattr(wyoming.AsyncServer, "from_uri", staticmethod(lambda uri: server))
+    monkeypatch.setattr(wyoming, "warm_up_stt", lambda config: pytest.fail("warm-up must not run"))
     config = replace(limit_config(), host="127.0.0.1", port=0)
 
     async def flow() -> None:
@@ -645,7 +644,7 @@ def test_recording_and_logging_failures_preserve_transcript(monkeypatch, setting
     root_file.touch()
     settings.VOXHELM_WYOMING_STT_RECORD_DIR = str(root_file)
     monkeypatch.setattr(
-        wyoming_module,
+        wyoming,
         "transcribe_pcm",
         lambda *args, **kwargs: SimpleNamespace(text="hello", language="en", backend_name="fake"),
     )
@@ -653,7 +652,7 @@ def test_recording_and_logging_failures_preserve_transcript(monkeypatch, setting
 
     async def flow():
         config = limit_config()
-        recorder = wyoming_module._RecordingWriter()
+        recorder = voice_turns.RecordingWriter()
         worker = asyncio.create_task(recorder.run())
         handler = WyomingSttEventHandler(
             config,
@@ -669,7 +668,7 @@ def test_recording_and_logging_failures_preserve_transcript(monkeypatch, setting
             await recorder.close(worker)
 
     sink = BrokenSink()
-    logger = wyoming_module._LOGGER
+    logger = voice_turns._LOGGER
     logger.addHandler(sink)
     try:
         asyncio.run(flow())
@@ -691,12 +690,12 @@ def test_recording_preserves_recognition_and_served_provenance(monkeypatch, sett
             text="  turn the light on  ", language="en", segments=[], backend_name="fake"
         )
 
-    monkeypatch.setattr(wyoming_module, "transcribe_pcm", transcribe)
+    monkeypatch.setattr(wyoming, "transcribe_pcm", transcribe)
     writer = ClosingWriter()
 
     async def flow():
         config = limit_config()
-        recorder = wyoming_module._RecordingWriter()
+        recorder = voice_turns.RecordingWriter()
         worker = asyncio.create_task(recorder.run())
         handler = WyomingSttEventHandler(
             config,
@@ -729,7 +728,7 @@ def test_recording_preserves_recognition_and_served_provenance(monkeypatch, sett
 
 def test_slow_recording_keeps_listener_responsive_and_drains_admitted_work(monkeypatch, settings):
     server = FakeServer()
-    monkeypatch.setattr(wyoming_module.AsyncServer, "from_uri", staticmethod(lambda uri: server))
+    monkeypatch.setattr(wyoming.AsyncServer, "from_uri", staticmethod(lambda uri: server))
     settings.VOXHELM_WYOMING_STT_RECORD_DIR = "/synthetic/recordings"
     release = threading.Event()
     entered = threading.Event()
@@ -742,9 +741,9 @@ def test_slow_recording_keeps_listener_responsive_and_drains_admitted_work(monke
         release.wait(2)
         retired.set()
 
-    monkeypatch.setattr(wyoming_module, "record_voice_turn", record)
+    monkeypatch.setattr(wyoming, "record_voice_turn", record)
     monkeypatch.setattr(
-        wyoming_module,
+        wyoming,
         "transcribe_pcm",
         lambda *args, **kwargs: SimpleNamespace(text="hello", language="en", backend_name="fake"),
     )
@@ -828,7 +827,7 @@ def test_tts_measurement_keeps_listener_responsive_and_streams_one_gain(
     assert events[-1].type == "audio-stop"
     chunks = [AudioChunk.from_event(event) for event in events[1:-1]]
     assert all(chunk.channels == 2 and len(chunk.audio) <= 4096 for chunk in chunks)
-    assert b"".join(chunk.audio for chunk in chunks) == wyoming_module.normalize_loudness(
+    assert b"".join(chunk.audio for chunk in chunks) == loudness.normalize_loudness(
         samples, width=2, target_dbfs=-19
     )
     assert max(read_sizes) < len(samples) // 4
@@ -846,13 +845,13 @@ def test_tts_measures_the_open_wav_after_path_replacement(monkeypatch, settings,
             wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
             wav.writeframes(audio)
 
-    original_measure = wyoming_module._measure_wav_gain
+    original_measure = loudness._measure_wav_gain
 
     def replace_before_measure(source, target):
         replacement.replace(path)
         return original_measure(source, target)
 
-    monkeypatch.setattr(wyoming_module, "_measure_wav_gain", replace_before_measure)
+    monkeypatch.setattr(loudness, "_measure_wav_gain", replace_before_measure)
     writer = ClosingWriter()
 
     async def flow():
@@ -862,7 +861,7 @@ def test_tts_measures_the_open_wav_after_path_replacement(monkeypatch, settings,
     events = decode_all_events(writer)
     assert events[-1].type == "audio-stop"
     streamed = b"".join(AudioChunk.from_event(event).audio for event in events[1:-1])
-    assert streamed == wyoming_module.normalize_loudness(samples, width=2, target_dbfs=-19)
+    assert streamed == loudness.normalize_loudness(samples, width=2, target_dbfs=-19)
 
 
 def test_cancelled_tts_measurement_retires_the_reader_after_the_worker(
@@ -873,13 +872,11 @@ def test_cancelled_tts_measurement_retires_the_reader_after_the_worker(
     with wave.open(str(path), "wb") as wav:
         wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
         wav.writeframes(b"\x01\x00" * 32)
-    monkeypatch.setattr(
-        wyoming_module, "synthesize_text", lambda *args: SimpleNamespace(audio_path=path)
-    )
+    monkeypatch.setattr(wyoming, "synthesize_text", lambda *args: SimpleNamespace(audio_path=path))
     entered = threading.Event()
     release = threading.Event()
     measured: list[wave.Wave_read] = []
-    original_measure = wyoming_module._measure_wav_gain
+    original_measure = loudness._measure_wav_gain
 
     def block_measure(reader, target):
         measured.append(reader)
@@ -887,7 +884,7 @@ def test_cancelled_tts_measurement_retires_the_reader_after_the_worker(
         assert release.wait(3)
         return original_measure(reader, target)
 
-    monkeypatch.setattr(wyoming_module, "_measure_wav_gain", block_measure)
+    monkeypatch.setattr(loudness, "_measure_wav_gain", block_measure)
     writer = ClosingWriter()
 
     async def flow():
@@ -912,8 +909,8 @@ def test_listener_shutdown_accounts_for_blocked_warm_up(monkeypatch, caplog):
     import logging
 
     server = FakeServer()
-    monkeypatch.setattr(wyoming_module.AsyncServer, "from_uri", staticmethod(lambda uri: server))
-    monkeypatch.setattr(wyoming_module, "_WARM_UP_DRAIN_SECONDS", 0.01, raising=False)
+    monkeypatch.setattr(wyoming.AsyncServer, "from_uri", staticmethod(lambda uri: server))
+    monkeypatch.setattr(wyoming, "_WARM_UP_DRAIN_SECONDS", 0.01, raising=False)
     entered = threading.Event()
     release = threading.Event()
     finished = threading.Event()
@@ -923,8 +920,8 @@ def test_listener_shutdown_accounts_for_blocked_warm_up(monkeypatch, caplog):
         assert release.wait(3)
         finished.set()
 
-    monkeypatch.setattr(wyoming_module, "warm_up_stt", blocking_warm_up)
-    caplog.set_level(logging.INFO, logger=wyoming_module.__name__)
+    monkeypatch.setattr(wyoming, "warm_up_stt", blocking_warm_up)
+    caplog.set_level(logging.INFO, logger=wyoming.__name__)
 
     async def flow():
         serving = asyncio.create_task(

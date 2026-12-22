@@ -8,16 +8,13 @@ from pathlib import Path
 
 import pytest
 
-import transcriptions.wyoming as wyoming_module
+from synthesis.loudness import normalize_loudness
 from synthesis.service import RoutingDetection
+from transcriptions import interactive_text, voice_turns, wyoming
+from transcriptions.interactive_text import needs_language_retry
 from transcriptions.types import TranscribeParams, TranscriptionResult
-from transcriptions.wyoming import (
-    WyomingSttConfig,
-    needs_language_retry,
-    normalize_loudness,
-    transcribe_pcm,
-    warm_up_stt,
-)
+from transcriptions.wyoming import transcribe_pcm, warm_up_stt
+from transcriptions.wyoming_config import WyomingSttConfig
 
 
 def tone(amplitude: int, samples: int = 16000) -> bytes:
@@ -80,7 +77,7 @@ def test_silence_disabled_and_other_widths_pass_unchanged(audio, width, target) 
 )
 def test_needs_language_retry(monkeypatch, text, language, detected, expected) -> None:
     monkeypatch.setattr(
-        wyoming_module, "detect_routing_language", lambda value: RoutingDetection(detected, 0.6)
+        interactive_text, "detect_routing_language", lambda value: RoutingDetection(detected, 0.6)
     )
     assert needs_language_retry(text, language) is expected
 
@@ -89,7 +86,7 @@ def test_needs_language_retry_is_false_without_a_detector(monkeypatch) -> None:
     def broken(value: str):
         raise ImportError("lingua")
 
-    monkeypatch.setattr(wyoming_module, "detect_routing_language", broken)
+    monkeypatch.setattr(interactive_text, "detect_routing_language", broken)
     assert needs_language_retry("Yep.", "de") is False
 
 
@@ -109,9 +106,9 @@ def test_parakeet_english_transcript_is_retried_with_whisper_in_german(
             text="Das linke.", language="de", segments=[], backend_name="mlx-whisper"
         )
 
-    monkeypatch.setattr(wyoming_module, "transcribe_audio", fake_transcribe)
+    monkeypatch.setattr(wyoming, "transcribe_audio", fake_transcribe)
     monkeypatch.setattr(
-        wyoming_module, "detect_routing_language", lambda value: RoutingDetection("en", 0.7)
+        interactive_text, "detect_routing_language", lambda value: RoutingDetection("en", 0.7)
     )
 
     result = transcribe_pcm(
@@ -138,9 +135,9 @@ def test_whisper_fallback_result_is_not_retried(monkeypatch) -> None:
             text="Yep.", language="de", segments=[], backend_name="mlx-whisper"
         )
 
-    monkeypatch.setattr(wyoming_module, "transcribe_audio", fake_transcribe)
+    monkeypatch.setattr(wyoming, "transcribe_audio", fake_transcribe)
     monkeypatch.setattr(
-        wyoming_module, "detect_routing_language", lambda value: RoutingDetection("en", 0.7)
+        interactive_text, "detect_routing_language", lambda value: RoutingDetection("en", 0.7)
     )
     transcribe_pcm(
         bytes(3200), request_model="m", prompt=None, language="de", backend="parakeet-mlx"
@@ -156,7 +153,7 @@ def test_parakeet_warm_up_also_loads_whisper(monkeypatch, settings) -> None:
         seen.append(params.backend)
         return TranscriptionResult(text="", language="de", segments=[], backend_name="x")
 
-    monkeypatch.setattr(wyoming_module, "transcribe_audio", fake_transcribe)
+    monkeypatch.setattr(wyoming, "transcribe_audio", fake_transcribe)
     config = WyomingSttConfig(
         host="127.0.0.1",
         port=10300,
@@ -177,7 +174,7 @@ def test_automatic_backend_warm_up_keeps_configured_fallback(monkeypatch) -> Non
         seen.append(params)
         return TranscriptionResult(text="", language="de", segments=[], backend_name="x")
 
-    monkeypatch.setattr(wyoming_module, "transcribe_audio", fake_transcribe)
+    monkeypatch.setattr(wyoming, "transcribe_audio", fake_transcribe)
     config = WyomingSttConfig(
         host="127.0.0.1",
         port=10300,
@@ -198,7 +195,7 @@ def test_parakeet_warm_up_targets_each_backend_without_fallback(monkeypatch, set
         seen.append(params)
         return TranscriptionResult(text="", language="de", segments=[], backend_name="x")
 
-    monkeypatch.setattr(wyoming_module, "transcribe_audio", fake_transcribe)
+    monkeypatch.setattr(wyoming, "transcribe_audio", fake_transcribe)
     config = WyomingSttConfig(
         host="127.0.0.1",
         port=10300,
@@ -217,7 +214,7 @@ def test_parakeet_warm_up_targets_each_backend_without_fallback(monkeypatch, set
 
 def test_record_voice_turn_is_off_by_default(settings, tmp_path) -> None:
     settings.VOXHELM_WYOMING_STT_RECORD_DIR = ""
-    wyoming_module.record_voice_turn(bytes(320), text="x", backend="b", language="de")
+    voice_turns.record_voice_turn(bytes(320), text="x", backend="b", language="de")
     assert list(tmp_path.iterdir()) == []
 
 
@@ -240,7 +237,7 @@ def test_record_voice_turn_keeps_newest_owner_only(settings, tmp_path) -> None:
     (incomplete / "audio.wav").write_bytes(b"incomplete")
     (root / "other.wav").write_bytes(b"unrelated")
     for index in range(3):
-        wyoming_module.record_voice_turn(
+        voice_turns.record_voice_turn(
             bytes(320), text=f"t{index}", backend="parakeet-mlx", language="de"
         )
     assert (target / "legacy.wav").read_bytes() == b"legacy audio"
@@ -262,11 +259,11 @@ def test_record_voice_turn_keeps_newest_owner_only(settings, tmp_path) -> None:
 def test_recording_publishes_complete_turn_and_recovers_pending(settings, tmp_path, monkeypatch):
     settings.VOXHELM_WYOMING_STT_RECORD_DIR = str(tmp_path)
     root = tmp_path / "voxhelm-turns"
-    record = wyoming_module.record_voice_turn
+    record = voice_turns.record_voice_turn
 
     record(bytes(320), text="first", backend="b", language="de")
     first = next(root.glob("[0-9]*"))
-    original_open = wyoming_module.os.open
+    original_open = voice_turns.os.open
 
     def fail_metadata(path, *args, **kwargs):
         if getattr(path, "name", None) == "metadata.json":
@@ -274,7 +271,7 @@ def test_recording_publishes_complete_turn_and_recovers_pending(settings, tmp_pa
         return original_open(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(wyoming_module.os, "open", fail_metadata)
+        patch.setattr(voice_turns.os, "open", fail_metadata)
         record(bytes(320), text="failed", backend="b", language="de")
     assert list(root.glob("[0-9]*")) == [first]
 
@@ -294,14 +291,14 @@ def test_recording_retains_latest_turn_after_clock_moves_backwards(settings, tmp
     settings.VOXHELM_WYOMING_STT_RECORD_DIR = str(tmp_path)
     settings.VOXHELM_WYOMING_STT_RECORD_MAX = 1
     root = tmp_path / "voxhelm-turns"
-    record = wyoming_module.record_voice_turn
+    record = voice_turns.record_voice_turn
 
-    monkeypatch.setattr(wyoming_module.time, "time_ns", lambda: 100)
+    monkeypatch.setattr(voice_turns.time, "time_ns", lambda: 100)
     record(bytes(320), text="first", backend="b", language="de")
     foreign = root / f"{900:020d}-{'a' * 32}"
     foreign.mkdir()
     record(bytes(320), text="second", backend="b", language="de")
-    monkeypatch.setattr(wyoming_module.time, "time_ns", lambda: 90)
+    monkeypatch.setattr(voice_turns.time, "time_ns", lambda: 90)
     record(bytes(320), text="third", backend="b", language="de")
 
     (retained,) = root.glob("*/metadata.json")
@@ -317,7 +314,7 @@ def test_recording_syncs_published_turn_before_retirement(
     settings.VOXHELM_WYOMING_STT_RECORD_DIR = str(tmp_path)
     settings.VOXHELM_WYOMING_STT_RECORD_MAX = 1
     root = tmp_path / "voxhelm-turns"
-    record = wyoming_module.record_voice_turn
+    record = voice_turns.record_voice_turn
     record(bytes(320), text="old", backend="b", language="de")
     (old,) = root.glob("[0-9]*")
     root_inode = root.stat().st_ino
@@ -361,7 +358,7 @@ def test_recording_retains_newest_complete_turns_within_byte_budget(settings, tm
     settings.VOXHELM_WYOMING_STT_RECORD_MAX = 10
     settings.VOXHELM_WYOMING_STT_RECORD_MAX_BYTES = 1000
     root = tmp_path / "voxhelm-turns"
-    record = wyoming_module.record_voice_turn
+    record = voice_turns.record_voice_turn
 
     for name, size in [("first", 120), ("large", 440), ("newest", 460), ("oversized", 1100)]:
         record(bytes(size), text=name, backend="b", language="de")
@@ -422,7 +419,7 @@ def test_parakeet_retry_only_recovers_backend_unavailability(
 
     monkeypatch.setattr(ParakeetInProcessBackend, "transcribe", lambda *args: first)
     monkeypatch.setattr(MlxWhisperBackend, "transcribe", fail_retry)
-    monkeypatch.setattr(wyoming_module, "needs_language_retry", lambda *args: True)
+    monkeypatch.setattr(wyoming, "needs_language_retry", lambda *args: True)
 
     def run():
         return transcribe_pcm(
@@ -473,7 +470,7 @@ def test_parakeet_warm_up_attempts_fallback_once_after_primary_failure(
         languages=("de",),
         prompt=None,
     )
-    with caplog.at_level(logging.INFO, logger=wyoming_module.__name__):
+    with caplog.at_level(logging.INFO, logger=wyoming.__name__):
         warm_up_stt(config)
 
     assert calls == ["parakeet-mlx", "mlx"]

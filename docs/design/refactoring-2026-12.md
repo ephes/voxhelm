@@ -1,6 +1,6 @@
 # Restructuring the job and transcription code (December 2026)
 
-Status: in progress. Behavior, HTTP API, worker protocol, file formats, database
+Status: done (steps 1 to 8). Behavior, HTTP API, worker protocol, file formats, database
 schema, retention rules and console scripts stay as they are.
 
 ## What was in the way
@@ -41,6 +41,7 @@ older and newer workers, so no step changes a claim, a manifest or a status code
 | 5 | `transcriptions/service.py`: shared types, backends and routing apart; one implementation each for resident models and fallback chains | independent of the job code |
 | 6 | `transcriptions/known_speaker.py`: classification apart from audio decoding and embedding models | independent |
 | 7 | `jobs/remote_worker_cli.py`: HTTP client and heartbeat, capabilities, claim execution, command line | smaller after 1 and 2, so last |
+| 8 | `transcriptions/wyoming.py`: reading of events, settings, recordings, text and loudness apart from the listener | the largest module left; added after step 7 |
 
 `tests/test_executor_contract.py` was written first, against the old code: it runs
 the same job through the local executor and through the real worker code against the
@@ -87,6 +88,16 @@ One function-level import remains on purpose: `jobs.staging` calls the expiry cl
 | `cancellation` | interrupts a child process or an HTTP exchange when the caller goes away; also used by the worker's API client |
 | `languages` | which languages Parakeet and Cohere support |
 
+The Wyoming listener after step 8:
+
+| Module | Responsibility |
+|---|---|
+| `transcriptions/wyoming` | connections, sessions, inference, warm-up, shutdown |
+| `transcriptions/wyoming_config`, `transcriptions/wyoming_events` | settings and limits; reading events within them |
+| `transcriptions/voice_turns` | optional recordings of voice turns and their pruning |
+| `transcriptions/interactive_text` | leading filler words, language check of a short transcript |
+| `synthesis/loudness` | speech at a target loudness |
+
 ## The known-speaker code after step 6
 
 `transcriptions/known_speakers/`, in the order a job runs through it:
@@ -114,3 +125,14 @@ purpose when the other decoder was written.
 - The wheel contains the packages `config`, `jobs`, `operators`, `synthesis` and
   `transcriptions`; new modules belong into one of them.
 - Moved names get no re-exporting alias. Callers import from the new place.
+
+## Left as it is
+
+- `jobs/retention.py` holds the deletion rules. They are one subject and were out of
+  scope.
+- `config/settings.py`, `synthesis/service.py` and `synthesis/kokoro.py` are long, but each
+  does one thing; splitting them would only move lines.
+- The three "was this cancelled" checks (backends, window transcription, known speakers)
+  differ in their messages.
+- `jobs.fingerprints.stored_job_request_fingerprint` is only called by tests, which use it to
+  pin the fingerprints of stored jobs.
