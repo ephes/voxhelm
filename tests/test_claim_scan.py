@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import Any
 
 import pytest
+from django.conf import settings
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -14,6 +16,9 @@ from jobs.models import Job, Worker
 from tests.test_remote_workers import claim_one, plain_capabilities, submit_remote_job
 
 SYNTHETIC_URL = "https://media.example.com/synthetic.mp3"
+
+
+PRODUCTION_CHANGE_GRACE_SECONDS = remote_claims.CLAIM_SCAN_CHANGE_GRACE_SECONDS
 
 
 @pytest.fixture(autouse=True)
@@ -322,6 +327,12 @@ def test_changes_inside_the_grace_window_restart_the_sweep(client, settings, mon
         backend="auto", model="auto", updated_at=started + timedelta(seconds=1)
     )
     assert claimed_id(claim_one(client)) == str(backlog[0].pk)
+
+
+def test_change_grace_outlasts_the_wait_for_the_write_lock():
+    # A requeue stamps its time first and may then wait this long before it commits.
+    options: Any = settings.DATABASES["default"]["OPTIONS"]
+    assert options["timeout"] < PRODUCTION_CHANGE_GRACE_SECONDS
 
 
 @pytest.mark.django_db

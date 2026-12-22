@@ -60,10 +60,10 @@ CLAIM_UPDATE_CANDIDATE_LIMIT = 10
 CLAIM_SCAN_LIMIT = 100
 CLAIM_SCAN_ROUNDS = 2
 # A job changed shortly before a sweep started still counts as changed during it: a
-# requeue samples its timestamp before waiting for the SQLite write lock (busy
-# timeout 5 s) and commits after the sweep's read. 30 s covers that wait plus the
+# requeue samples its timestamp before waiting for the SQLite write lock (DATABASES
+# "timeout", 30 s) and commits after the sweep's read. 60 s covers that wait plus the
 # settlement work; a writer slower than that is found when the sweep wraps.
-CLAIM_SCAN_CHANGE_GRACE_SECONDS = 30
+CLAIM_SCAN_CHANGE_GRACE_SECONDS = 60
 CLAIM_SCAN_CURSOR_VERSION = 1
 
 

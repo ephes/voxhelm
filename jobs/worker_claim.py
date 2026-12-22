@@ -9,12 +9,12 @@ import json
 import logging
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any
 
 from django.conf import settings
 
-from jobs.artifacts import get_artifact_store_for_identity
+from jobs.artifacts import get_artifact_store_for_identity, is_transient_store_error
 from jobs.diarization_run import (
     diarization_enabled,
     diarization_strategy,
@@ -36,7 +36,13 @@ from jobs.transcript_outputs import (
     render_outputs,
     transcript_metadata,
 )
-from jobs.worker_client import LeaseHeartbeater, WorkerClient, WorkerConfig, WorkerError
+from jobs.worker_client import (
+    COMPLETION_RETRY_DELAYS_SECONDS,
+    LeaseHeartbeater,
+    WorkerClient,
+    WorkerConfig,
+    WorkerError,
+)
 from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
 from transcriptions.backends.cohere import COHERE_BACKEND_NAME, release_cohere_models
 from transcriptions.chapter_windows import parse_chapter_marks
@@ -352,7 +358,38 @@ def upload_transcript_outputs(
             return entries
         artifact, data = output
         check_ownership()
-        entries.append(upload_artifact(store, artifact_prefix, artifact, data, exposed=True))
+        entries.append(
+            upload_result_artifact(
+                store, artifact_prefix, artifact, data, check_ownership=check_ownership
+            )
+        )
+
+
+def upload_result_artifact(
+    store: Any,
+    artifact_prefix: str,
+    artifact: OutputArtifact,
+    data: bytes,
+    *,
+    check_ownership: Callable[[], None],
+) -> dict[str, Any]:
+    """Upload a finished result, waiting out a short outage of the store.
+
+    Failing here would throw the whole transcription away, so it gets the same pauses
+    as the completion request.
+    """
+    for delay in COMPLETION_RETRY_DELAYS_SECONDS:
+        try:
+            return upload_artifact(store, artifact_prefix, artifact, data, exposed=True)
+        except Exception as exc:
+            if not is_transient_store_error(exc):
+                raise
+            LOGGER.warning(
+                "retrying result upload artifact=%s error=%s", artifact.name, type(exc).__name__
+            )
+        sleep(delay)
+        check_ownership()
+    return upload_artifact(store, artifact_prefix, artifact, data, exposed=True)
 
 
 def upload_artifact(

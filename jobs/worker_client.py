@@ -23,7 +23,8 @@ DEFAULT_HTTP_TIMEOUT_SECONDS = 60
 MAX_CONTROL_RESPONSE_BYTES = 1024 * 1024
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 60
 # Pauses before the completion is sent again after HTTP 503 or a lost connection
-# (each at most the HTTP timeout). They cover a restart of the server or the store.
+# (each at most the HTTP timeout) and, uncapped, before a result upload is
+# repeated. They cover a restart of the server or the store.
 COMPLETION_RETRY_DELAYS_SECONDS = (1, 5, 15, 30, 60)
 MAX_WORKER_TIMING_SECONDS = 3600
 

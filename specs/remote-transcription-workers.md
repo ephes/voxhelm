@@ -761,7 +761,7 @@ a lost claim race uses the same request's reconciliation window.
 
 `Worker.claim_scan_cursor` stores the worker's current sweep: the
 (priority rank, `created_at`, job ID) of the last job the sweep rejected before
-its first eligible candidate, the time the sweep started (minus a 30-second
+its first eligible candidate, the time the sweep started (minus a 60-second
 grace for writers that stamp `updated_at` before waiting for the SQLite write
 lock; a slower writer is found when the sweep wraps), and a fingerprint of the worker's advertised
 capabilities. Each scan hydrates at most 100 claimable jobs after the cursor (or

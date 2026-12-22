@@ -1402,10 +1402,12 @@ manifest and finish time. Changed result metadata is refused with a conflict.
 After a connection failure, request timeout or HTTP 503, the remote worker sends
 the same completion again, up to five times after pauses of 1, 5, 15, 30 and 60 seconds
 (each at most the HTTP timeout), including the original processing time and artifact
-manifest. Workers up to 0.1.18 send it once more. The server answers 503 when the
+manifest. It repeats the upload of a finished result after the same pauses, whatever
+the HTTP timeout, when the store cannot be reached or answers HTTP 429 or 5xx. Workers up to 0.1.18 send the
+completion once more and do not repeat the upload. The server answers 503 when the
 artifact store cannot be reached or returns HTTP 429 or 5xx, when the verification
-budget runs out, and when the database stays locked. Each send has the configured HTTP timeout. Inference and uploads run
-once. Heartbeats continue during completion. A heartbeat conflict can arrive
+budget runs out, and when the database stays locked. Each send has the configured HTTP timeout. Inference runs
+once. Heartbeats continue during uploads and completion. A heartbeat conflict can arrive
 after the server has committed, so the completion response decides the outcome.
 If the last replay is unconfirmed or the lease is refused, the worker reports an
 error locally. The server keeps any committed success and recovers an outstanding
@@ -1811,8 +1813,8 @@ rejected before its first eligible one, so a job that was found but not leased
 (capacity, fairness, a lost race) is found again. Before resuming, one existence
 query checks whether any claimable job at or before the cursor was created,
 requeued or otherwise updated, or had its lease expire, since the sweep started
-(with a 30-second grace for writers that stamp `updated_at` before waiting for
-the SQLite write lock and commit later); if so the scan restarts from the top,
+(with a 60-second grace for writers that stamp `updated_at` before waiting for
+the SQLite write lock, up to 30 seconds, and commit later); if so the scan restarts from the top,
 so a new high-priority job is never hidden behind the cursor. A change of the
 worker's advertised capabilities or a finished sweep also restarts from the top;
 sweeps have no age limit, so a quiet queue of any size is swept to its end, and

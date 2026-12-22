@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
 
 from jobs import (
     remote_worker_cli,
@@ -1249,6 +1250,74 @@ def test_accepted_again_after_mixed_failure_streak(monkeypatch, caplog):
     assert caplog.records[-1].getMessage() == (
         "control plane accepted worker again after 2 failed poll(s) worker_id=atlas"
     )
+
+
+class FailingResultStore:
+    """Stores the source; result uploads first raise the given errors."""
+
+    def __init__(self, store: Any, errors: list[Exception]) -> None:
+        self.store = store
+        self.errors = errors
+
+    def put_file(self, **kwargs: Any) -> Any:
+        return self.store.put_file(**kwargs)
+
+    def put_bytes(self, **kwargs: Any) -> Any:
+        if self.errors:
+            raise self.errors.pop(0)
+        return self.store.put_bytes(**kwargs)
+
+
+def store_answer(status: int) -> ClientError:
+    return ClientError({"ResponseMetadata": {"HTTPStatusCode": status}}, "PutObject")
+
+
+def run_claim_with_result_upload_errors(monkeypatch, settings, tmp_path, errors):
+    configure_filesystem_store(settings, tmp_path / "artifacts")
+    install_fake_download(monkeypatch, tmp_path)
+    monkeypatch.setattr(worker_claim, "build_backend_service", lambda **_: FakeSttService())
+    pauses: list[float] = []
+    monkeypatch.setattr(worker_claim, "sleep", pauses.append)
+    store = FailingResultStore(get_artifact_store(), errors)
+    monkeypatch.setattr(worker_claim, "get_artifact_store_for_identity", lambda _identity: store)
+    client = RecordingClient()
+    try:
+        worker_claim.process_claim(base_claim(), config=client.config, client=client)
+    except Exception as exc:
+        return client, pauses, exc
+    return client, pauses, None
+
+
+def test_short_store_outage_keeps_the_finished_transcription(monkeypatch, settings, tmp_path):
+    outage = [EndpointConnectionError(endpoint_url="http://store.invalid"), store_answer(503)]
+
+    client, pauses, error = run_claim_with_result_upload_errors(
+        monkeypatch, settings, tmp_path, outage
+    )
+
+    assert error is None
+    assert pauses == [1, 5]
+    assert completed_payload(client)["result_text"] == sample_transcription_result().text
+
+
+def test_result_upload_gives_up_after_the_last_pause(monkeypatch, settings, tmp_path):
+    client, pauses, error = run_claim_with_result_upload_errors(
+        monkeypatch, settings, tmp_path, [store_answer(503) for _ in range(6)]
+    )
+
+    assert isinstance(error, ClientError)
+    assert pauses == list(worker_client.COMPLETION_RETRY_DELAYS_SECONDS)
+    assert client.completed is None
+
+
+def test_refused_result_upload_is_not_repeated(monkeypatch, settings, tmp_path):
+    client, pauses, error = run_claim_with_result_upload_errors(
+        monkeypatch, settings, tmp_path, [store_answer(403)]
+    )
+
+    assert isinstance(error, ClientError)
+    assert pauses == []
+    assert client.completed is None
 
 
 @pytest.mark.parametrize(
