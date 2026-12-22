@@ -420,6 +420,49 @@ def test_phonemize_runs_under_phonemizer_lock(monkeypatch) -> None:
     assert not kokoro_module._PHONEMIZER_LOCK.locked()
 
 
+def _espeak_tokens(text: str) -> str:
+    """What the German voice is given for ``text``, through the real espeak-ng."""
+    if not espeak_available():
+        pytest.skip("espeak-ng unavailable")
+    backend = KokoroBackend(models={"kokoro-test": _config("kokoro-test")})
+    characters = {token: char for char, token in KOKORO_VOCAB.items()}
+    return "".join(characters[token] for token in backend._phonemize_to_tokens(text, "de"))
+
+
+def test_german_short_ue_is_spoken() -> None:
+    assert _espeak_tokens("müssen fünf Stück") == "mˈysən fˈynf ʃtˈyk"
+    # The long ü has its own length mark and stays as it was.
+    assert "yː" in _espeak_tokens("prüfen")
+
+
+def test_german_sixth_does_not_sound_like_sixteenth() -> None:
+    assert _espeak_tokens("sechste sechsten sechster") == "zˈɛkstə zˈɛkstən zˈɛkstɜ"
+
+
+def test_german_text_loses_no_sound(monkeypatch) -> None:
+    import synthesis.kokoro as kokoro_module
+
+    text = (
+        "Zwölf Boxkämpfer jagen Viktor quer über den großen Sylter Deich. "
+        "Die Küche in München ist hübsch, das Büro genügt nicht, der Ärger blieb. "
+        "Restaurant, Orange, Journal, Jeans, Champagner und Ingenieur."
+    )
+    kept = _espeak_tokens(text)
+
+    class _EveryCharacter:
+        def __contains__(self, _char: object) -> bool:
+            return True
+
+    monkeypatch.setattr(kokoro_module, "KOKORO_VOCAB", _EveryCharacter())
+    assert kokoro_module._phonemize(text, "de") == kept
+
+
+def test_language_marks_of_foreign_words_are_not_spoken() -> None:
+    assert _espeak_tokens("Das neue Update ist da.") == "das nˈɔøə ˈʌpdeɪt ɪst dˈɑː."
+    # Brackets of the text itself stay.
+    assert _espeak_tokens("Ein Test (kurz) hier.").count("(") == 1
+
+
 def test_synthesize_two_sentences_cross_budget_concatenates(monkeypatch, tmp_path) -> None:
     backend, session = _stub_backend(monkeypatch, tmp_path)
     text = "a" * 300 + ". " + "b" * 300 + "."  # two ~301-token sentences

@@ -167,6 +167,15 @@ KOKORO_VOCAB: dict[str, int] = {
     "ᵻ": 177,
 }
 
+# Repairs of espeak-ng's German phonemes, applied in this order.
+_PHONEME_REPAIRS = (
+    # The vocabulary has no short ü; dropping it would lose the vowel.
+    ("ʏ", "y"),
+    # "sechste(n)" gets a long "-teen" ending and is heard as "sechzehnten".
+    ("zˈɛkstˌeːɾ", "zˈɛkstɜ"),
+    ("zˈɛkstˌeː", "zˈɛkstə"),
+)
+
 # Kokoro models accept up to 510 phoneme tokens per inference call (before the
 # leading/trailing pad tokens). The style pack is length-indexed by that count.
 KOKORO_MAX_TOKENS = 510
@@ -665,7 +674,16 @@ def _phonemize(text: str, language: str) -> str:
         import phonemizer
     except ImportError as exc:
         raise BackendUnavailableError(_EXTRA_HINT) from exc
-    phonemes = phonemizer.phonemize(text, language, preserve_punctuation=True, with_stress=True)
+    phonemes = phonemizer.phonemize(
+        text,
+        language,
+        preserve_punctuation=True,
+        with_stress=True,
+        # Without this, espeak's "(en)…(de)" marks around foreign words are spoken.
+        language_switch="remove-flags",
+    )
+    for wrong, right in _PHONEME_REPAIRS:
+        phonemes = phonemes.replace(wrong, right)
     return "".join(char for char in phonemes if char in KOKORO_VOCAB).strip()
 
 

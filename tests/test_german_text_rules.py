@@ -322,3 +322,58 @@ def test_unicode_minus_on_oversized_quantities_remains_literal(
 def test_unicode_minus_outside_admitted_quantities_remains_literal() -> None:
     text = "Nord-Süd − Südost bei −5 und −1.23,5 kg"
     assert normalize_german_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Another case is another meaning.
+        ("Das 5G-Netz und 4G.", "Das 5G-Netz und 4G."),
+        ("100M Nutzer", "100M Nutzer"),
+        ("50 MA im Team", "50 MA im Team"),
+        ("Im Jahr 500 v. Chr. gebaut", "Im Jahr 500 v. Chr. gebaut"),
+        # The units themselves, also in the usual sloppy spellings.
+        ("5 g und 100 m", "fünf Gramm und einhundert Meter"),
+        ("5 KG, 10 KM, 2 ghz", "fünf Kilogramm, zehn Kilometer, zwei Gigahertz"),
+        ("230 V, 12v und 60w", "zweihundertdreißig Volt, zwölf Volt und sechzig Watt"),
+        ("Die Batterie liefert 12v.", "Die Batterie liefert zwölf Volt."),
+        ("5 mHz und 5 mhz", "5 mHz und fünf Megahertz"),
+        ("500 mA, 20 min.", "fünfhundert Milliampere, zwanzig Minuten"),
+        ("Er fuhr 100 km/h.", "Er fuhr einhundert Kilometer pro Stunde."),
+        ("1 km/h, 3 km", "ein Kilometer pro Stunde, drei Kilometer"),
+        # Millions and billions.
+        ("1 Mio. Euro", "eine Million Euro"),
+        ("1 Mrd. Dollar", "eine Milliarde Dollar"),
+        ("-1 mio. Euro", "minus eine Million Euro"),
+        ("1,0 Mio. Euro", "eins komma null Millionen Euro"),
+        ("(1 Mio.) und „1 Mrd.“", "(eine Million) und „eine Milliarde“"),
+        ("Das 1 Mio.-Euro-Projekt", "Das 1 Millionen-Euro-Projekt"),
+        ("2 Mio. Euro", "zwei Millionen Euro"),
+        ("1,5 Mrd. Euro", "eins komma fünf Milliarden Euro"),
+        # Only a page number makes "S." a page.
+        ("In 9,58 s. gelaufen", "In 9,58 s. gelaufen"),
+        ("die U.S. Army", "die U.S. Army"),
+        ("siehe S. 12.", "siehe Seite zwölf."),
+        ("(S. 5 f.)", "(Seite 5 f.)"),
+    ],
+)
+def test_units_and_abbreviations_keep_their_meaning(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("am 5. und 6. Mai", "am fünften und sechsten Mai"),
+        ("vom 5. bis 6. Mai", "vom fünften bis sechsten Mai"),
+        ("der 5. oder 6. Mai", "der fünfte oder sechste Mai"),
+        ("vom 30. Mai bis 2. Juni", "vom dreißigsten Mai bis zweiten Juni"),
+        (
+            "vom 30. Mai 2024 bis 2. Juni",
+            "vom dreißigsten Mai zweitausendvierundzwanzig bis zweiten Juni",
+        ),
+        ("5. und 6. Mai", "fünfter und sechster Mai"),
+    ],
+)
+def test_second_date_is_inflected_like_the_first(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected

@@ -162,6 +162,12 @@ One new backend, one routing layer, minimal surgery elsewhere:
   just under the limit (single call), a two-sentence text crossing the
   limit (two calls, concatenated duration ≈ sum), and a single over-long
   sentence (hard split, no crash).
+  **Phoneme repairs (2026-12):** espeak-ng's language marks (`(en)…(de)`) are
+  removed (`language_switch="remove-flags"`), because the vocabulary contains
+  their characters and they would be spoken. The short German ü (`ʏ`) is not in
+  the vocabulary and becomes `y`; it was the only sound dropped in 12,000
+  German words. `sechste(n/r)` gets a short ending; espeak-ng's long one was
+  transcribed as `16.` by two Whisper models.
 - **German preprocessing:** vendor `german_text_rules.py` (Apache-2.0,
   attribution comment with upstream URL + revision) and apply it before
   phonemization for German synthesis only. Vendored file is excluded from
@@ -186,7 +192,12 @@ One new backend, one routing layer, minimal surgery elsewhere:
   - ASCII hyphen-minus and U+2212 are equivalent leading signs on admitted
     quantities. Other occurrences and signs on rejected numbers stay literal.
   - Unit inflection uses the exact magnitude of the admitted decimal quantity.
-    Signed one and decimal one keep the singular form.
+    Signed one and decimal one keep the singular form, except that `Mio.` and
+    `Mrd.` are singular only for a plain one (`1,0 Mio.` stays plural).
+  - Units whose other spelling has its own meaning (`g`, `m`, `m3`, `mA`,
+    `mHz`, `v. Chr.`) are matched case-sensitively (2026-12), so `5G`, `100M` and
+    `500 v. Chr.` stay literal. `S.` is a page only before a number. The second
+    date of a pair ("am 5. und 6. Mai") takes the prefix of the first.
   - Cardinal labels (`Kapitel 2.`, `Seite 4.`, etc.) emit their spoken number
     and dot directly; subsequent ordinal rules cannot match the words. No
     reserved sentinel or global restoration is used, so literal marker-looking

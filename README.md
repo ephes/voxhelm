@@ -338,7 +338,15 @@ Malformed grouping keeps the numeric spelling.
 ASCII hyphen-minus (`-`) and Unicode minus (`−`) both read as `minus`
 at the start of an admitted quantity. Elsewhere the original sign is retained.
 Singular unit forms apply only to a quantity of exactly one in magnitude,
-including signed one and one written with decimal zeros.
+including signed one and one written with decimal zeros. `1 Mio.` and `1 Mrd.`
+read as `eine Million` and `eine Milliarde`; with decimals (`1,0 Mio.`) they
+stay plural.
+Units are matched in their proper case where another case means something else:
+`5G`, `100M`, `50 MA` and `500 v. Chr.` are not grams, meters, milliamperes or
+volts. Other units also accept sloppy spellings such as `5 KG`. `km/h` reads as
+`Kilometer pro Stunde`. `S.` reads as `Seite` only as a capital before a number.
+In `am 5. und 6. Mai` or `vom 30. Mai bis 2. Juni` the second date is inflected
+like the first.
 Cardinal labels such as `Kapitel 2.` become `Kapitel zwei.` and keep their
 sentence punctuation without reserving internal marker text; literal input such
 as `__GODE_CARDINAL_DOT__` and its surrounding whitespace survives unchanged.
@@ -369,6 +377,11 @@ never cached; replacing the file allows a subsequent load to recover. ONNX,
 voicepack and Piper model/config loaders recheck all their artifact identities
 after loading. A changed generation fails with a retryable backend-unavailable
 error before cache publication; a mixed Piper model/config pair is discarded.
+
+espeak-ng's language marks around foreign words (`(en)…(de)`) are removed before
+synthesis, and its short German ü (`ʏ`), which the Kokoro vocabulary lacks, is
+spoken as `y`. `sechste`, `sechsten` and `sechster` get a short ending instead of
+espeak-ng's long one, which sounds like `sechzehnten`.
 
 Kokoro refuses requests that yield no supported phoneme tokens with a client
 error (HTTP 400 on the sync speech API). A sentence containing a letter or digit

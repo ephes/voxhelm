@@ -28,6 +28,11 @@
 # - Date expansions require valid Gregorian calendar components.
 # - Clock expansions require a time from 00:00 to 23:59.
 # - The "z. B." expansion requires a word boundary after the "B".
+# - Units are matched case-sensitively where another case means something else
+#   ("5G", "100M", "v. Chr."), "km/h" is a unit and one "Mio."/"Mrd." is singular.
+# - "S." is "Seite" only as a capital before a number.
+# - The second date of "am 5. und 6. Mai" or "vom 5. bis 6. Mai" takes the
+#   article or preposition of the first.
 from __future__ import annotations
 
 import re
@@ -56,7 +61,8 @@ ABBREVIATIONS = (
     (r"\bNr\.", "Nummer"),
     (r"\bggü\.", "gegenüber"),
     (r"\bKap\.", "Kapitel"),
-    (r"\bS\.", "Seite"),
+    # Only before a page number, not in "9,58 s." or "U.S. Army".
+    (r"(?<![\w.])(?-i:S)\.(?=\s*\d)", "Seite"),
     (r"\bAbs\.", "Absatz"),
     (r"\bTsd\.", "Tausend"),
     (r"\bMio\.", "Millionen"),
@@ -67,32 +73,36 @@ ABBREVIATIONS = (
 
 # Tuple: (pattern, singular, plural, gender)
 # Longer/more specific patterns first (mAh before mA, kWh before W, ...).
+# Matched case-sensitively: "5G" and "100M" are not grams and meters, "50 MA" is
+# not milliamperes and "44 v. Chr." is not volts, "mHz" is not mega. (?i:...) admits every spelling
+# of a unit that has no such second meaning.
 NUMBERED_UNITS = (
-    (r"kWh", "Kilowattstunde", "Kilowattstunden", "f"),
-    (r"Wh", "Wattstunde", "Wattstunden", "f"),
-    (r"GHz", "Gigahertz", "Gigahertz", None),
-    (r"MHz", "Megahertz", "Megahertz", None),
-    (r"kHz", "Kilohertz", "Kilohertz", None),
-    (r"Hz", "Hertz", "Hertz", None),
-    (r"Std\.", "Stunde", "Stunden", "f"),
-    (r"Min\.", "Minute", "Minuten", "f"),
-    (r"Sek\.", "Sekunde", "Sekunden", "f"),
-    (r"Stck\.", "Stück", "Stück", "n"),
-    (r"mAh", "Milliamperestunde", "Milliamperestunden", "f"),
-    (r"mA", "Milliampere", "Milliampere", None),
-    (r"kg", "Kilogramm", "Kilogramm", None),
+    (r"(?i:kWh)", "Kilowattstunde", "Kilowattstunden", "f"),
+    (r"(?i:Wh)", "Wattstunde", "Wattstunden", "f"),
+    (r"(?i:GHz)", "Gigahertz", "Gigahertz", None),
+    (r"(?!mHz)(?i:MHz)", "Megahertz", "Megahertz", None),
+    (r"(?i:kHz)", "Kilohertz", "Kilohertz", None),
+    (r"(?i:Hz)", "Hertz", "Hertz", None),
+    (r"(?i:Std)\.", "Stunde", "Stunden", "f"),
+    (r"(?i:Min)\.", "Minute", "Minuten", "f"),
+    (r"(?i:Sek)\.", "Sekunde", "Sekunden", "f"),
+    (r"(?i:Stck)\.", "Stück", "Stück", "n"),
+    (r"(?i:mAh)", "Milliamperestunde", "Milliamperestunden", "f"),
+    (r"m[Aa]", "Milliampere", "Milliampere", None),
+    (r"(?i:kg)", "Kilogramm", "Kilogramm", None),
     (r"g", "Gramm", "Gramm", None),
-    (r"km", "Kilometer", "Kilometer", None),
-    (r"cm", "Zentimeter", "Zentimeter", None),
-    (r"mm", "Millimeter", "Millimeter", None),
+    (r"(?i:km/h)", "Kilometer pro Stunde", "Kilometer pro Stunde", None),
+    (r"(?i:km)", "Kilometer", "Kilometer", None),
+    (r"(?i:cm)", "Zentimeter", "Zentimeter", None),
+    (r"(?i:mm)", "Millimeter", "Millimeter", None),
     (r"m3", "Kubikmeter", "Kubikmeter", None),
     (r"m", "Meter", "Meter", None),
-    (r"ltr\.", "Liter", "Liter", None),
-    (r"W", "Watt", "Watt", None),
-    (r"V", "Volt", "Volt", None),
-    (r"Tsd\.", "Tausend", "Tausend", None),
-    (r"Mio\.", "Millionen", "Millionen", None),
-    (r"Mrd\.", "Milliarden", "Milliarden", None),
+    (r"(?i:ltr)\.", "Liter", "Liter", None),
+    (r"(?i:W)", "Watt", "Watt", None),
+    (r"(?:V|v(?!\.\s*(?:Chr|u\.)))", "Volt", "Volt", None),
+    (r"(?i:Tsd)\.", "Tausend", "Tausend", None),
+    (r"(?i:Mio)\.", "Million", "Millionen", "f"),
+    (r"(?i:Mrd)\.", "Milliarde", "Milliarden", "f"),
 )
 
 NUM_TO_WORD = {
@@ -174,6 +184,12 @@ NAMED_DATE = (
     r"(?:\s+(?P<year>20\d{2})|(?=\s+(?P<literal_year>\d{4})(?!\w)))?(?!\w)"
 )
 NAMED_DATE_RE = re.compile(rf"(?i){NAMED_DATE}")
+# The first half of "am 5. und 6. Mai" or "vom 5. Mai bis 6. Juni", up to the
+# second day.
+PRECEDING_DAY_RE = re.compile(
+    r"(?i)\b(am|der|die|das|den|zum|vom|dem|jeden)\s+"
+    rf"\d{{1,2}}\.(?:\s*(?:{MONTHS})(?:\s+\d{{4}})?)?\s+(?:und|oder|bis)\s+$"
+)
 
 
 def _is_calendar_date(day: int, month: int, year: str | None) -> bool:
@@ -317,6 +333,8 @@ def _number_word_with_gender(raw: str, gender: str | None) -> str:
 
 
 def _unit_form(raw: str, singular: str, plural: str) -> str:
+    if plural in {"Millionen", "Milliarden"} and not raw.lstrip("-").isdigit():
+        return plural  # "1,0 Millionen"
     if Decimal(raw.replace(",", ".")).copy_abs() == 1:
         return singular
     return plural
@@ -324,7 +342,7 @@ def _unit_form(raw: str, singular: str, plural: str) -> str:
 
 def _numbered_unit_suffix(unit_pattern: str) -> str:
     if unit_pattern.endswith(r"\."):
-        return unit_pattern + r"(?=\s|[,!?]|$)"
+        return unit_pattern + r"(?![\w-])"
     return unit_pattern + r"(?=\b|[.,!?])"
 
 
@@ -332,8 +350,7 @@ PHYSICAL_QUANTITY_RE = re.compile(
     QUANTITY_TOKEN
     + r"\s*(?:°|"
     + "|".join(_numbered_unit_suffix(unit[0]) for unit in NUMBERED_UNITS)
-    + ")",
-    re.IGNORECASE,
+    + ")"
 )
 DEGREE_QUANTITY_RE = re.compile(QUANTITY_TOKEN + r"\s*°(?:\s*([Cc])\b)?")
 
@@ -358,7 +375,6 @@ def _normalize_numbered_units(text: str) -> str:
             QUANTITY_TOKEN + r"\s*" + _numbered_unit_suffix(unit_pattern),
             replace_unit,
             text,
-            flags=re.IGNORECASE,
         )
 
     return text
@@ -449,6 +465,9 @@ def normalize_german_text(text: str) -> str:
         year = match.group("year")
         if not _is_named_calendar_date(match):
             return match.group(0)
+        if not prefix:
+            preceding_day = PRECEDING_DAY_RE.search(match.string, 0, match.start())
+            prefix = preceding_day.group(1).lower() if preceding_day else ""
 
         day_word = ordinal_to_words(day)
         if prefix in {"am", "den", "zum", "dem", "vom", "bis zum", "jeden"}:

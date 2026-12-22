@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The German Kokoro voice speaks the short ü again ("müssen", "fünf Stück", "Küche"). espeak-ng writes it as `ʏ`, which the Kokoro vocabulary lacks, so the sound was dropped; it is now spoken as `y`.
+- The German Kokoro voice no longer says "en" and "de" around English words ("Das neue Update"): the language marks espeak-ng puts there are removed before synthesis.
+- German text for Kokoro: "5G", "100M", "50 MA" and "500 v. Chr." are no longer read as grams, meters, milliamperes and volts, "100 km/h" is "Kilometer pro Stunde", "1 Mio."/"1 Mrd." are "eine Million"/"eine Milliarde", "S." is "Seite" only before a number (not in "9,58 s." or "U.S. Army"), and the second date of "am 5. und 6. Mai" is inflected like the first.
+- The German Kokoro voice says "am 6. Mai" with a short ending; espeak-ng's long one was heard as "am 16. Mai".
 - whisper.cpp, mlx-whisper and WhisperKit accept a language with a region such as `de-DE`; they get `de`, as Parakeet and Cohere already did. whisper.cpp used to fail with "invalid JSON output". Remote workers get this with their next update.
 - A failed job no longer drains the queue. The remote worker waits after a failed job (poll interval, doubling up to 60 s until a job completes) instead of claiming the next one at once, and the control plane's fair-share balancing no longer leaves a job that already failed once to a less loaded peer, which may be the worker that failed it.
 - A short storage or database outage no longer throws away a finished remote transcription. The control plane answers a completion with HTTP 503 instead of 400 or 500 when the artifact store cannot be reached, the verification budget runs out or the database is locked, and the worker sends the completion up to five more times over about two minutes. Older workers keep retrying once. Missing objects and wrong sizes stay HTTP 400.
