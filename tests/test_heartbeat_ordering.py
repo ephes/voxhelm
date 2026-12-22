@@ -16,7 +16,8 @@ from django.db import connections
 from django.core.management import call_command
 from django.utils import timezone
 from jobs.models import Job
-from jobs.remote_workers import heartbeat_remote_work, hash_lease_token
+from jobs.remote_leases import hash_lease_token
+from jobs.remote_settlement import heartbeat_remote_work
 from transcriptions.errors import ApiError
 settings.DATABASES['default']['NAME'] = Path(sys.argv[1]) / 'heartbeats.db'
 connections.__dict__.pop('settings', None)
@@ -45,7 +46,7 @@ def beat(name):
     finally:
         connections.close_all()
 
-with patch('jobs.remote_workers.timezone.now', clock):
+with patch('jobs.remote_settlement.timezone.now', clock):
     older = threading.Thread(target=beat, args=('older',), name='older')
     older.start()
     try:
@@ -63,7 +64,7 @@ assert responses['older'] == responses['newer'], responses
 # A shorter configured extension never shortens a stored expiry.
 settings.VOXHELM_REMOTE_WORKER_LEASE_SECONDS = 1
 before = job.lease_expires_at
-with patch('jobs.remote_workers.timezone.now', return_value=now + timedelta(seconds=20)):
+with patch('jobs.remote_settlement.timezone.now', return_value=now + timedelta(seconds=20)):
     heartbeat_remote_work(worker_id='test', job_id=job.pk,
         payload={'lease_token': 'synthetic'})
 job.refresh_from_db()

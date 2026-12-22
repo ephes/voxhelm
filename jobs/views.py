@@ -13,14 +13,11 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from jobs.downloads import artifact_response
 from jobs.models import Job, JobArtifact
+from jobs.remote_claims import claim_remote_work, serialize_claim
+from jobs.remote_settlement import complete_remote_work, fail_remote_work, heartbeat_remote_work
 from jobs.remote_workers import (
-    claim_remote_work,
-    complete_remote_work,
-    fail_remote_work,
-    heartbeat_remote_work,
     record_worker_heartbeat,
     require_worker_token,
-    serialize_claim,
     validate_worker_payload_identity,
 )
 from jobs.retention import JobNotDeletable, RefusedDeletion, delete_job_for_producer

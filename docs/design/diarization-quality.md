@@ -646,7 +646,7 @@ in slice 2 with the unchanged code.
    summary keys report zero counts.
 4. **Contract and plumbing.** `jobs/services.py` (`parse_known_speaker_config`,
    validation), `jobs/diarization_run.py` (stored and claimed
-   configuration), `jobs/remote_workers.py` (summary allowlist),
+   configuration), `jobs/remote_results.py` (summary allowlist),
    `jobs/fingerprints.py` if the option is part of the fingerprint,
    `specs/known-speaker-diarization.md`, `README.md`, `CHANGELOG.md`, tests.
    Acceptance: the option is validated, stored, claimed and summarized

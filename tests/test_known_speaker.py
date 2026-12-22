@@ -14,12 +14,12 @@ from jobs.diarization_run import (
     wants_word_timestamps,
 )
 from jobs.models import Job
-from jobs.remote_worker_cli import claim_diarization
-from jobs.remote_workers import (
+from jobs.remote_results import (
     KNOWN_SPEAKER_SUMMARY_INTEGER_KEYS,
     KNOWN_SPEAKER_SUMMARY_NUMBER_KEYS,
     KNOWN_SPEAKER_SUMMARY_STRING_KEYS,
 )
+from jobs.remote_worker_cli import claim_diarization
 from jobs.services import parse_diarization_option
 from transcriptions import known_speaker
 from transcriptions.diarization import SpeakerTurn

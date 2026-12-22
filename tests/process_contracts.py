@@ -89,7 +89,7 @@ def claim_child(
     initialize(root)
     from django.db import connections
 
-    from jobs import remote_workers as rw
+    from jobs import remote_claims as rw
     from tests.test_remote_workers import plain_capabilities
 
     lock = rw.lock_worker_for_claim
@@ -159,7 +159,8 @@ def capacity_scenario(root, mutation):
     from django.utils import timezone
 
     from jobs.models import Job, RemoteAttemptPrefix, Worker
-    from jobs.remote_workers import claim_remote_work, fail_remote_work
+    from jobs.remote_claims import claim_remote_work
+    from jobs.remote_settlement import fail_remote_work
     from tests.test_remote_workers import plain_capabilities
 
     Worker.objects.create(worker_id="synthetic", concurrency=1)
@@ -218,7 +219,7 @@ def settlement_child(
     initialize(root)
     from django.db import connections
 
-    from jobs import remote_workers as rw
+    from jobs import remote_settlement as rw
     from transcriptions.errors import ApiError
 
     lock = rw.lock_job_for_settlement
@@ -254,7 +255,8 @@ def settlement_scenario(root, mutation, first_action, retryable):
 
     from jobs.artifacts import current_artifact_store_identity, get_artifact_store
     from jobs.models import JobArtifact, PendingArtifactDeletion, Worker
-    from jobs.remote_workers import claim_remote_work, complete_remote_work, fail_remote_work
+    from jobs.remote_claims import claim_remote_work
+    from jobs.remote_settlement import complete_remote_work, fail_remote_work
     from tests.test_remote_workers import (
         plain_capabilities,
         store_manifest_artifacts,
@@ -391,7 +393,7 @@ def clock_child(root, attempted, results):
     from django.conf import settings
     from django.db import connections
 
-    from jobs import remote_workers as rw
+    from jobs import remote_claims as rw
     from tests.test_remote_workers import plain_capabilities
 
     settings.VOXHELM_REMOTE_WORKER_LEASE_SECONDS = 2

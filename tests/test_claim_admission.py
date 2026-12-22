@@ -5,7 +5,7 @@ from datetime import timedelta
 import pytest
 from django.utils import timezone
 
-from jobs import remote_workers
+from jobs import remote_claims
 from jobs.models import Job, Worker
 from tests.test_remote_workers import (
     _make_load_job,
@@ -49,19 +49,19 @@ def test_claim_admission_clock_is_sampled_after_worker_lock(
     before = timezone.now()
     admitted = before + timedelta(seconds=5)
     clock = [before]
-    monkeypatch.setattr(remote_workers.timezone, "now", lambda: clock[0])
+    monkeypatch.setattr(remote_claims.timezone, "now", lambda: clock[0])
     if expiring_work:
         old = _make_load_job("atlas", state=Job.State.RUNNING)
         old.lease_expires_at = before + timedelta(seconds=1)
         old.max_attempts = old.attempt_count
         old.save()
-    original = remote_workers.lock_worker_for_claim
+    original = remote_claims.lock_worker_for_claim
 
     def delayed_lock(**kwargs):
         original(**kwargs)
         clock[0] = admitted
 
-    monkeypatch.setattr(remote_workers, "lock_worker_for_claim", delayed_lock)
+    monkeypatch.setattr(remote_claims, "lock_worker_for_claim", delayed_lock)
     response = claim_one(client)
     assert response.status_code == 200
     assert response.json()["job"] is not None

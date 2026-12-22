@@ -14,7 +14,7 @@ import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 
 from jobs import remote_worker_cli as worker_cli
-from jobs.remote_workers import sanitize_remote_result_metadata
+from jobs.remote_results import sanitize_remote_result_metadata
 from jobs.services import local_transcript_metadata
 from tests.test_remote_worker_cli import (
     RecordingClient,

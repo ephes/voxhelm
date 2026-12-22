@@ -157,7 +157,8 @@ def completion_cleanup_scenario(root, mutation):
     from django.db import connections
     from django.utils import timezone
 
-    from jobs import remote_workers as rw
+    from jobs import remote_claims
+    from jobs import remote_settlement as rw
     from jobs.artifacts import get_artifact_store
     from jobs.models import JobArtifact, StagedMedia, Worker
     from jobs.staging import build_staged_media_key
@@ -202,7 +203,7 @@ def completion_cleanup_scenario(root, mutation):
     }
     job.save()
     Worker.objects.create(worker_id="synthetic")
-    claim = rw.claim_remote_work(
+    claim = remote_claims.claim_remote_work(
         worker_id="synthetic", payload={"capabilities": plain_capabilities()}
     )
     assert claim

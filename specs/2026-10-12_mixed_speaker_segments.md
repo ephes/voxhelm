@@ -354,7 +354,7 @@ The change is not classifier-only. It also needs:
 
 - `parse_known_speaker_config` and both job/claim config builders, which copy
   only the existing thresholds today;
-- the remote completion summary allowlist in `jobs/remote_workers.py`, which
+- the remote completion summary allowlist in `jobs/remote_results.py`, which
   would strip `mixed_segment_count`;
 - tests for threshold propagation, serialization and local/remote summary
   parity, plus fragmented-turn and overlapping-turn cases for 1a;

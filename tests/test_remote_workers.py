@@ -14,12 +14,12 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError, OperationalError
 from django.utils import timezone
 
-from jobs import remote_workers, services
+from jobs import remote_claims, remote_leases, remote_results, remote_settlement
 from jobs import views as job_views
 from jobs.artifacts import StoredArtifact, current_artifact_store_identity, get_artifact_store
 from jobs.models import Job, JobArtifact, PendingArtifactDeletion, StagedMedia, Worker
+from jobs.remote_leases import reconcile_remote_job_state
 from jobs.retention import prune_job_artifacts
-from jobs.services import reconcile_remote_job_state
 
 
 def build_job_payload(
@@ -906,10 +906,7 @@ def test_worker_claim_revalidates_candidates_before_worker_write_lock(
         assert not worker_lock_started
         return True
 
-    original_lock_worker_for_claim = __import__(
-        "jobs.remote_workers",
-        fromlist=["lock_worker_for_claim"],
-    ).lock_worker_for_claim
+    original_lock_worker_for_claim = remote_claims.lock_worker_for_claim
 
     def record_worker_lock(*, worker_id: str, now: object) -> None:
         nonlocal worker_lock_started
@@ -917,10 +914,10 @@ def test_worker_claim_revalidates_candidates_before_worker_write_lock(
         original_lock_worker_for_claim(worker_id=worker_id, now=now)
 
     monkeypatch.setattr(
-        "jobs.remote_workers.remote_payload_is_claimable",
+        "jobs.remote_claims.remote_payload_is_claimable",
         claimable_without_write_lock,
     )
-    monkeypatch.setattr("jobs.remote_workers.lock_worker_for_claim", record_worker_lock)
+    monkeypatch.setattr("jobs.remote_claims.lock_worker_for_claim", record_worker_lock)
 
     response = claim_one(client)
 
@@ -951,7 +948,7 @@ def test_worker_claim_rescans_after_prefiltered_candidate_loses_race(
             return [stale_first]
         return [current_second]
 
-    monkeypatch.setattr("jobs.remote_workers.remote_claim_candidates", raced_then_next_candidate)
+    monkeypatch.setattr("jobs.remote_claims.remote_claim_candidates", raced_then_next_candidate)
 
     response = claim_one(client)
 
@@ -1061,7 +1058,7 @@ def test_remote_completion_persists_manifest_and_serves_existing_artifact_url(
         del store_identity
         raise RuntimeError("S3 temporarily unavailable")
 
-    monkeypatch.setattr("jobs.remote_workers.get_artifact_store_for_identity", unavailable_store)
+    monkeypatch.setattr("jobs.remote_results.get_artifact_store_for_identity", unavailable_store)
 
     retry_response = client.post(
         f"/v1/internal/work/{job.id}/complete",
@@ -1102,10 +1099,7 @@ def test_remote_completion_verifies_artifact_objects_outside_settlement_transact
             path = settings.VOXHELM_ARTIFACT_ROOT / key
             return StoredArtifact(backend="filesystem", key=key, size_bytes=path.stat().st_size)
 
-    original_lock_job_for_settlement = __import__(
-        "jobs.remote_workers",
-        fromlist=["lock_job_for_settlement"],
-    ).lock_job_for_settlement
+    original_lock_job_for_settlement = remote_settlement.lock_job_for_settlement
 
     def record_settlement_lock(*, job_id, now: object) -> None:
         nonlocal settlement_started
@@ -1113,10 +1107,10 @@ def test_remote_completion_verifies_artifact_objects_outside_settlement_transact
         original_lock_job_for_settlement(job_id=job_id, now=now)
 
     monkeypatch.setattr(
-        "jobs.remote_workers.get_artifact_store_for_identity",
+        "jobs.remote_results.get_artifact_store_for_identity",
         lambda store_identity: AssertingStore(),
     )
-    monkeypatch.setattr("jobs.remote_workers.lock_job_for_settlement", record_settlement_lock)
+    monkeypatch.setattr("jobs.remote_settlement.lock_job_for_settlement", record_settlement_lock)
 
     response = client.post(
         f"/v1/internal/work/{job.id}/complete",
@@ -1176,7 +1170,7 @@ def test_completion_survives_a_store_outage_but_not_a_missing_object(
     url = f"/v1/internal/work/{job.id}/complete"
     with monkeypatch.context() as patch:
         patch.setattr(
-            remote_workers,
+            remote_results,
             "get_artifact_store_for_identity",
             lambda identity: Mock(stat=Mock(side_effect=error)),
         )
@@ -1220,12 +1214,12 @@ def test_remote_completion_rejects_a_final_stat_past_the_verification_deadline(
         nonlocal clock
         stored = store.stat(key=key)
         if slow_final_stat and key == manifest[-1]["storage_key"]:
-            clock += remote_workers.REMOTE_ARTIFACT_VERIFY_BUDGET_SECONDS + 1
+            clock += remote_results.REMOTE_ARTIFACT_VERIFY_BUDGET_SECONDS + 1
         return stored
 
-    monkeypatch.setattr(remote_workers, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(remote_results, "time", SimpleNamespace(monotonic=lambda: clock))
     monkeypatch.setattr(
-        remote_workers,
+        remote_results,
         "get_artifact_store_for_identity",
         lambda store_identity: SimpleNamespace(stat=stat),
     )
@@ -1406,7 +1400,7 @@ def test_remote_completion_reports_artifact_store_configuration_error(
         del store_identity
         raise RuntimeError("S3 artifact backend is missing configuration: endpoint")
 
-    monkeypatch.setattr("jobs.remote_workers.get_artifact_store_for_identity", unavailable_store)
+    monkeypatch.setattr("jobs.remote_results.get_artifact_store_for_identity", unavailable_store)
 
     response = client.post(
         f"/v1/internal/work/{job.id}/complete",
@@ -1529,16 +1523,18 @@ def test_remote_completion_rechecks_lease_at_commit(client, settings, monkeypatc
     claim = claim_one(client).json()["job"]
     manifest = transcript_manifest(str(job.id), claim["attempt"])
     store_manifest_artifacts(settings, manifest)
-    from jobs import remote_workers
+    from jobs import remote_results
 
-    original_validate = remote_workers.validate_remote_artifacts
+    original_validate = remote_results.validate_remote_artifacts
 
     def expire_lease_during_validation(*, job: Job, artifacts: object):
         result = original_validate(job=job, artifacts=artifacts)
         Job.objects.filter(id=job.id).update(lease_expires_at=timezone.now() - timedelta(seconds=1))
         return result
 
-    monkeypatch.setattr(remote_workers, "validate_remote_artifacts", expire_lease_during_validation)
+    monkeypatch.setattr(
+        remote_settlement, "validate_remote_artifacts", expire_lease_during_validation
+    )
 
     response = client.post(
         f"/v1/internal/work/{job.id}/complete",
@@ -2200,14 +2196,14 @@ def test_expired_final_attempt_rolls_back_if_staged_claim_release_fails(
     claim_one(client)
     Job.objects.filter(pk=job.pk).update(lease_expires_at=timezone.now() - timedelta(seconds=1))
     job.refresh_from_db()
-    release = services.release_staged_media_claims_for_job
+    release = remote_leases.release_staged_media_claims_for_job
 
     def release_then_fail(*, job):
         release(job=job)
         raise DatabaseError("synthetic claim release failure")
 
     with monkeypatch.context() as patch:
-        patch.setattr(services, "release_staged_media_claims_for_job", release_then_fail)
+        patch.setattr(remote_leases, "release_staged_media_claims_for_job", release_then_fail)
         with pytest.raises(DatabaseError, match="synthetic claim release failure"):
             reconcile_remote_job_state(job)
 
@@ -2418,7 +2414,7 @@ def test_job_heartbeat_rejects_stale_lease_token(client, settings):
 
 # --- Least-loaded fairness balancing (control-plane claim gate) ---
 
-from jobs.remote_workers import worker_should_defer_for_fairness  # noqa: E402
+from jobs.remote_claims import worker_should_defer_for_fairness  # noqa: E402
 
 
 def _make_worker(worker_id, *, enabled=True, seen_seconds_ago=2, concurrency=1):

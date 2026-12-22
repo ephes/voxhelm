@@ -7,7 +7,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from jobs import remote_workers
+from jobs import remote_claims
 from jobs.models import Job, Worker
 from tests.test_remote_workers import _make_worker, plain_capabilities
 
@@ -20,7 +20,7 @@ def test_fair_share_groups_fleet_load_in_two_queries(settings, fleet_size):
         _make_worker(f"peer-{i}")
     candidate = Job(job_type="transcribe")
     with CaptureQueriesContext(connection) as queries:
-        deferred = remote_workers.worker_should_defer_for_fairness(
+        deferred = remote_claims.worker_should_defer_for_fairness(
             worker_id="atlas", now=timezone.now(), candidates=[candidate]
         )
     assert deferred is False  # all workers have zero recent load
@@ -80,7 +80,7 @@ def test_grouped_fairness_matches_independent_boundary_oracle(settings, busy):
     )
     expected = active < 1 and loads["peer"] < loads["atlas"]
     assert (
-        remote_workers.worker_should_defer_for_fairness(
+        remote_claims.worker_should_defer_for_fairness(
             worker_id="atlas", now=now, candidates=[Job(job_type="transcribe")]
         )
         == expected
@@ -119,6 +119,6 @@ def test_grouped_counts_stay_attached_to_each_peer(settings, spare_load):
         )
     )
     Job.objects.bulk_create(rows)
-    assert remote_workers.worker_should_defer_for_fairness(
+    assert remote_claims.worker_should_defer_for_fairness(
         worker_id="atlas", now=now, candidates=[Job(job_type="transcribe")]
     ) == (spare_load < 2)

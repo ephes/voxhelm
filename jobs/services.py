@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import uuid
+from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 from django.conf import settings
 from django.db import IntegrityError, connection, transaction
-from django.db.models import F, Q
+from django.db.models import Q
 from django.utils import timezone
 from django_tasks import default_task_backend
 from django_tasks.base import TaskResultStatus
@@ -24,6 +24,7 @@ from config.settings import get_batch_job_stt_models
 from jobs.artifacts import current_artifact_store_identity, get_artifact_store
 from jobs.diarization_run import (
     diarization_enabled,
+    known_speaker_reference_audio,
     public_diarization_payload,
     run_diarization,
     wants_word_timestamps,
@@ -37,6 +38,15 @@ from jobs.media import (
     validate_allowed_media_url,
 )
 from jobs.models import Job, JobArtifact, PendingArtifactDeletion, StagedMedia
+from jobs.payloads import (
+    ensure_choice,
+    ensure_uuid_string,
+    optional_object,
+    optional_positive_int,
+    optional_string,
+    require_non_negative_number,
+)
+from jobs.remote_leases import reconcile_remote_job_state
 from jobs.staging import (
     StagedMediaAlreadyClaimed,
     claim_staged_media_for_job,
@@ -64,10 +74,7 @@ from synthesis.service import (
     export_audio,
     synthesize_text,
 )
-from transcriptions.chapter_windows import (
-    ChapterMarkError,
-    parse_chapter_marks,
-)
+from transcriptions.chapter_windows import ChapterMarkError, parse_chapter_marks
 from transcriptions.errors import ApiError
 from transcriptions.known_speaker import (
     ANONYMOUS_STRATEGY,
@@ -441,7 +448,7 @@ def parse_transcription_job_request(payload: dict[str, Any]) -> JobRequest:
         language = optional_string(payload.get("language"))
         chapter_marks_ms = None
 
-    input_data = ensure_object(payload.get("input"), "input")
+    input_data = optional_object(payload.get("input"), "input")
     input_kind = optional_string(input_data.get("kind"))
     if input_kind == "url":
         source_url = optional_string(input_data.get("url"))
@@ -463,12 +470,12 @@ def parse_transcription_job_request(payload: dict[str, Any]) -> JobRequest:
         raise ApiError("Transcribe jobs support input.kind=url or input.kind=upload.")
 
     output_formats = validate_transcription_output_formats(
-        ensure_object(payload.get("output", {}), "output")
+        optional_object(payload.get("output", {}), "output")
     )
     diarization = parse_diarization_option(payload)
     if profile and diarization.get("enabled"):
         raise ApiError("Profile jobs do not support diarization.")
-    context = ensure_object(payload.get("context", {}), "context")
+    context = optional_object(payload.get("context", {}), "context")
     task_ref = optional_string(payload.get("task_ref")) or ""
 
     return JobRequest(
@@ -554,7 +561,7 @@ def parse_synthesis_job_request(payload: dict[str, Any]) -> JobRequest:
     voice = optional_string(payload.get("voice"))
     speed = validate_speed(payload.get("speed"))
 
-    input_data = ensure_object(payload.get("input"), "input")
+    input_data = optional_object(payload.get("input"), "input")
     input_kind = optional_string(input_data.get("kind"))
     if input_kind != "text":
         raise ApiError("Batch synthesis currently supports only input.kind=text.")
@@ -567,9 +574,9 @@ def parse_synthesis_job_request(payload: dict[str, Any]) -> JobRequest:
             f"{settings.VOXHELM_TTS_MAX_INPUT_CHARS} character limit."
         )
 
-    output = ensure_object(payload.get("output", {}), "output")
+    output = optional_object(payload.get("output", {}), "output")
     output_formats = validate_speech_output_formats(output)
-    context = ensure_object(payload.get("context", {}), "context")
+    context = optional_object(payload.get("context", {}), "context")
     task_ref = optional_string(payload.get("task_ref")) or ""
 
     synthesis_input = {
@@ -634,7 +641,7 @@ def parse_diarization_option(payload: dict[str, Any]) -> dict[str, Any]:
     raw_diarization = payload.get("diarization")
     if raw_diarization is None:
         return {"enabled": False}
-    diarization = ensure_object(raw_diarization, "diarization")
+    diarization = optional_object(raw_diarization, "diarization")
     allowed_keys = {
         "enabled",
         "num_speakers",
@@ -726,7 +733,7 @@ def parse_known_speakers(value: object) -> list[dict[str, Any]]:
     seen_ids: set[str] = set()
     seen_names: set[str] = set()
     for raw_speaker in value:
-        speaker = ensure_object(raw_speaker, "diarization.known_speakers[]")
+        speaker = optional_object(raw_speaker, "diarization.known_speakers[]")
         speaker_id = optional_string(speaker.get("id"))
         if not speaker_id:
             raise ApiError("Each diarization.known_speakers entry requires a non-empty id.")
@@ -752,7 +759,7 @@ def parse_known_speaker_references(value: object) -> list[dict[str, Any]]:
         )
     references: list[dict[str, Any]] = []
     for raw_reference in value:
-        reference = ensure_object(raw_reference, "diarization.known_speakers[].references[]")
+        reference = optional_object(raw_reference, "diarization.known_speakers[].references[]")
         kind = optional_string(reference.get("kind"))
         if kind not in {"clip_artifact", "source_range"}:
             raise ApiError("diarization reference kind must be 'clip_artifact' or 'source_range'.")
@@ -770,7 +777,7 @@ def parse_known_speaker_references(value: object) -> list[dict[str, Any]]:
 
 
 def parse_reference_audio(value: object) -> dict[str, Any]:
-    audio = ensure_object(value, "diarization.known_speakers[].references[].audio")
+    audio = optional_object(value, "diarization.known_speakers[].references[].audio")
     kind = optional_string(audio.get("kind"))
     if kind == "url":
         url = optional_string(audio.get("url"))
@@ -791,33 +798,16 @@ def parse_reference_audio(value: object) -> dict[str, Any]:
     raise ApiError("reference audio.kind must be 'url'.")
 
 
-def validate_known_speaker_reference_urls(diarization: object) -> None:
-    if not isinstance(diarization, dict):
-        return
-    if diarization.get("strategy") != KNOWN_SPEAKER_STRATEGY:
-        return
-    known_speakers = diarization.get("known_speakers")
-    if not isinstance(known_speakers, list):
-        return
-    for speaker in known_speakers:
-        if not isinstance(speaker, dict):
-            continue
-        references = speaker.get("references")
-        if not isinstance(references, list):
-            continue
-        for reference in references:
-            if not isinstance(reference, dict):
-                continue
-            audio = reference.get("audio")
-            if not isinstance(audio, dict) or audio.get("kind") != "url":
-                continue
+def validate_known_speaker_reference_urls(diarization: Mapping[str, Any]) -> None:
+    for audio in known_speaker_reference_audio(diarization):
+        if audio.get("kind") == "url":
             validate_allowed_media_url(str(audio.get("url") or ""))
 
 
 def parse_known_speaker_config(value: object) -> dict[str, Any]:
     if value is None:
         return {}
-    config = ensure_object(value, "diarization.known_speaker")
+    config = optional_object(value, "diarization.known_speaker")
     allowed_keys = {"embedding_model", *KNOWN_SPEAKER_NUMBER_OPTIONS}
     unknown_keys = sorted(set(config) - allowed_keys)
     if unknown_keys:
@@ -855,28 +845,6 @@ def parse_known_speaker_config(value: object) -> dict[str, Any]:
     return normalized
 
 
-def optional_positive_int(value: object, field_name: str) -> int | None:
-    if value is None:
-        return None
-    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-        raise ApiError(f"{field_name} must be a positive integer.")
-    return value
-
-
-def require_non_negative_number(value: object, field_name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ApiError(f"{field_name} must be a number.")
-    try:
-        number = float(value)
-    except OverflowError, ValueError:
-        raise ApiError(f"{field_name} must be a finite number.") from None
-    if not math.isfinite(number):
-        raise ApiError(f"{field_name} must be a finite number.")
-    if number < 0:
-        raise ApiError(f"{field_name} must not be negative.")
-    return number
-
-
 def validate_speech_output_formats(output: dict[str, Any]) -> list[str]:
     raw_formats = output.get("formats", list(DEFAULT_SPEECH_OUTPUT_FORMATS))
     if not isinstance(raw_formats, list) or not raw_formats:
@@ -892,16 +860,6 @@ def validate_speech_output_formats(output: dict[str, Any]) -> list[str]:
         if normalized not in output_formats:
             output_formats.append(normalized)
     return output_formats
-
-
-def ensure_choice(value: object, allowed: list[str], field_name: str) -> str:
-    if not isinstance(value, str):
-        raise ApiError(f"{field_name} must be a string.")
-    normalized = value.strip()
-    if normalized not in allowed:
-        accepted = ", ".join(sorted(allowed))
-        raise ApiError(f"Unsupported {field_name} '{normalized}'. Accepted values: {accepted}.")
-    return normalized
 
 
 def ensure_transcription_model(value: object) -> str:
@@ -937,30 +895,6 @@ def validate_speed(value: object) -> float:
     if not MIN_TTS_SPEED <= normalized <= MAX_TTS_SPEED:
         raise ApiError(f"speed must be between {MIN_TTS_SPEED} and {MAX_TTS_SPEED}.")
     return normalized
-
-
-def optional_string(value: object) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ApiError("Optional request fields must be strings when provided.")
-    normalized = value.strip()
-    return normalized or None
-
-
-def ensure_object(value: object, field_name: str) -> dict[str, Any]:
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise ApiError(f"{field_name} must be an object.")
-    return value
-
-
-def ensure_uuid_string(value: str, field_name: str) -> str:
-    try:
-        return str(uuid.UUID(value))
-    except ValueError as exc:
-        raise ApiError(f"{field_name} must be a UUID string.") from exc
 
 
 def execute_transcription_job(*, job_id: str, task_result_id: str) -> dict[str, Any]:
@@ -1461,74 +1395,6 @@ def reconcile_job_state(job: Job) -> Job:
         ).update(**updates, updated_at=timezone.now())
     job.refresh_from_db()
     return job
-
-
-def reconcile_remote_job_state(job: Job) -> bool:
-    now = timezone.now()
-    if (
-        job.execution_mode != Job.ExecutionMode.REMOTE_PULL
-        or job.state != Job.State.RUNNING
-        or job.lease_expires_at is None
-        or job.lease_expires_at > now
-    ):
-        return False
-    if job.attempt_count < job.max_attempts:
-        updated = Job.objects.filter(
-            id=job.id,
-            execution_mode=Job.ExecutionMode.REMOTE_PULL,
-            state=Job.State.RUNNING,
-            lease_expires_at__lte=now,
-            attempt_count__lt=F("max_attempts"),
-        ).update(
-            state=Job.State.QUEUED,
-            assigned_worker_id="",
-            lease_token_hash="",
-            lease_expires_at=None,
-            leased_artifact_prefix="",
-            leased_artifact_store={},
-            last_worker_heartbeat_at=None,
-            worker_progress={},
-            updated_at=now,
-        )
-        if updated != 1:
-            job.refresh_from_db()
-            return False
-        job.state = Job.State.QUEUED
-        job.assigned_worker_id = ""
-        job.lease_token_hash = ""
-        job.lease_expires_at = None
-        job.leased_artifact_prefix = ""
-        job.leased_artifact_store = {}
-        job.last_worker_heartbeat_at = None
-        job.worker_progress = {}
-        return True
-
-    error_detail = "Remote worker lease expired after maximum attempts."
-    with transaction.atomic():
-        updated = Job.objects.filter(
-            id=job.id,
-            execution_mode=Job.ExecutionMode.REMOTE_PULL,
-            state=Job.State.RUNNING,
-            lease_expires_at__lte=now,
-            attempt_count__gte=F("max_attempts"),
-        ).update(
-            state=Job.State.FAILED,
-            error_detail=error_detail,
-            finished_at=now,
-            worker_progress={},
-            updated_at=now,
-        )
-        if updated == 1:
-            release_staged_media_claims_for_job(job=job)
-    if updated != 1:
-        job.refresh_from_db()
-        return False
-
-    job.state = Job.State.FAILED
-    job.error_detail = error_detail
-    job.finished_at = now
-    job.worker_progress = {}
-    return True
 
 
 def map_task_status(status: TaskResultStatus) -> str | None:

@@ -9,7 +9,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from jobs import remote_workers
+from jobs import remote_claims
 from jobs.models import Job, Worker
 from tests.test_remote_workers import claim_one, plain_capabilities, submit_remote_job
 
@@ -20,19 +20,19 @@ SYNTHETIC_URL = "https://media.example.com/synthetic.mp3"
 def no_change_grace(monkeypatch):
     # Every job a test creates is "new" within the production grace window; tests
     # that are not about the grace itself use exact sweep timestamps.
-    monkeypatch.setattr(remote_workers, "CLAIM_SCAN_CHANGE_GRACE_SECONDS", 0)
+    monkeypatch.setattr(remote_claims, "CLAIM_SCAN_CHANGE_GRACE_SECONDS", 0)
 
 
 @pytest.fixture
 def examined(monkeypatch):
     seen: list = []
-    original = remote_workers.remote_payload_is_claimable
+    original = remote_claims.remote_payload_is_claimable
 
     def record(job):
         seen.append(job.pk)
         return original(job)
 
-    monkeypatch.setattr(remote_workers, "remote_payload_is_claimable", record)
+    monkeypatch.setattr(remote_claims, "remote_payload_is_claimable", record)
     return seen
 
 
@@ -85,7 +85,7 @@ def test_scan_bounds_each_poll_and_eventually_reaches_compatible_tail(client, se
     for _ in range(25):
         examined.clear()
         job_id = claimed_id(claim_one(client))
-        assert len(examined) <= remote_workers.CLAIM_SCAN_LIMIT
+        assert len(examined) <= remote_claims.CLAIM_SCAN_LIMIT
         if job_id is not None:
             assert job_id == str(tail.pk)
             break
@@ -127,7 +127,7 @@ def test_new_high_priority_job_behind_the_cursor_wins_over_later_compatible_work
     for _ in range(10):
         examined.clear()
         job_id = claimed_id(claim_one(client))
-        assert len(examined) <= remote_workers.CLAIM_SCAN_LIMIT
+        assert len(examined) <= remote_claims.CLAIM_SCAN_LIMIT
         if job_id is not None:
             claimed.append(job_id)
             finish(job_id)
@@ -309,7 +309,7 @@ def test_idle_polls_do_not_rewrite_the_cursor(client, settings):
 
 @pytest.mark.django_db
 def test_changes_inside_the_grace_window_restart_the_sweep(client, settings, monkeypatch):
-    monkeypatch.setattr(remote_workers, "CLAIM_SCAN_CHANGE_GRACE_SECONDS", 5)
+    monkeypatch.setattr(remote_claims, "CLAIM_SCAN_CHANGE_GRACE_SECONDS", 5)
     prepare(client, settings)
     backlog = incompatible(250)
     Job.objects.update(updated_at=timezone.now() - timedelta(hours=1))
@@ -330,7 +330,7 @@ def test_lost_claim_races_are_bounded_per_poll(client, settings, monkeypatch):
     for i in range(3):
         compatible(client, settings, task_ref=f"race-{i}")
     calls = []
-    original = remote_workers.remote_claim_candidates
+    original = remote_claims.remote_claim_candidates
 
     def losing(**kwargs):
         candidates = original(**kwargs)
@@ -340,6 +340,6 @@ def test_lost_claim_races_are_bounded_per_poll(client, settings, monkeypatch):
             Job.objects.filter(pk=candidate.pk).update(attempt_count=candidate.attempt_count + 1)
         return candidates
 
-    monkeypatch.setattr(remote_workers, "remote_claim_candidates", losing)
+    monkeypatch.setattr(remote_claims, "remote_claim_candidates", losing)
     assert claimed_id(claim_one(client)) is None
-    assert len(calls) == remote_workers.CLAIM_SCAN_ROUNDS
+    assert len(calls) == remote_claims.CLAIM_SCAN_ROUNDS

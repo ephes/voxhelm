@@ -8,7 +8,7 @@ imports this module before ``django.setup()``: no Django models.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -87,16 +87,14 @@ def public_diarization_payload(option: Mapping[str, Any]) -> dict[str, Any]:
             payload[key] = value
     if diarization_strategy(option) == KNOWN_SPEAKER_STRATEGY:
         payload["strategy"] = KNOWN_SPEAKER_STRATEGY
-        known_speakers = option.get("known_speakers")
-        if isinstance(known_speakers, list):
+        if isinstance(option.get("known_speakers"), list):
             payload["known_speakers"] = [
                 {
                     "id": speaker.get("id"),
                     "name": speaker.get("name"),
                     "reference_count": len(speaker.get("references", [])),
                 }
-                for speaker in known_speakers
-                if isinstance(speaker, dict)
+                for speaker in _objects(option["known_speakers"])
             ]
         known_speaker = option.get("known_speaker")
         if isinstance(known_speaker, dict):
@@ -184,23 +182,13 @@ def load_known_speaker_references(
 
     The files in ``fetched`` belong to the caller and stay.
     """
-    known_speakers = option.get("known_speakers")
-    if not isinstance(known_speakers, list):
-        return []
     references: list[ReferenceAudio] = []
     downloaded: dict[str, Path] = {}
     try:
-        for speaker in known_speakers:
-            if not isinstance(speaker, dict):
-                continue
+        for speaker in _objects(option.get("known_speakers")):
             speaker_id = _required_text(speaker, "id")
             name = _required_text(speaker, "name")
-            raw_references = speaker.get("references")
-            if not isinstance(raw_references, list):
-                continue
-            for reference in raw_references:
-                if not isinstance(reference, dict):
-                    continue
+            for reference in _objects(speaker.get("references")):
                 source_url = reference_source_url(reference)
                 source = fetched.get(source_url) or downloaded.get(source_url)
                 if source is None:
@@ -215,6 +203,21 @@ def load_known_speaker_references(
     finally:
         for path in downloaded.values():
             path.unlink(missing_ok=True)
+
+
+def known_speaker_reference_audio(option: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
+    """The ``audio`` object of every known-speaker reference, skipping malformed entries."""
+    if option.get("strategy") != KNOWN_SPEAKER_STRATEGY:
+        return
+    for speaker in _objects(option.get("known_speakers")):
+        for reference in _objects(speaker.get("references")):
+            audio = reference.get("audio")
+            if isinstance(audio, dict):
+                yield audio
+
+
+def _objects(value: object) -> list[dict[str, Any]]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
 def reference_source_url(reference: Mapping[str, Any]) -> str:

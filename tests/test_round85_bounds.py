@@ -263,12 +263,12 @@ def test_oversized_manifest_is_refused_before_store_access(
         {**filler, "name": f"extra-{i}.mp3", "storage_key": f"{filler['storage_key']}-{i}"}
         for i in range(extra_count)
     ]
-    from jobs import remote_workers
+    from jobs import remote_results
 
     def no_store(*args, **kwargs):
         pytest.fail("store must not be consulted for an oversized manifest")
 
-    monkeypatch.setattr(remote_workers, "get_artifact_store_for_identity", no_store)
+    monkeypatch.setattr(remote_results, "get_artifact_store_for_identity", no_store)
     response = _complete(client, job, claim, manifest)
     assert response.status_code == (413 if extra_count == 10_000 else 400)
     expected = "2 MiB" if extra_count == 10_000 else "at most 32"
@@ -278,7 +278,7 @@ def test_oversized_manifest_is_refused_before_store_access(
 
 @pytest.mark.django_db
 def test_slow_store_exhausts_the_cumulative_verification_budget(client, settings, monkeypatch):
-    from jobs import remote_workers
+    from jobs import remote_results
 
     job = submit_remote_job(client, settings, task_ref="manifest-slow-store")
     claim = claim_one(client).json()["job"]
@@ -286,9 +286,9 @@ def test_slow_store_exhausts_the_cumulative_verification_budget(client, settings
     store_manifest_artifacts(settings, manifest)
     assert len(manifest) >= 2
     clock = [1000.0]
-    # Only remote_workers sees the fake clock; the process-wide time module is untouched.
-    monkeypatch.setattr(remote_workers, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    original = remote_workers.get_artifact_store_for_identity
+    # Only remote_results sees the fake clock; the process-wide time module is untouched.
+    monkeypatch.setattr(remote_results, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    original = remote_results.get_artifact_store_for_identity
     stats: list[str] = []
 
     def slow_store(identity):
@@ -297,12 +297,12 @@ def test_slow_store_exhausts_the_cumulative_verification_budget(client, settings
         class Slow:
             def stat(self, *, key):
                 stats.append(key)
-                clock[0] += remote_workers.REMOTE_ARTIFACT_VERIFY_BUDGET_SECONDS
+                clock[0] += remote_results.REMOTE_ARTIFACT_VERIFY_BUDGET_SECONDS
                 return store.stat(key=key)
 
         return Slow()
 
-    monkeypatch.setattr(remote_workers, "get_artifact_store_for_identity", slow_store)
+    monkeypatch.setattr(remote_results, "get_artifact_store_for_identity", slow_store)
     response = _complete(client, job, claim, manifest)
     assert response.status_code == 503
     assert "budget" in response.json()["error"]["message"]
@@ -312,7 +312,7 @@ def test_slow_store_exhausts_the_cumulative_verification_budget(client, settings
     assert not JobArtifact.objects.filter(job=job).exists()
 
     # The same manifest completes when the store answers within the budget.
-    monkeypatch.setattr(remote_workers, "get_artifact_store_for_identity", original)
+    monkeypatch.setattr(remote_results, "get_artifact_store_for_identity", original)
     response = _complete(client, job, claim, manifest)
     assert response.status_code == 200, response.content
     assert JobArtifact.objects.filter(job=job).count() == len(manifest)
