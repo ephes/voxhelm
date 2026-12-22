@@ -93,7 +93,8 @@ def run_worker_once(
             client.fail_job(
                 job_id=job_id,
                 lease_token=require_string(claim.get("lease_token"), "claim.lease_token"),
-                error_detail=str(exc),
+                # The control plane refuses an empty detail.
+                error_detail=str(exc).strip() or type(exc).__name__,
                 retryable=retryable_worker_error(exc),
             )
         except Exception as report_exc:

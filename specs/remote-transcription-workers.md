@@ -489,6 +489,7 @@ Failure rules:
 - The server accepts heartbeat/fail only from the currently assigned worker with the current lease token hash, same as completion. A stale worker must not be able to extend or fail a reassigned job.
 - If `retryable=true` and attempts remain, reset the job to `queued`, clear assignment, and store a safe server-owned retryable failure summary rather than exposing the worker's raw detail.
 - If `retryable=false` or attempts are exhausted, mark the job `failed`, set a safe server-owned terminal failure summary, and release any staged upload claim so the producer can retry the same staged object until it expires.
+- A locked database returns HTTP 503. The worker repeats the report after a connection failure, a timeout, HTTP 429 or 5xx, with the pauses of the completion. HTTP 409 for a repeated report means that an earlier one arrived or the lease has ended.
 - The first slice can use a conservative positive maximum such as `VOXHELM_REMOTE_WORKER_MAX_ATTEMPTS=3`.
 
 ## Data model additions

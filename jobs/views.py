@@ -163,6 +163,13 @@ def work_fail(request: HttpRequest, job_id: UUID) -> JsonResponse:
         )
     except ApiError as exc:
         return openai_error_response(exc.message, status=exc.status, error_type=exc.error_type)
+    except OperationalError as exc:
+        if "is locked" not in str(exc):
+            raise
+        LOGGER.warning("Database locked during failure report of job %s.", job_id)
+        return openai_error_response(
+            "The database is busy; retry the report.", status=503, error_type="server_error"
+        )
 
 
 def parse_json_object_request(request: HttpRequest, context: str) -> dict[str, object]:

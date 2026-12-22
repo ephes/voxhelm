@@ -1403,8 +1403,10 @@ After a connection failure, request timeout or HTTP 503, the remote worker sends
 the same completion again, up to five times after pauses of 1, 5, 15, 30 and 60 seconds
 (each at most the HTTP timeout), including the original processing time and artifact
 manifest. It repeats the upload of a finished result after the same pauses, whatever
-the HTTP timeout, when the store cannot be reached or answers HTTP 429 or 5xx. Workers up to 0.1.18 send the
-completion once more and do not repeat the upload. The server answers 503 when the
+the HTTP timeout, when the store cannot be reached or answers HTTP 429 or 5xx. A failure
+report is repeated like the completion, also after HTTP 429 and any 5xx, because a lost
+report leaves the job leased until the lease expires. Workers up to 0.1.18 send the
+completion once more and repeat neither the upload nor the failure report. The server answers 503 when the
 artifact store cannot be reached or returns HTTP 429 or 5xx, when the verification
 budget runs out, and when the database stays locked. Each send has the configured HTTP timeout. Inference runs
 once. Heartbeats continue during uploads and completion. A heartbeat conflict can arrive

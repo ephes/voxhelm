@@ -23,8 +23,8 @@ DEFAULT_HTTP_TIMEOUT_SECONDS = 60
 MAX_CONTROL_RESPONSE_BYTES = 1024 * 1024
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 60
 # Pauses before the completion is sent again after HTTP 503 or a lost connection
-# (each at most the HTTP timeout) and, uncapped, before a result upload is
-# repeated. They cover a restart of the server or the store.
+# (each at most the HTTP timeout) and before a failure report or, uncapped, a result
+# upload is repeated. They cover a restart of the server or the store.
 COMPLETION_RETRY_DELAYS_SECONDS = (1, 5, 15, 30, 60)
 MAX_WORKER_TIMING_SECONDS = 3600
 
@@ -197,7 +197,23 @@ class WorkerClient:
             "retryable": retryable,
             "error_detail": error_detail[:2000],
         }
-        return self._request_json("POST", f"/v1/internal/work/{job_id}/fail", payload)
+        path = f"/v1/internal/work/{job_id}/fail"
+        # A lost report leaves the job leased to this worker until the lease expires.
+        # Repeating it is safe: the server accepts one report per lease.
+        for attempt, delay in enumerate((*COMPLETION_RETRY_DELAYS_SECONDS, None)):
+            try:
+                return self._request_json("POST", path, payload)
+            except WorkerHttpError as exc:
+                if attempt and exc.status == 409:
+                    return {}  # An earlier report arrived, or the lease has ended.
+                if delay is None or (exc.status != 429 and exc.status < 500):
+                    raise
+            except WorkerTransportError:
+                if delay is None:
+                    raise
+            LOGGER.warning("Retrying unconfirmed remote failure report job_id=%s", job_id)
+            sleep(min(delay, self.config.http_timeout_seconds))
+        raise AssertionError("unreachable: the last report returns or raises")
 
     def _request_json(self, method: str, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         status, body = self._request(method, path, payload)

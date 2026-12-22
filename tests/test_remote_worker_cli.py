@@ -1407,6 +1407,76 @@ def test_worker_replays_only_completion(monkeypatch, tmp_path, responses):
     fail.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("responses", "outcome"),
+    [
+        ((200,), "reported"),
+        ((503, 200), "reported"),
+        (("disconnect", 502, "timeout", 500, 429, 200), "reported"),
+        # The first report arrived although its response was lost.
+        (("disconnect", 409), "reported"),
+        ((503, 503, 503, 503, "disconnect", 409), "reported"),
+        ((409,), "raised"),
+        ((400,), "raised"),
+        ((503, 403), "raised"),
+        ((503,) * 6, "raised"),
+    ],
+)
+def test_failure_report_outlasts_a_short_outage(monkeypatch, responses, outcome):
+    import httpx
+
+    client = RecordingClient()
+    monkeypatch.setattr(client, "heartbeat_worker", Mock(return_value={}))
+    monkeypatch.setattr(client, "claim", Mock(return_value=base_claim()))
+    monkeypatch.setattr(
+        remote_worker_cli, "process_claim", Mock(side_effect=ValueError("synthetic"))
+    )
+    pauses: list[float] = []
+    monkeypatch.setattr(worker_client, "sleep", pauses.append)
+    requests = []
+
+    def respond(request):
+        assert request.url.path.endswith("/fail")
+        requests.append(request.content)
+        status = responses[len(requests) - 1]
+        if status == "disconnect":
+            raise httpx.RemoteProtocolError("connection closed")
+        if status == "timeout":
+            raise httpx.ReadTimeout("response timed out")
+        return httpx.Response(status, stream=httpx.ByteStream(b"{}"))
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(respond), **kw)
+    )
+
+    def run():
+        return remote_worker_cli.run_worker_once(
+            config=client.config, client=client, capabilities={}
+        )
+
+    if outcome == "reported":
+        assert run() is remote_worker_cli.WorkerOutcome.FAILED
+    else:
+        with pytest.raises(worker_client.WorkerHttpError):
+            run()
+
+    assert requests == [requests[0]] * len(responses)
+    assert pauses == [1, 5, 15, 30, 60][: len(responses) - 1]
+
+
+def test_failure_without_a_message_is_reported_by_its_type(monkeypatch):
+    # The control plane refuses an empty error_detail.
+    client = RecordingClient()
+    monkeypatch.setattr(client, "heartbeat_worker", Mock(return_value={}))
+    monkeypatch.setattr(client, "claim", Mock(return_value=base_claim()))
+    monkeypatch.setattr(remote_worker_cli, "process_claim", Mock(side_effect=TimeoutError()))
+    fail = Mock()
+    monkeypatch.setattr(client, "fail_job", fail)
+    remote_worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    assert fail.call_args.kwargs["error_detail"] == "TimeoutError"
+
+
 def test_invalid_completion_payload_fails_claim_before_send(monkeypatch, tmp_path):
     client = RecordingClient()
     monkeypatch.setattr(

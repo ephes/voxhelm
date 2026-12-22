@@ -1191,16 +1191,20 @@ def test_completion_survives_a_store_outage_but_not_a_missing_object(
 
 
 @pytest.mark.django_db
-def test_completion_under_a_locked_database_is_retryable(client, monkeypatch, settings):
+@pytest.mark.parametrize(
+    ("action", "handler"),
+    [("complete", "complete_remote_work"), ("fail", "fail_remote_work")],
+)
+def test_settlement_under_a_locked_database_is_retryable(
+    client, monkeypatch, settings, action, handler
+):
     job = submit_remote_job(client, settings)
     claim = claim_one(client).json()["job"]
     body = {"worker_id": "atlas", "lease_token": claim["lease_token"]}
-    url = f"/v1/internal/work/{job.id}/complete"
+    url = f"/v1/internal/work/{job.id}/{action}"
     client.raise_request_exception = False
     for message, status in (("database is locked", 503), ("no such column: synthetic", 500)):
-        monkeypatch.setattr(
-            job_views, "complete_remote_work", Mock(side_effect=OperationalError(message))
-        )
+        monkeypatch.setattr(job_views, handler, Mock(side_effect=OperationalError(message)))
         response = client.post(url, body, content_type="application/json", **worker_headers())
         assert response.status_code == status
 
