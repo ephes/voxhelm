@@ -853,8 +853,9 @@ def test_worker_uploads_the_chapter_windows_for_a_claim_with_marks(runtime, tmp_
 
 @pytest.mark.parametrize("marks", [[1000], [], "invalid", None])
 def test_a_synthesis_job_refuses_chapter_marks(marks: Any) -> None:
-    from jobs.services import ApiError, parse_job_request
+    from jobs.requests import parse_job_request
     from tests.test_jobs import build_synthesis_payload
+    from transcriptions.errors import ApiError
 
     payload = build_synthesis_payload()
     payload["chapter_marks_ms"] = marks

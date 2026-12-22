@@ -187,7 +187,7 @@ def test_failed_staging_compensation_keeps_record_without_backend_text(
 
 @pytest.mark.django_db
 def test_task_backend_runtime_failure_rolls_back_submission(client, settings, monkeypatch, caplog):
-    from jobs import tasks
+    from jobs import submission
     from tests.test_jobs import build_job_payload
 
     canary = "https://synthetic:token@private.invalid/task-backend"
@@ -200,7 +200,7 @@ def test_task_backend_runtime_failure_rolls_back_submission(client, settings, mo
         def enqueue(self, job_id):
             raise RuntimeError(canary)
 
-    monkeypatch.setattr(tasks, "run_transcription_job", FailingTask())
+    monkeypatch.setattr(submission, "run_transcription_job", FailingTask())
     response = client.post(
         "/v1/jobs",
         data=json.dumps(build_job_payload()),

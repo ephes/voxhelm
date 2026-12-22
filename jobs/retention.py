@@ -59,14 +59,8 @@ from jobs.artifacts import (
     get_artifact_store_for_identity,
     is_store_connection_error,
 )
-from jobs.models import (
-    Job,
-    JobArtifact,
-    PendingArtifactDeletion,
-    RemoteAttemptPrefix,
-    StagedMedia,
-)
-from jobs.services import acquire_sqlite_write_lock, reconcile_job_state
+from jobs.job_state import acquire_sqlite_write_lock, reconcile_job_state
+from jobs.models import Job, JobArtifact, PendingArtifactDeletion, RemoteAttemptPrefix, StagedMedia
 from transcriptions.profiles import PROFILES
 
 logger = logging.getLogger(__name__)

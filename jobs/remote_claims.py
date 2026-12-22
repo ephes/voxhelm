@@ -23,6 +23,7 @@ from jobs.diarization_run import (
     known_speaker_reference_audio,
     wants_word_timestamps,
 )
+from jobs.job_state import isoformat_or_none
 from jobs.media import validate_allowed_media_url
 from jobs.models import Job, RemoteAttemptPrefix, StagedMedia, Worker
 from jobs.payloads import optional_object, optional_positive_int
@@ -33,7 +34,7 @@ from jobs.remote_leases import (
     leased_artifact_prefix,
 )
 from jobs.remote_workers import ensure_worker_enabled
-from jobs.services import isoformat_or_none, validate_known_speaker_reference_urls
+from jobs.requests import validate_known_speaker_reference_urls
 from jobs.staging import release_staged_media_claims_for_job
 from jobs.transcript_outputs import DEFAULT_TRANSCRIPT_FORMATS
 from transcriptions.errors import ApiError

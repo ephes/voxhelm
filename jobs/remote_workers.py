@@ -11,6 +11,7 @@ from django.core.exceptions import ValidationError
 from django.http import HttpRequest
 from django.utils import timezone
 
+from jobs.job_state import isoformat_or_none
 from jobs.models import Worker
 from jobs.payloads import (
     optional_object,
@@ -18,7 +19,6 @@ from jobs.payloads import (
     optional_string,
     require_storable_text,
 )
-from jobs.services import isoformat_or_none
 from transcriptions.errors import ApiError
 
 WORKER_HEARTBEAT_JSON_MAX_DEPTH = 100

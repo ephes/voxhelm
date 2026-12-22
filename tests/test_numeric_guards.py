@@ -4,8 +4,8 @@ from unittest.mock import Mock
 import numpy
 import pytest
 
+from jobs.local_artifacts import publish_transcript_outputs
 from jobs.remote_worker_cli import upload_transcript_outputs
-from jobs.services import publish_transcript_outputs
 from transcriptions import formats
 from transcriptions.known_speaker import (
     KnownSpeakerConfig,
@@ -103,7 +103,7 @@ def test_nonfinite_cue_rejected_before_any_transcript_publication(
     with pytest.raises(RuntimeError, match="timestamp"):
         sanitize_result(result, enabled=False)
     publish = Mock()
-    monkeypatch.setattr("jobs.services.replace_artifact", publish)
+    monkeypatch.setattr("jobs.local_artifacts.replace_artifact", publish)
     with pytest.raises(RuntimeError, match="timestamp"):
         publish_transcript_outputs(
             job=Mock(output_data={"formats": ["text", "json"]}), result=result

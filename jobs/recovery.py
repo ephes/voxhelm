@@ -18,8 +18,8 @@ from django.db import connection, transaction
 from django.utils import timezone
 from django_tasks_db.models import DBTaskResult
 
+from jobs.job_state import acquire_sqlite_write_lock
 from jobs.models import Job
-from jobs.services import acquire_sqlite_write_lock
 
 LOGGER = logging.getLogger(__name__)
 

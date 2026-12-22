@@ -5,7 +5,7 @@ import math
 import numpy
 import pytest
 
-from jobs.services import parse_known_speaker_config, parse_known_speakers
+from jobs.requests import parse_known_speaker_config, parse_known_speakers
 from transcriptions.errors import ApiError
 from transcriptions.known_speaker import (
     KNOWN_SPEAKER_NUMBER_OPTIONS,

@@ -7,7 +7,7 @@ import pytest
 from django.utils import timezone
 from django_tasks.base import TaskResultStatus
 
-from jobs import services
+from jobs import job_state, local_artifacts, local_execution
 from jobs.artifacts import FilesystemArtifactStore, get_artifact_store
 from jobs.media import DownloadedMedia
 from jobs.models import Job, JobArtifact, PendingArtifactDeletion
@@ -23,7 +23,7 @@ def make_job(**kwargs):
 @pytest.mark.django_db
 @pytest.mark.parametrize("state", ["running", "succeeded", "failed", "canceled", "expired"])
 @pytest.mark.parametrize(
-    "executor", [services.execute_transcription_job, services.execute_synthesis_job]
+    "executor", [local_execution.execute_transcription_job, local_execution.execute_synthesis_job]
 )
 def test_duplicate_local_task_does_not_restart_or_fail(state, executor):
     finished = timezone.now()
@@ -44,7 +44,7 @@ def test_duplicate_local_task_does_not_restart_or_fail(state, executor):
 @pytest.mark.django_db
 def test_queued_job_rejects_other_task_identity():
     job = make_job(django_task_id="expected")
-    assert services.initialize_running_job(job_id=str(job.id), task_result_id="other") is None
+    assert job_state.initialize_running_job(job_id=str(job.id), task_result_id="other") is None
     job.refresh_from_db()
     assert job.state == "queued"
     assert job.django_task_id == "expected"
@@ -67,16 +67,18 @@ def test_local_reentrant_invocation_runs_inference_and_input_once(monkeypatch, t
     def infer(*args, **kwargs):
         inferred.append(True)
         if len(inferred) == 1:
-            duplicate = services.execute_transcription_job(
+            duplicate = local_execution.execute_transcription_job(
                 job_id=str(job.id), task_result_id="expected"
             )
             assert duplicate["execution"] == "not_claimed"
         return sample_transcription_result()
 
-    monkeypatch.setattr(services, "prepare_transcription_input_media", prepare)
-    monkeypatch.setattr(services, "delete_staged_media", lambda **kwargs: consumed.append(True))
-    monkeypatch.setattr(services, "transcribe_audio", infer)
-    services.execute_transcription_job(job_id=str(job.id), task_result_id="expected")
+    monkeypatch.setattr(local_execution, "prepare_transcription_input_media", prepare)
+    monkeypatch.setattr(
+        local_execution, "delete_staged_media", lambda **kwargs: consumed.append(True)
+    )
+    monkeypatch.setattr(local_execution, "transcribe_audio", infer)
+    local_execution.execute_transcription_job(job_id=str(job.id), task_result_id="expected")
     job.refresh_from_db()
     assert job.state == "succeeded"
     assert prepared == inferred == consumed == [True]
@@ -101,24 +103,24 @@ def test_local_task_returns_no_receipt_after_claim_is_retired(
     media.write_bytes(b"synthetic media")
 
     if job_type == Job.JobType.TRANSCRIBE:
-        execute = services.execute_transcription_job
+        execute = local_execution.execute_transcription_job
         monkeypatch.setattr(
-            services,
+            local_execution,
             "prepare_transcription_input_media",
             lambda **kwargs: (DownloadedMedia(path=media, content_type="audio/wav"), None),
         )
         monkeypatch.setattr(
-            services, "transcribe_audio", lambda *args: sample_transcription_result()
+            local_execution, "transcribe_audio", lambda *args: sample_transcription_result()
         )
     else:
-        execute = services.execute_synthesis_job
+        execute = local_execution.execute_synthesis_job
         monkeypatch.setattr(
-            services,
+            local_execution,
             "synthesize_text",
             lambda *args: SynthesisResult(media, "fake", "fake", "test", "en", 16000, 2, 1, 1.0),
         )
 
-    publish_success = services.mark_job_succeeded
+    publish_success = job_state.mark_job_succeeded
 
     def retire_before_update(**kwargs):
         running = Job.objects.filter(pk=job_id, state=Job.State.RUNNING)
@@ -129,7 +131,7 @@ def test_local_task_returns_no_receipt_after_claim_is_retired(
             running.delete()
         return publish_success(**kwargs)
 
-    monkeypatch.setattr(services, "mark_job_succeeded", retire_before_update)
+    monkeypatch.setattr(local_execution, "mark_job_succeeded", retire_before_update)
     receipt = execute(job_id=job_id, task_result_id="expected")
     assert receipt == {"job_id": job_id, "execution": "not_claimed"}
     if retire == "cancel":
@@ -175,23 +177,25 @@ def test_local_transcription_cleanup_preserves_outcome(monkeypatch, tmp_path, ca
         return sample_transcription_result()
 
     def execute():
-        return services.execute_transcription_job(job_id=str(job.id), task_result_id="expected")
+        return local_execution.execute_transcription_job(
+            job_id=str(job.id), task_result_id="expected"
+        )
 
     monkeypatch.setattr(Path, "unlink", unlink_with_failure)
     monkeypatch.setattr(
-        services,
+        local_execution,
         "prepare_transcription_input_media",
         lambda **kwargs: (
             DownloadedMedia(path=source, content_type="video/mp4"),
             staged if outcome == "input_failure" else None,
         ),
     )
-    monkeypatch.setattr(services, "extract_audio_from_video", lambda **kwargs: extracted)
-    monkeypatch.setattr(services, "delete_staged_media", retire_staged)
-    monkeypatch.setattr(services, "transcribe_audio", infer)
+    monkeypatch.setattr(local_execution, "extract_audio_from_video", lambda **kwargs: extracted)
+    monkeypatch.setattr(local_execution, "delete_staged_media", retire_staged)
+    monkeypatch.setattr(local_execution, "transcribe_audio", infer)
 
     if outcome == "input_failure":
-        monkeypatch.setattr(services, "store_job_input_artifact", fail_input)
+        monkeypatch.setattr(local_execution, "store_job_input_artifact", fail_input)
     if outcome == "success":
         receipt = execute()
         job.refresh_from_db()
@@ -224,11 +228,11 @@ def test_stale_local_task_cannot_publish_terminal_state(finish):
     job = make_job(state="running", django_task_id="old-task")
     Job.objects.filter(pk=job.pk).update(django_task_id="new-task", result_text="keep")
     if finish == "success":
-        assert not services.mark_job_succeeded(
+        assert not job_state.mark_job_succeeded(
             job=job, metadata={"stale": True}, result_text="stale"
         )
     else:
-        services.mark_job_failed(job=job, exc=ValueError("stale"))
+        job_state.mark_job_failed(job=job, exc=ValueError("stale"))
     job.refresh_from_db()
     assert (job.state, job.django_task_id, job.result_text, job.finished_at) == (
         "running",
@@ -242,10 +246,10 @@ def test_stale_local_task_cannot_publish_terminal_state(finish):
 def test_committed_success_survives_running_backend(monkeypatch):
     job = make_job(state="running", django_task_id="expected")
     stale = Job.objects.get(pk=job.pk)
-    assert services.mark_job_succeeded(job=job, metadata={"keep": True}, result_text="keep")
+    assert job_state.mark_job_succeeded(job=job, metadata={"keep": True}, result_text="keep")
     job.refresh_from_db()
     monkeypatch.setattr(
-        services,
+        job_state,
         "default_task_backend",
         SimpleNamespace(
             supports_get_result=True,
@@ -254,7 +258,7 @@ def test_committed_success_survives_running_backend(monkeypatch):
             ),
         ),
     )
-    services.reconcile_job_state(stale)
+    job_state.reconcile_job_state(stale)
     assert stale.state == "succeeded"
     assert stale.result_metadata == {"keep": True}
     assert stale.result_text == "keep"
@@ -278,11 +282,11 @@ def test_reconciliation_cannot_overwrite_newer_database_state(monkeypatch, chang
         )
 
     monkeypatch.setattr(
-        services,
+        job_state,
         "default_task_backend",
         SimpleNamespace(supports_get_result=True, get_result=backend_result),
     )
-    services.reconcile_job_state(job)
+    job_state.reconcile_job_state(job)
     assert job.state == ("succeeded" if change == "completion" else "running")
     assert job.django_task_id == ("expected" if change == "completion" else "new-task")
 
@@ -292,7 +296,7 @@ def test_backend_failure_resolves_unfinished_job(monkeypatch):
     job = make_job(state="running", django_task_id="expected")
     finished = timezone.now()
     monkeypatch.setattr(
-        services,
+        job_state,
         "default_task_backend",
         SimpleNamespace(
             supports_get_result=True,
@@ -301,7 +305,7 @@ def test_backend_failure_resolves_unfinished_job(monkeypatch):
             ),
         ),
     )
-    services.reconcile_job_state(job)
+    job_state.reconcile_job_state(job)
     assert job.state == "failed"
     assert job.finished_at == finished
 
@@ -316,8 +320,8 @@ def publish(job, payload=b"OLD", source_path=None):
         exposed=True,
     )
     if source_path is not None:
-        return services.replace_artifact(**kwargs, source_path=source_path)
-    return services.replace_artifact(**kwargs, payload=payload)
+        return local_artifacts.replace_artifact(**kwargs, source_path=source_path)
+    return local_artifacts.replace_artifact(**kwargs, payload=payload)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -383,7 +387,7 @@ def test_stale_publication_cleans_only_its_allocation():
 def test_running_backend_cannot_consume_execution_claim(monkeypatch):
     job = make_job(django_task_id="expected")
     monkeypatch.setattr(
-        services,
+        job_state,
         "default_task_backend",
         SimpleNamespace(
             supports_get_result=True,
@@ -395,8 +399,8 @@ def test_running_backend_cannot_consume_execution_claim(monkeypatch):
             ),
         ),
     )
-    services.reconcile_job_state(job)
-    claimed = services.initialize_running_job(job_id=str(job.id), task_result_id="expected")
+    job_state.reconcile_job_state(job)
+    claimed = job_state.initialize_running_job(job_id=str(job.id), task_result_id="expected")
     assert claimed is not None
     assert claimed.state == "running"
 

@@ -644,7 +644,7 @@ in slice 2 with the unchanged code.
    postprocess time up by at most 15 %; with `short_segment_margin=0` the
    segments and all summary keys that exist today equal B, and the new
    summary keys report zero counts.
-4. **Contract and plumbing.** `jobs/services.py` (`parse_known_speaker_config`,
+4. **Contract and plumbing.** `jobs/requests.py` (`parse_known_speaker_config`,
    validation), `jobs/diarization_run.py` (stored and claimed
    configuration), `jobs/remote_results.py` (summary allowlist),
    `jobs/fingerprints.py` if the option is part of the fingerprint,

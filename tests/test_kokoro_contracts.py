@@ -59,7 +59,7 @@ def test_invalid_inference_never_publishes(monkeypatch, tmp_path, client, settin
         assert response.json()["error"]["message"] == "Speech synthesis failed."
     else:
         configure_task_backend(settings, "django_tasks.backends.immediate.ImmediateBackend")
-        monkeypatch.setattr("jobs.services.synthesize_text", backend.synthesize)
+        monkeypatch.setattr("jobs.local_execution.synthesize_text", backend.synthesize)
         payload = build_synthesis_payload()
         payload["voice"] = "kokoro-test"
         response = client.post(

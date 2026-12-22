@@ -269,7 +269,7 @@ def test_incomplete_media_never_reaches_inference(
         raise AssertionError("Incomplete media reached inference")
 
     monkeypatch.setattr("transcriptions.views.transcribe_audio", forbidden_inference)
-    monkeypatch.setattr("jobs.services.transcribe_audio", forbidden_inference)
+    monkeypatch.setattr("jobs.local_execution.transcribe_audio", forbidden_inference)
     url = f"{media_server}{path}"
     payload: dict[str, Any]
     if entry_point == "sync":

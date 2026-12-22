@@ -49,7 +49,7 @@ def test_nonblank_text_without_supported_tokens_fails(
         assert "supported speech tokens" in response.json()["error"]["message"]
     else:
         configure_task_backend(settings, "django_tasks.backends.immediate.ImmediateBackend")
-        monkeypatch.setattr("jobs.services.synthesize_text", backend.synthesize)
+        monkeypatch.setattr("jobs.local_execution.synthesize_text", backend.synthesize)
         payload = build_synthesis_payload("Unsupported text")
         payload["voice"] = "kokoro-test"
         response = client.post(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from django_tasks import TaskContext, task
 
-from jobs.services import execute_synthesis_job, execute_transcription_job
+from jobs.local_execution import execute_synthesis_job, execute_transcription_job
 
 
 @task(takes_context=True)

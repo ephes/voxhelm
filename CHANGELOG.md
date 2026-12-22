@@ -8,7 +8,7 @@
 - Local jobs no longer stay `running` for good after their process was killed. The next `db_worker` marks interrupted local tasks and their jobs as failed when it starts, and the next server start does the same for direct transcriptions of the operator console, so resubmitting the same `task_ref` creates a new job (a staged upload must be uploaded again). Work of another worker or server that is still alive is left alone.
 - Known-speaker jobs no longer fail when the additional anonymous diarization raises a general error such as "MPS backend out of memory"; the job continues without those labels and logs the error class.
 - `GET /v1/models` lists only the ready choices `cohere`, `parakeet` and `whisper-1` in OpenAI format with the transcription bearer token. A fallback alone does not qualify a model. The transcription POST still accepts aliases and explicit Whisper model names.
-- Internal restructuring without a change of behavior: local jobs and the remote worker run diarization and render their artifacts through the same code, and the control plane validates a worker's manifest against the same artifact table (plan and order: `docs/design/refactoring-2026-12.md`).
+- Internal restructuring without a change of behavior: local jobs and the remote worker run diarization and render their artifacts through the same code, and the control plane validates a worker's manifest against the same artifact table; the control plane's job code is split by responsibility (plan and order: `docs/design/refactoring-2026-12.md`).
 
 ## 0.1.18 (2026-12-15)
 

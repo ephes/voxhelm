@@ -6,7 +6,7 @@ from jobs.diarization_run import known_speaker_config
 from jobs.models import Job
 from jobs.remote_claims import serialize_claim_diarization
 from jobs.remote_results import sanitize_known_speaker_summary
-from jobs.services import parse_known_speaker_config
+from jobs.requests import parse_known_speaker_config
 from tests.test_known_speaker import known_speaker_payload
 from tests.test_remote_workers import claim_one, known_speaker_capabilities, submit_remote_job
 from transcriptions.errors import ApiError

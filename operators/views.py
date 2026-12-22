@@ -27,12 +27,10 @@ from django.urls import reverse
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from jobs.downloads import artifact_response
+from jobs.local_execution import create_operator_sync_transcription
 from jobs.models import Job, JobArtifact
-from jobs.services import (
-    TRANSCRIPT_FORMATS,
-    create_job_from_payload_for_actor,
-    create_operator_sync_transcription,
-)
+from jobs.submission import create_job_from_payload_for_actor
+from jobs.transcript_outputs import TRANSCRIPT_FORMATS
 from jobs.worker_admin import worker_totals
 from transcriptions.errors import ApiError
 from transcriptions.input_media import (

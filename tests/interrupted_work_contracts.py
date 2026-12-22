@@ -38,13 +38,13 @@ def run_worker(*, batch):
 
 def parked_worker(root, started):
     configure(root)
-    from jobs import services
+    from jobs import local_execution
 
     def park(*args, **kwargs):
         started.set()
         multiprocessing.Event().wait(60)
 
-    services.synthesize_text = park
+    local_execution.synthesize_text = park
     run_worker(batch=False)
 
 

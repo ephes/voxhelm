@@ -37,7 +37,7 @@ older and newer workers, so no step changes a claim, a manifest or a status code
 | 1 | One way to run the `diarization` option: `jobs/diarization_run.py` | the most frequent double change |
 | 2 | One artifact contract with rendering and metadata: `jobs/transcript_outputs.py` | same reason; the server validates against the table the executors publish from |
 | 3 | Split `jobs/remote_workers.py` by responsibility: choice of the next claim, lease state, validation of completions, worker endpoints | needs the table of step 2 |
-| 4 | Take request parsing and job state out of `jobs/services.py`; remove the import cycles | needs 1 and 2, which removed the execution duplicates |
+| 4 | Split `jobs/services.py` into request parsing, submission, local execution, stored artifacts and job state; remove the import cycles | needs 1 and 2, which removed the execution duplicates |
 | 5 | `transcriptions/service.py`: shared types, backends and routing apart; one implementation each for resident models and fallback chains | independent of the job code |
 | 6 | `transcriptions/known_speaker.py`: classification apart from audio decoding and embedding models | independent |
 | 7 | `jobs/remote_worker_cli.py`: HTTP client and heartbeat, capabilities, claim execution, command line | smaller after 1 and 2, so last |
@@ -45,6 +45,25 @@ older and newer workers, so no step changes a claim, a manifest or a status code
 `tests/test_executor_contract.py` was written first, against the old code: it runs
 the same job through the local executor and through the real worker code against the
 real worker API, and compares every published file and the metadata.
+
+## The job code after steps 1 to 4
+
+| Module in `jobs/` | Responsibility |
+|---|---|
+| `requests` | parse and check a submission; nothing is stored |
+| `submission` | store it as a job, or find the job an earlier try created |
+| `job_state` | transitions of local jobs, reconciliation, what clients see |
+| `local_execution`, `local_artifacts` | run a job in the control plane; store what it produces |
+| `diarization_run`, `transcript_outputs` | what both executors share: speaker labels, published files, metadata |
+| `remote_workers` | token and registration of a worker |
+| `remote_claims` | which job a polling worker gets |
+| `remote_leases` | ownership and expiry of a claimed job |
+| `remote_settlement` | job heartbeat, completion, failure |
+| `remote_results` | checks of a completion's manifest and metadata |
+| `payloads` | field checks shared by both APIs |
+
+One function-level import remains on purpose: `jobs.staging` calls the expiry cleanup of
+`jobs.retention`, which in turn needs the staged-upload claims through `job_state`.
 
 ## Rules for the code
 

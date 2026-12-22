@@ -12,6 +12,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from jobs.downloads import artifact_response
+from jobs.job_state import serialize_job
 from jobs.models import Job, JobArtifact
 from jobs.remote_claims import claim_remote_work, serialize_claim
 from jobs.remote_settlement import complete_remote_work, fail_remote_work, heartbeat_remote_work
@@ -21,8 +22,8 @@ from jobs.remote_workers import (
     validate_worker_payload_identity,
 )
 from jobs.retention import JobNotDeletable, RefusedDeletion, delete_job_for_producer
-from jobs.services import create_job_from_payload, serialize_job
 from jobs.staging import serialize_staged_media, stage_uploaded_audio
+from jobs.submission import create_job_from_payload
 from transcriptions.errors import ApiError
 from transcriptions.json_input import (
     check_json_depth,

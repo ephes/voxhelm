@@ -156,7 +156,7 @@ def test_primary_input_error_survives_denied_cleanup_at_public_boundaries(
         assert response.json()["error"]["message"] == "Synthetic input refused."
     else:
         configure_task_backend(settings, "django_tasks.backends.immediate.ImmediateBackend")
-        monkeypatch.setattr("jobs.services.synthesize_text", backend.synthesize)
+        monkeypatch.setattr("jobs.local_execution.synthesize_text", backend.synthesize)
         payload = build_synthesis_payload()
         payload["voice"] = "kokoro-test"
         response = client.post(

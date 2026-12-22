@@ -11,7 +11,7 @@ from jobs.fingerprints import (
     stored_job_request_fingerprint,
 )
 from jobs.models import Job
-from jobs.services import JobRequest, existing_job_matches_request, job_request_fingerprint
+from jobs.requests import JobRequest, existing_job_matches_request, job_request_fingerprint
 
 URL = "https://media.example.test/Grüße/声.wav"
 UPLOAD_ID = "00000000-0000-4000-8000-000000000001"

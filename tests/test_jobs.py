@@ -23,7 +23,7 @@ from django.utils import timezone
 from django_tasks import task_backends
 
 from jobs import media as jobs_media
-from jobs import services
+from jobs import requests, submission
 from jobs import staging as jobs_staging
 from jobs.artifacts import (
     FilesystemArtifactStore,
@@ -1273,7 +1273,7 @@ def test_staged_audio_job_records_materialization_failure(client, settings, monk
     configure_task_backend(settings, "django_tasks.backends.immediate.ImmediateBackend")
     settings.VOXHELM_BATCH_MAX_STAGED_UPLOAD_BYTES = 1024
     monkeypatch.setattr(
-        "jobs.services.materialize_staged_media",
+        "jobs.local_execution.materialize_staged_media",
         lambda *, staged: (_ for _ in ()).throw(RuntimeError("staging exploded")),
     )
     staged_response = stage_upload(
@@ -1349,7 +1349,7 @@ def test_immediate_backend_executes_job_and_serves_artifacts(
     media_path = tmp_path / "episode.mp3"
     media_path.write_bytes(b"mp3-bytes")
     monkeypatch.setattr(
-        "jobs.services.download_allowed_media",
+        "jobs.local_execution.download_allowed_media",
         lambda *, source_url: DownloadedMedia(
             path=media_path,
             content_type="audio/mpeg",
@@ -1426,7 +1426,7 @@ def test_known_speaker_job_emits_speaker_suggestions(
             source_url="https://cdn.example.com/redirected.mp3",
         )
 
-    monkeypatch.setattr("jobs.services.download_allowed_media", download)
+    monkeypatch.setattr("jobs.local_execution.download_allowed_media", download)
     monkeypatch.setattr("jobs.diarization_run.download_allowed_media", download)
     monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
     # Both job audio and reference decode to constant 0.1 -> stub tag 1 (Johannes).
@@ -1561,7 +1561,7 @@ def test_transcription_job_accepts_dote_and_podlove_outputs(
     media_path = tmp_path / "episode.mp3"
     media_path.write_bytes(b"mp3-bytes")
     monkeypatch.setattr(
-        "jobs.services.download_allowed_media",
+        "jobs.local_execution.download_allowed_media",
         lambda *, source_url: DownloadedMedia(
             path=media_path,
             content_type="audio/mpeg",
@@ -1613,7 +1613,7 @@ def test_diarized_transcription_job_labels_server_owned_artifacts(
     media_path.write_bytes(b"mp3-bytes")
     diarization_calls: list[Path] = []
     monkeypatch.setattr(
-        "jobs.services.download_allowed_media",
+        "jobs.local_execution.download_allowed_media",
         lambda *, source_url: DownloadedMedia(
             path=media_path,
             content_type="audio/mpeg",
@@ -1725,7 +1725,7 @@ def test_diarized_transcription_job_passes_speaker_count_hint_to_backend(
     media_path.write_bytes(b"mp3-bytes")
     diarization_params: list[DiarizationParams | None] = []
     monkeypatch.setattr(
-        "jobs.services.download_allowed_media",
+        "jobs.local_execution.download_allowed_media",
         lambda *, source_url: DownloadedMedia(
             path=media_path,
             content_type="audio/mpeg",
@@ -1775,7 +1775,7 @@ def test_requested_diarization_fails_when_backend_is_unavailable(
     media_path = tmp_path / "episode.mp3"
     media_path.write_bytes(b"mp3-bytes")
     monkeypatch.setattr(
-        "jobs.services.download_allowed_media",
+        "jobs.local_execution.download_allowed_media",
         lambda *, source_url: DownloadedMedia(
             path=media_path,
             content_type="audio/mpeg",
@@ -1810,7 +1810,7 @@ def test_requested_diarization_fails_when_backend_returns_no_usable_turns(
     media_path = tmp_path / "episode.mp3"
     media_path.write_bytes(b"mp3-bytes")
     monkeypatch.setattr(
-        "jobs.services.download_allowed_media",
+        "jobs.local_execution.download_allowed_media",
         lambda *, source_url: DownloadedMedia(
             path=media_path,
             content_type="audio/mpeg",
@@ -1859,7 +1859,7 @@ def test_transcription_job_uses_non_interactive_scheduler_lane(
 
     monkeypatch.setattr("transcriptions.service.admit_local_inference", fake_admit)
     monkeypatch.setattr(
-        "jobs.services.download_allowed_media",
+        "jobs.local_execution.download_allowed_media",
         lambda *, source_url: DownloadedMedia(
             path=media_path,
             content_type="audio/mpeg",
@@ -1890,7 +1890,7 @@ def test_video_job_extracts_audio_before_transcription(client, settings, monkeyp
     extracted_calls: list[Path] = []
 
     monkeypatch.setattr(
-        "jobs.services.download_allowed_media",
+        "jobs.local_execution.download_allowed_media",
         lambda *, source_url: DownloadedMedia(
             path=video_path,
             content_type="video/mp4",
@@ -1902,7 +1902,7 @@ def test_video_job_extracts_audio_before_transcription(client, settings, monkeyp
         extracted_calls.append(source_path)
         return extracted_path
 
-    monkeypatch.setattr("jobs.services.extract_audio_from_video", fake_extract)
+    monkeypatch.setattr("jobs.local_execution.extract_audio_from_video", fake_extract)
     monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
 
     response = client.post(
@@ -1928,7 +1928,7 @@ def test_video_extraction_failure_marks_job_failed(client, settings, monkeypatch
     video_path.write_bytes(b"video-bytes")
 
     monkeypatch.setattr(
-        "jobs.services.download_allowed_media",
+        "jobs.local_execution.download_allowed_media",
         lambda *, source_url: DownloadedMedia(
             path=video_path,
             content_type="video/mp4",
@@ -1938,7 +1938,7 @@ def test_video_extraction_failure_marks_job_failed(client, settings, monkeypatch
         ),
     )
     monkeypatch.setattr(
-        "jobs.services.extract_audio_from_video",
+        "jobs.local_execution.extract_audio_from_video",
         lambda *, source_path: (_ for _ in ()).throw(RuntimeError("ffmpeg exploded")),
     )
 
@@ -1961,7 +1961,7 @@ def test_failed_job_records_error(client, settings, monkeypatch, tmp_path):
     media_path = tmp_path / "episode.mp3"
     media_path.write_bytes(b"mp3-bytes")
     monkeypatch.setattr(
-        "jobs.services.download_allowed_media",
+        "jobs.local_execution.download_allowed_media",
         lambda *, source_url: DownloadedMedia(
             path=media_path,
             content_type="audio/mpeg",
@@ -1996,7 +1996,7 @@ def test_synthesize_job_serves_audio_artifact(client, settings, monkeypatch, tmp
     speech_path.write_bytes(b"RIFFspeech")
 
     monkeypatch.setattr(
-        "jobs.services.synthesize_text",
+        "jobs.local_execution.synthesize_text",
         lambda text, params: type(
             "SpeechResult",
             (),
@@ -2011,7 +2011,7 @@ def test_synthesize_job_serves_audio_artifact(client, settings, monkeypatch, tmp
         )(),
     )
     monkeypatch.setattr(
-        "jobs.services.export_audio",
+        "jobs.local_execution.export_audio",
         lambda result, output_format: type(
             "ExportedAudio",
             (),
@@ -2077,7 +2077,7 @@ def test_synthesize_job_uses_non_interactive_scheduler_lane(
         )(),
     )
     monkeypatch.setattr(
-        "jobs.services.export_audio",
+        "jobs.local_execution.export_audio",
         lambda result, output_format: type(
             "ExportedAudio",
             (),
@@ -2104,7 +2104,7 @@ def test_synthesize_job_failure_records_error(client, settings, monkeypatch):
         del text, params
         raise RuntimeError("synthesis exploded")
 
-    monkeypatch.setattr("jobs.services.synthesize_text", fail_synthesis)
+    monkeypatch.setattr("jobs.local_execution.synthesize_text", fail_synthesis)
 
     response = client.post(
         "/v1/jobs",
@@ -2160,16 +2160,16 @@ def stored_fingerprint(job: Job) -> str:
 
 def miss_first_lookups(monkeypatch, count: int) -> None:
     """Make the optimistic pre-insert dedup lookup miss, as it does when two submissions race."""
-    real_lookup = services.find_reusable_job
+    real_lookup = submission.find_reusable_job
     remaining = {"misses": count}
 
-    def lookup(*, producer: str, request: services.JobRequest) -> Job | None:
+    def lookup(*, producer: str, request: requests.JobRequest) -> Job | None:
         if remaining["misses"] > 0:
             remaining["misses"] -= 1
             return None
         return real_lookup(producer=producer, request=request)
 
-    monkeypatch.setattr(services, "find_reusable_job", lookup)
+    monkeypatch.setattr(submission, "find_reusable_job", lookup)
 
 
 @pytest.mark.django_db
@@ -2320,12 +2320,12 @@ def test_concurrent_identical_submissions_create_one_job(settings, monkeypatch):
     # the rest of each submission runs one at a time only because the in-memory shared-cache
     # SQLite test database raises "table is locked" instead of queueing concurrent writers; the
     # production file database serializes writers via its write lock and busy timeout.
-    real_lookup = services.find_reusable_job
+    real_lookup = submission.find_reusable_job
     barrier = threading.Barrier(submitters, timeout=10)
     write_lock = threading.Lock()
     state = threading.local()
 
-    def lookup(*, producer: str, request: services.JobRequest) -> Job | None:
+    def lookup(*, producer: str, request: requests.JobRequest) -> Job | None:
         result = real_lookup(producer=producer, request=request)
         if not getattr(state, "holds_lock", False):
             barrier.wait()
@@ -2333,14 +2333,14 @@ def test_concurrent_identical_submissions_create_one_job(settings, monkeypatch):
             state.holds_lock = True
         return result
 
-    monkeypatch.setattr(services, "find_reusable_job", lookup)
+    monkeypatch.setattr(submission, "find_reusable_job", lookup)
 
     results: list[tuple[str, bool]] = []
     errors: list[BaseException] = []
 
     def worker() -> None:
         try:
-            job, created = services.create_job_from_payload(producer="archive", payload=payload)
+            job, created = submission.create_job_from_payload(producer="archive", payload=payload)
             results.append((str(job.id), created))
         except BaseException as exc:
             errors.append(exc)
@@ -2388,7 +2388,7 @@ settings.VOXHELM_TRANSCRIPTION_EXECUTION_MODE = "django_tasks"
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 
-from jobs import services
+from jobs import requests, submission
 from jobs.models import Job
 from jobs.staging import stage_uploaded_audio
 
@@ -2404,7 +2404,7 @@ payloads = {
     "upload": {"kind": "upload", "upload_id": str(staged.id)},
 }
 report = {}
-real_lookup = services.find_reusable_job
+real_lookup = submission.find_reusable_job
 for kind, input_data in payloads.items():
     payload = {
         "job_type": "transcribe",
@@ -2424,12 +2424,12 @@ for kind, input_data in payloads.items():
             barrier.wait()
         return result
 
-    services.find_reusable_job = lookup
+    submission.find_reusable_job = lookup
     results, errors = [], []
 
     def worker():
         try:
-            job, created = services.create_job_from_payload(producer="archive", payload=payload)
+            job, created = submission.create_job_from_payload(producer="archive", payload=payload)
             results.append([str(job.id), created])
         except BaseException as exc:
             errors.append(repr(exc))
@@ -2441,7 +2441,7 @@ for kind, input_data in payloads.items():
         thread.start()
     for thread in threads:
         thread.join(timeout=60)
-    services.find_reusable_job = real_lookup
+    submission.find_reusable_job = real_lookup
     report[kind] = {
         "results": results,
         "errors": errors,
@@ -2545,7 +2545,8 @@ from django.db.models.query import QuerySet
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.utils import timezone
-from jobs import services, staging
+from jobs import staging
+from jobs import submission as submissions
 from jobs.models import StagedMedia
 
 settings.DATABASES["default"]["NAME"] = root / "expiry.db"
@@ -2564,7 +2565,7 @@ StagedMedia.objects.filter(pk=staged.pk).update(expires_at=now + timedelta(secon
 validated, selected = threading.Event(), threading.Event()
 finish_submission, finish_cleanup = threading.Event(), threading.Event()
 errors = []
-real_get = services.get_staged_media_for_submission
+real_get = submissions.get_staged_media_for_submission
 real_iter = QuerySet.__iter__
 
 def get(**kwargs):
@@ -2582,7 +2583,7 @@ def iterate(query):
     return result
 
 def submit():
-    services.create_job_from_payload(producer="synthetic", payload={
+    submissions.create_job_from_payload(producer="synthetic", payload={
         "job_type": "transcribe", "model": "auto",
         "input": {"kind": "upload", "upload_id": str(staged.pk)},
         "output": {"formats": ["text"]},
@@ -2596,7 +2597,7 @@ def run(action):
     finally:
         connections.close_all()
 
-with patch.object(services, "get_staged_media_for_submission", get), \
+with patch.object(submissions, "get_staged_media_for_submission", get), \
      patch.object(QuerySet, "__iter__", iterate), \
      patch.object(staging.timezone, "now", return_value=now) as clock:
     submission = threading.Thread(target=run, args=(submit,), name="submission")

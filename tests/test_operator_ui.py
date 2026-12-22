@@ -201,7 +201,7 @@ def test_sync_submission_preserves_outcome_when_temp_cleanup_fails(
         return DummyBackend().transcribe(audio_path, params)
 
     monkeypatch.setattr(Path, "unlink", fail_audio_unlink)
-    monkeypatch.setattr("jobs.services.transcribe_audio", transcribe)
+    monkeypatch.setattr("jobs.local_execution.transcribe_audio", transcribe)
 
     response = client.post("/", data=data)
 
@@ -232,7 +232,7 @@ def test_video_url_submission_runs_batch_path(client, settings, monkeypatch, tmp
     extracted_path.write_bytes(b"wav-bytes")
 
     monkeypatch.setattr(
-        "jobs.services.download_allowed_media",
+        "jobs.local_execution.download_allowed_media",
         lambda *, source_url: DownloadedMedia(
             path=video_path,
             content_type="video/mp4",
@@ -240,7 +240,7 @@ def test_video_url_submission_runs_batch_path(client, settings, monkeypatch, tmp
         ),
     )
     monkeypatch.setattr(
-        "jobs.services.extract_audio_from_video",
+        "jobs.local_execution.extract_audio_from_video",
         lambda *, source_path: extracted_path,
     )
     monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())

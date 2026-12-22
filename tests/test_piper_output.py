@@ -229,7 +229,7 @@ def test_invalid_piper_output_never_publishes(setup, monkeypatch, client, settin
         assert response.json()["error"]["message"] == "Speech synthesis failed."
     else:
         configure_task_backend(settings, "django_tasks.backends.immediate.ImmediateBackend")
-        monkeypatch.setattr("jobs.services.synthesize_text", fail)
+        monkeypatch.setattr("jobs.local_execution.synthesize_text", fail)
         response = client.post(
             "/v1/jobs",
             data=json.dumps(build_synthesis_payload()),
