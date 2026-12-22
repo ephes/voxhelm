@@ -7,6 +7,7 @@ from threading import Lock
 
 from transcriptions.backends.whisper_json import normalize_transcription_payload
 from transcriptions.cancellation import raise_if_cancelled
+from transcriptions.languages import normalize_language_code
 from transcriptions.types import BackendUnavailableError, TranscribeParams, TranscriptionResult
 
 
@@ -32,7 +33,7 @@ class MlxWhisperBackend:
                 path_or_hf_repo=self.model_name,
                 word_timestamps=False,
                 initial_prompt=params.prompt,
-                language=params.language,
+                language=normalize_language_code(params.language) or None,
                 # Off by default: conditioning on prior text is Whisper's main long-form
                 # repetition-loop trigger (see settings). compression_ratio_threshold and
                 # temperature fallback stay at mlx-whisper defaults.

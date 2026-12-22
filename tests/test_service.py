@@ -338,6 +338,33 @@ def test_get_backend_services_for_model_only_adds_fallback_for_auto_requests(
     ]
 
 
+@pytest.mark.parametrize(
+    ("language", "expected"), [("de-DE", "de"), ("pt_BR", "pt"), ("de", "de"), (None, None)]
+)
+def test_mlx_and_whisperkit_get_the_language_without_region(
+    monkeypatch, language: str | None, expected: str | None
+) -> None:
+    languages: list[str | None] = []
+
+    def fake_transcribe(*_args, **kwargs) -> dict[str, object]:
+        languages.append(kwargs["language"])
+        return {"text": "Hallo", "language": "de", "segments": []}
+
+    monkeypatch.setitem(
+        sys.modules, "mlx_whisper", type("_FakeMlx", (), {"transcribe": fake_transcribe})
+    )
+    monkeypatch.setattr(
+        "transcriptions.backends.whisperkit.call_whisperkit_server", fake_transcribe
+    )
+    params = TranscribeParams(request_model="whisper-1", prompt=None, language=language)
+    MlxWhisperBackend(model_name="mlx").transcribe(Path("/tmp/sample.wav"), params)
+    WhisperKitBackend(
+        enabled=True, base_url="http://127.0.0.1:50060/v1", model_name="kit", timeout_seconds=9
+    ).transcribe(Path("/tmp/sample.wav"), params)
+
+    assert languages == [expected, expected]
+
+
 def test_whisperkit_backend_normalizes_verbose_json_payload(monkeypatch) -> None:
     backend = WhisperKitBackend(
         enabled=True,
@@ -754,6 +781,22 @@ def _capture_whispercpp_args(
         params or TranscribeParams(request_model="whisper-1", prompt=None, language="de"),
     )
     return calls[1]
+
+
+@pytest.mark.parametrize(("language", "expected"), [("de-DE", "de"), ("de", "de"), (None, "auto")])
+def test_whispercpp_gets_the_language_without_region(
+    monkeypatch, tmp_path: Path, settings, language: str | None, expected: str
+) -> None:
+    args = _capture_whispercpp_args(
+        WhisperCppBackend(
+            binary_path="/tmp/fake-whisper-cli", model_name="ggml-large-v3.bin", processors=4
+        ),
+        monkeypatch=monkeypatch,
+        tmp_path=tmp_path,
+        settings=settings,
+        params=TranscribeParams(request_model="whisper-1", prompt=None, language=language),
+    )
+    assert args[args.index("-l") + 1] == expected
 
 
 def test_whispercpp_backend_emits_anti_hallucination_flags_by_default(

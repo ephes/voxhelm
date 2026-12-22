@@ -19,6 +19,7 @@ from lane_scheduler import InferenceCancelled
 from transcriptions.backends.whisper_json import normalize_transcription_payload
 from transcriptions.cancellation import raise_if_cancelled, run_cancellable_request
 from transcriptions.json_input import decode_json_object
+from transcriptions.languages import normalize_language_code
 from transcriptions.types import BackendUnavailableError, TranscribeParams, TranscriptionResult
 
 _LOGGER = logging.getLogger(__name__)
@@ -53,7 +54,7 @@ class WhisperKitBackend:
                 base_url=self.base_url,
                 audio_path=audio_path,
                 model_name=self.model_name,
-                language=params.language,
+                language=normalize_language_code(params.language) or None,
                 prompt=params.prompt,
                 timeout_seconds=self.timeout_seconds,
                 cancel_event=params.cancel_event,

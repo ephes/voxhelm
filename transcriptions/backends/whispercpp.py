@@ -22,6 +22,7 @@ from transcriptions.coverage import (
 )
 from transcriptions.errors import TranscriptionError
 from transcriptions.json_input import decode_json_object
+from transcriptions.languages import normalize_language_code
 from transcriptions.native_output import read_native_json
 from transcriptions.owned_process import process_output_directory
 from transcriptions.types import (
@@ -97,7 +98,7 @@ class WhisperCppBackend:
                 "-p",
                 str(processors),
                 "-l",
-                params.language or "auto",
+                normalize_language_code(params.language) or "auto",
                 # No ``-np``: it silences whisper.cpp's library log, including the
                 # errors of a part that fails under ``-p N``.
                 # Anti-hallucination: bound decoder context (0 = do not condition on
