@@ -198,6 +198,12 @@ One new backend, one routing layer, minimal surgery elsewhere:
     `mHz`, `v. Chr.`) are matched case-sensitively (2026-12), so `5G`, `100M` and
     `500 v. Chr.` stay literal. `S.` is a page only before a number. The second
     date of a pair ("am 5. und 6. Mai") takes the prefix of the first.
+  - A numbered unit followed directly by `/` and an entry of `PER_UNITS` is
+    read with "pro" (2026-12): `10 m/s`, `9,81 m/s²`, `100 kWh/(m²a)`,
+    `5 m³/h`. Any other slash is kept, also one with spaces around it, and the
+    text after it goes through the usual rules (`230 V/50 Hz` becomes
+    `zweihundertdreißig Volt/fünfzig Hertz`). `100 km` is a divisor only after
+    an energy (`15 kWh/100 km`), because `50 km/100 km` lists two distances.
   - Cardinal labels (`Kapitel 2.`, `Seite 4.`, etc.) emit their spoken number
     and dot directly; subsequent ordinal rules cannot match the words. No
     reserved sentinel or global restoration is used, so literal marker-looking

@@ -29,7 +29,8 @@
 # - Clock expansions require a time from 00:00 to 23:59.
 # - The "z. B." expansion requires a word boundary after the "B".
 # - Units are matched case-sensitively where another case means something else
-#   ("5G", "100M", "v. Chr."), "km/h" is a unit and one "Mio."/"Mrd." is singular.
+#   ("5G", "100M", "v. Chr."), one "Mio."/"Mrd." is singular, "m³" is "m3".
+# - "/" and a unit from PER_UNITS after a numbered unit is "pro" ("10 m/s").
 # - "S." is "Seite" only as a capital before a number.
 # - The second date of "am 5. und 6. Mai" or "vom 5. bis 6. Mai" takes the
 #   article or preposition of the first.
@@ -91,11 +92,10 @@ NUMBERED_UNITS = (
     (r"m[Aa]", "Milliampere", "Milliampere", None),
     (r"(?i:kg)", "Kilogramm", "Kilogramm", None),
     (r"g", "Gramm", "Gramm", None),
-    (r"(?i:km/h)", "Kilometer pro Stunde", "Kilometer pro Stunde", None),
     (r"(?i:km)", "Kilometer", "Kilometer", None),
     (r"(?i:cm)", "Zentimeter", "Zentimeter", None),
     (r"(?i:mm)", "Millimeter", "Millimeter", None),
-    (r"m3", "Kubikmeter", "Kubikmeter", None),
+    (r"m[3³]", "Kubikmeter", "Kubikmeter", None),
     (r"m", "Meter", "Meter", None),
     (r"(?i:ltr)\.", "Liter", "Liter", None),
     (r"(?i:W)", "Watt", "Watt", None),
@@ -103,6 +103,32 @@ NUMBERED_UNITS = (
     (r"(?i:Tsd)\.", "Tausend", "Tausend", None),
     (r"(?i:Mio)\.", "Million", "Millionen", "f"),
     (r"(?i:Mrd)\.", "Milliarde", "Milliarden", "f"),
+)
+
+# What a numbered unit can be divided by: "10 m/s", "100 kWh/a", "5 g/m³".
+# Before anything else the slash is kept ("230 V/50 Hz", "5 km/Halle").
+PER_UNITS = (
+    (r"s(?:²|\^?2)", "Quadratsekunde"),
+    (r"s", "Sekunde"),
+    (r"min", "Minute"),
+    (r"[hH]", "Stunde"),
+    (r"d", "Tag"),
+    (r"a", "Jahr"),
+    (r"(?:m[²2][·/]?a|\(m[²2][· ]?a\))", "Quadratmeter und Jahr"),
+    (r"(?:m[²2][·/]?K|\(m[²2][· ]?K\))", "Quadratmeter und Kelvin"),
+    (r"cm[²2]", "Quadratzentimeter"),
+    (r"m[²2]", "Quadratmeter"),
+    (r"m[³3]", "Kubikmeter"),
+    (r"m", "Meter"),
+    (r"km", "Kilometer"),
+    (r"100\s*km", "einhundert Kilometer"),
+    (r"kg", "Kilogramm"),
+    (r"[lL]", "Liter"),
+    *((word, word) for word in "Sekunde Minute Stunde Tag Woche Monat Jahr".split()),
+)
+# "100 km" only after an energy: "50 km/100 km" lists two distances.
+PER_UNIT = (
+    r"(?:/(?!(?<![wW][hH]/)100)(?P<per>" + "|".join(unit[0] for unit in PER_UNITS) + r")(?![\w^]))?"
 )
 
 NUM_TO_WORD = {
@@ -346,6 +372,12 @@ def _numbered_unit_suffix(unit_pattern: str) -> str:
     return unit_pattern + r"(?=\b|[.,!?])"
 
 
+def _per_unit_words(per: str | None) -> str:
+    if per is None:
+        return ""
+    return next(f" pro {word}" for pattern, word in PER_UNITS if re.fullmatch(pattern, per))
+
+
 PHYSICAL_QUANTITY_RE = re.compile(
     QUANTITY_TOKEN
     + r"\s*(?:°|"
@@ -369,10 +401,10 @@ def _normalize_numbered_units(text: str) -> str:
                 return match.group(0)
             number_word = _number_word_with_gender(raw, _gender)
             unit_word = _unit_form(raw, _singular, _plural)
-            return f"{number_word} {unit_word}"
+            return f"{number_word} {unit_word}{_per_unit_words(match.group('per'))}"
 
         text = re.sub(
-            QUANTITY_TOKEN + r"\s*" + _numbered_unit_suffix(unit_pattern),
+            QUANTITY_TOKEN + r"\s*" + _numbered_unit_suffix(unit_pattern) + PER_UNIT,
             replace_unit,
             text,
         )

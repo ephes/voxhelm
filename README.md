@@ -343,8 +343,12 @@ read as `eine Million` and `eine Milliarde`; with decimals (`1,0 Mio.`) they
 stay plural.
 Units are matched in their proper case where another case means something else:
 `5G`, `100M`, `50 MA` and `500 v. Chr.` are not grams, meters, milliamperes or
-volts. Other units also accept sloppy spellings such as `5 KG`. `km/h` reads as
-`Kilometer pro Stunde`. `S.` reads as `Seite` only as a capital before a number.
+volts. Other units also accept sloppy spellings such as `5 KG`. A slash and a
+second unit after a numbered unit read as `pro`: `10 m/s` is `zehn Meter pro
+Sekunde`, likewise `km/h`, `m/s²`, `kWh/a`, `kWh/(m²a)`, `g/km`, `m³/h` or
+`kWh/Jahr` (table `PER_UNITS`). Any other slash stays (`230 V/50 Hz`), and so
+does a unit whose first part is not a known unit (`5 mg/l`). `S.` reads as
+`Seite` only as a capital before a number.
 In `am 5. und 6. Mai` or `vom 30. Mai bis 2. Juni` the second date is inflected
 like the first.
 Cardinal labels such as `Kapitel 2.` become `Kapitel zwei.` and keep their

@@ -364,6 +364,45 @@ def test_units_and_abbreviations_keep_their_meaning(text: str, expected: str) ->
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
+        ("10 m/s", "zehn Meter pro Sekunde"),
+        ("1 m/s", "ein Meter pro Sekunde"),
+        ("Der Wind weht mit 1,5 m/s.", "Der Wind weht mit eins komma fünf Meter pro Sekunde."),
+        ("9,81 m/s²", "neun komma acht eins Meter pro Quadratsekunde"),
+        ("5 m/s2 und 5 m/s^2", " und ".join(["fünf Meter pro Quadratsekunde"] * 2)),
+        (
+            "100 KM/H, 100 km/h-Grenze",
+            "einhundert Kilometer pro Stunde, einhundert Kilometer pro Stunde-Grenze",
+        ),
+        ("3 mm/h", "drei Millimeter pro Stunde"),
+        ("5 Min./km", "fünf Minuten pro Kilometer"),
+        ("(100 kWh/a)", "(einhundert Kilowattstunden pro Jahr)"),
+        ("100 kWh/Jahr", "einhundert Kilowattstunden pro Jahr"),
+        ("100 kWh/m²", "einhundert Kilowattstunden pro Quadratmeter"),
+        ("100 kWh/(m²a)", "einhundert Kilowattstunden pro Quadratmeter und Jahr"),
+        ("(100 kWh/m²a)", "(einhundert Kilowattstunden pro Quadratmeter und Jahr)"),
+        ("0,2 W/(m²K)", "null komma zwei Watt pro Quadratmeter und Kelvin"),
+        ("15 kWh/100 km", "fünfzehn Kilowattstunden pro einhundert Kilometer"),
+        ("120 g/km, 5 g/m³", "einhundertzwanzig Gramm pro Kilometer, fünf Gramm pro Kubikmeter"),
+        ("10 g/l und 10 g/L", "zehn Gramm pro Liter und zehn Gramm pro Liter"),
+        ("5 m³/h und 5 m3/h", "fünf Kubikmeter pro Stunde und fünf Kubikmeter pro Stunde"),
+        ("2 Mio./Jahr", "zwei Millionen pro Jahr"),
+        # A slash that divides nothing is not "pro".
+        ("230 V/50 Hz", "zweihundertdreißig Volt/fünfzig Hertz"),
+        ("50 km/100 km", "fünfzig Kilometer/einhundert Kilometer"),
+        ("10 km/Tagestour", "zehn Kilometer/Tagestour"),
+        ("5 m/s^3", "fünf Meter/s^3"),
+        ("10 km / Tag 2", "zehn Kilometer / Tag 2"),
+        ("und/oder am Tag/Jahr", "und/oder am Tag/Jahr"),
+        ("1.23,5 m/s", "1.23,5 m/s"),
+    ],
+)
+def test_compound_units_are_read_as_per(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
         ("am 5. und 6. Mai", "am fünften und sechsten Mai"),
         ("vom 5. bis 6. Mai", "vom fünften bis sechsten Mai"),
         ("der 5. oder 6. Mai", "der fünfte oder sechste Mai"),
