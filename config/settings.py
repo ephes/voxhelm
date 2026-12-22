@@ -355,11 +355,12 @@ INSTALLED_APPS = [
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
+    # Before django_tasks_db: jobs extends its db_worker command (jobs.recovery).
+    "jobs",
     "django_tasks",
     "django_tasks_db",
     "operators",
     "transcriptions",
-    "jobs",
 ]
 
 MIDDLEWARE = [

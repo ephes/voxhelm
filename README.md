@@ -1178,6 +1178,24 @@ temporary input and extracted audio and to retire any remaining staged upload.
 Cleanup errors preserve the task outcome. Warnings identify only the failed
 cleanup stage.
 
+A local worker or server that is killed (a crash, power loss, a kill during a
+deploy) leaves no outcome behind. When the next one starts, it marks that work
+failed with "The job was interrupted because its process stopped. Submit it
+again.", so a resubmission with the same `task_ref` creates a new job. A job that
+used a staged upload needs a new upload and its `upload_id`, as after any other
+local failure:
+
+- `manage.py db_worker` settles the running tasks of its queues and their jobs.
+  Voxhelm extends the command of `django_tasks_db`; its options are unchanged.
+- The ASGI server settles direct transcriptions of the operator console before
+  it serves requests. `runserver` and WSGI servers do not.
+
+Each process holds a shared lock on `<database file>-db_worker.lock` or
+`<database file>-server.lock` until it ends. A starting process recovers only when
+no other process holds the lock, so a second worker or server never fails work
+that is still running; it logs that it skipped the recovery. Remote jobs are not
+affected: they recover through their lease.
+
 Local artifacts use fresh `jobs/<job-id>/allocation-<uuidhex>/<filename>` keys.
 The artifact row switches references in a database transaction, preserving the
 previous bytes on metadata failure. Previous objects are queued for deletion

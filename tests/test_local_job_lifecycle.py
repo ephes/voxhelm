@@ -12,6 +12,7 @@ from jobs.artifacts import FilesystemArtifactStore, get_artifact_store
 from jobs.media import DownloadedMedia
 from jobs.models import Job, JobArtifact, PendingArtifactDeletion
 from synthesis.service import SynthesisResult
+from tests.test_remote_process_contracts import run_contract
 from tests.test_remote_worker_cli import sample_transcription_result
 
 
@@ -426,3 +427,21 @@ def test_failed_cleanup_retries_against_recorded_store(settings, monkeypatch, tm
     assert drain_pending_artifact_deletions() == {"resolved": 1, "refused": 0, "failed": 0}
     assert not (old_root / old_key).exists()
     assert (old_root / new.storage_key).read_bytes() == b"NEW"
+
+
+@pytest.mark.parametrize("scenario", ["worker", "server"])
+def test_killed_process_does_not_leave_its_jobs_running(tmp_path, scenario):
+    run_contract(tmp_path, "tests.interrupted_work_contracts", scenario)
+
+
+def test_failed_recovery_does_not_keep_a_process_from_starting(monkeypatch, tmp_path, caplog):
+    from jobs import recovery
+
+    monkeypatch.setitem(recovery.connection.settings_dict, "NAME", tmp_path / "db.sqlite3")
+    monkeypatch.setattr(recovery, "_role_locks", {})
+
+    def fail():
+        raise RuntimeError("synthetic recovery failure")
+
+    recovery.recover_unless_role_is_alive("synthetic", fail)
+    assert "Could not recover interrupted local work of role synthetic." in caplog.text

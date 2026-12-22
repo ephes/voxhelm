@@ -897,10 +897,16 @@ def test_backstop_removes_objects_of_a_retried_attempt_without_a_manifest(client
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_local_profile_task_result_never_holds_the_transcript(client, settings, parakeet_cli):
+def test_a_local_profile_task_result_never_holds_the_transcript(
+    client, settings, parakeet_cli, monkeypatch
+):
     from django.core.management import call_command
     from django_tasks_db.models import DBTaskResult
 
+    from jobs.management.commands import db_worker
+
+    # The in-memory test database has no file to put a lock next to.
+    monkeypatch.setattr(db_worker, "recover_unless_role_is_alive", lambda role, recover: recover())
     configure_task_backend(settings, "django_tasks_db.backend.DatabaseBackend")
     upload_id = stage_upload(client, content=b"episode-bytes", content_type="audio/mpeg").json()[
         "id"

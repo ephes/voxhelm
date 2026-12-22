@@ -8,5 +8,6 @@ django_application = get_asgi_application()
 
 # Imported after Django setup: the wrapper reads settings per request.
 from config.body_limit import RequestBodyLimitMiddleware  # noqa: E402
+from config.startup import StartupRecoveryMiddleware  # noqa: E402
 
-application = RequestBodyLimitMiddleware(django_application)
+application = StartupRecoveryMiddleware(RequestBodyLimitMiddleware(django_application))
