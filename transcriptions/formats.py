@@ -132,11 +132,6 @@ def render_podlove(result: TranscriptionResult) -> dict[str, Any]:
     return {"version": 1, "transcripts": transcripts}
 
 
-def normalized_segments(result: TranscriptionResult) -> list[SegmentLike]:
-    """Return the validated, normalized cues as a list."""
-    return list(_iter_normalized_segments(result))
-
-
 def _iter_normalized_segments(result: TranscriptionResult) -> Iterator[SegmentLike]:
     validate_timestamps(result)
     if result.segments:
@@ -179,15 +174,3 @@ def format_milliseconds(milliseconds: int, *, separator: str = ".") -> str:
     minutes, remainder = divmod(remainder, 60_000)
     seconds, millis = divmod(remainder, 1000)
     return f"{hours:02}:{minutes:02}:{seconds:02}{separator}{millis:03}"
-
-
-def format_vtt_timestamp(seconds: float) -> str:
-    return format_milliseconds(max(int(round(seconds * 1000)), 0))
-
-
-def format_dote_timestamp(seconds: float) -> str:
-    return format_milliseconds(max(int(round(seconds * 1000)), 0), separator=",")
-
-
-def format_podlove_timestamp(seconds: float) -> str:
-    return format_milliseconds(max(int(round(seconds * 1000)), 0))

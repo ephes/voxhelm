@@ -156,17 +156,6 @@ def window_index(start: float, window_seconds: float) -> int:
     return int(start // window_seconds)
 
 
-def grid_windows(
-    words: list[dict[str, Any]],
-    window_seconds: float,
-    *,
-    cancel_event: threading.Event | None = None,
-) -> dict[int, list[dict[str, Any]]]:
-    """Words by grid window of their start, in input order (``lib.py`` ``grid``)."""
-    grid, _ = _group_windows(words, window_seconds, cancel_event=cancel_event)
-    return grid
-
-
 def _group_windows(
     words: list[dict[str, Any]],
     window_seconds: float,

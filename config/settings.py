@@ -722,7 +722,6 @@ VOXHELM_ACCEPTED_MODELS = accepted_stt_models(
     whisperkit_enabled=VOXHELM_WHISPERKIT_ENABLED,
     whisperkit_model=VOXHELM_WHISPERKIT_MODEL,
 )
-VOXHELM_BATCH_ACCEPTED_MODELS = {"auto", *VOXHELM_ACCEPTED_MODELS}
 VOXHELM_TTS_BACKEND = os.getenv("VOXHELM_TTS_BACKEND", "piper").strip()
 if VOXHELM_TTS_BACKEND not in {"piper", "kokoro"}:
     raise ValueError("VOXHELM_TTS_BACKEND must be 'piper' or 'kokoro'.")
