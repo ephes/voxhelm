@@ -33,7 +33,7 @@ from jobs.transcript_outputs import (
 from transcriptions import windows
 from transcriptions.chapter_windows import expected_chapter_windows_identity
 from transcriptions.errors import ApiError
-from transcriptions.known_speaker import KNOWN_SPEAKER_STRATEGY
+from transcriptions.known_speakers.config import KNOWN_SPEAKER_STRATEGY
 from transcriptions.profiles import TranscriptionProfile, get_transcription_profile
 
 UNPUBLISHED_ARTIFACT_KINDS: set[str] = {JobArtifact.Kind.SOURCE, JobArtifact.Kind.EXTRACTED_AUDIO}

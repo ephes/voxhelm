@@ -1,6 +1,6 @@
 # Known-Speaker Gold-Set Results
 
-Measured through the shipped `transcriptions.known_speaker` code path
+Measured through the shipped `transcriptions.known_speakers` code path
 (`run_known_speaker_postprocess`) via `evals/known_speaker_eval.py`.
 
 ## Material (pp_64)

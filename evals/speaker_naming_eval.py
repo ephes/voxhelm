@@ -290,7 +290,7 @@ def _capture_bundle(manifest_path: Path, destination: Path) -> None:
     from django.conf import settings
 
     from transcriptions.diarization import PyannoteDiarizationBackend
-    from transcriptions.known_speaker import (
+    from transcriptions.known_speakers.samples import (
         REFERENCE_MAX_FRAMES,
         SAMPLE_RATE,
         decode_mono_16k,
@@ -370,13 +370,13 @@ def run_bundle(
     """Only embeddings/postprocessing run here; wall time stays outside the sidecar."""
     from transcriptions.coverage import TranscriptCoverage
     from transcriptions.diarization import SpeakerTurn
-    from transcriptions.known_speaker import (
-        ReferenceAudio,
+    from transcriptions.known_speakers.config import known_speaker_config_from_mapping
+    from transcriptions.known_speakers.embedding_backend import get_known_speaker_backend
+    from transcriptions.known_speakers.postprocess import (
         build_speakers_artifact,
-        get_known_speaker_backend,
-        known_speaker_config_from_mapping,
         run_known_speaker_postprocess,
     )
+    from transcriptions.known_speakers.voiceprints import ReferenceAudio
     from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
 
     bundle = read_json(bundle_path / "bundle.json")
@@ -442,15 +442,14 @@ def profile_diagnostics(
 ) -> dict[str, Any]:
     """Listening-check sanity metric for long guest-rule cues; outside job runtime."""
     from transcriptions.diarization import SpeakerTurnIndex, normalize_speaker_turns
-    from transcriptions.known_speaker import (
-        SAMPLE_RATE,
-        build_episode_centroids,
-        classify_embedding,
+    from transcriptions.known_speakers.diarization_labels import (
         raw_turn_overlaps,
         single_raw_label,
-        slice_samples,
         summarize_raw_labels,
     )
+    from transcriptions.known_speakers.episode_voiceprints import build_episode_centroids
+    from transcriptions.known_speakers.samples import SAMPLE_RATE, slice_samples
+    from transcriptions.known_speakers.voiceprints import classify_embedding
 
     labels = summarize_raw_labels(segments, raw_turns)
     profiles = build_episode_centroids(
@@ -533,7 +532,7 @@ def complete_generation(path: Path) -> dict[str, Any]:
 
 def run_suite(root: Path, config_data: dict[str, Any], tag: str) -> None:
     """Publish only a complete deterministic six-episode generation."""
-    from transcriptions.known_speaker import known_speaker_config_from_mapping
+    from transcriptions.known_speakers.config import known_speaker_config_from_mapping
 
     validate_tag(tag)
     config = asdict(known_speaker_config_from_mapping(config_data))

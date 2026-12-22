@@ -7,13 +7,12 @@ import pytest
 from jobs.local_artifacts import publish_transcript_outputs
 from jobs.remote_worker_cli import upload_transcript_outputs
 from transcriptions import formats
-from transcriptions.known_speaker import (
-    KnownSpeakerConfig,
-    KnownSpeakerError,
-    ReferenceAudio,
+from transcriptions.known_speakers.config import KnownSpeakerConfig, KnownSpeakerError
+from transcriptions.known_speakers.postprocess import (
     build_speakers_artifact,
     run_known_speaker_postprocess,
 )
+from transcriptions.known_speakers.voiceprints import ReferenceAudio
 from transcriptions.sanitizer import sanitize_result
 from transcriptions.types import TranscriptionResult, TranscriptionSegment
 

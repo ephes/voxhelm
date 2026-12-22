@@ -119,7 +119,8 @@ def test_bundle_refuses_reused_member_names(tmp_path, monkeypatch, version, reus
             return [1.0, 0.0]
 
     monkeypatch.setattr(
-        "transcriptions.known_speaker.get_known_speaker_backend", lambda _: Backend()
+        "transcriptions.known_speakers.embedding_backend.get_known_speaker_backend",
+        lambda _: Backend(),
     )
     ev.write_json(path / "bundle.json", value)
     sidecar, _ = ev.run_bundle(path, {})
@@ -144,7 +145,7 @@ def test_bundle_refuses_member_alias_on_case_insensitive_filesystem(tmp_path, mo
     value["references"] = [{"id": "a", "name": "Speaker A", "windows": ["AUDIO.npy"]}]
     ev.write_json(path / "bundle.json", value)
     monkeypatch.setattr(
-        "transcriptions.known_speaker.get_known_speaker_backend",
+        "transcriptions.known_speakers.embedding_backend.get_known_speaker_backend",
         lambda *a: pytest.fail("backend started"),
     )
     with pytest.raises(ValueError, match=r"bundle\.array") as raised:
@@ -165,7 +166,7 @@ def test_invalid_array_refuses_before_backend(tmp_path, monkeypatch, array):
     tiny_bundle(path)
     np.save(path / "audio.npy", array)
     monkeypatch.setattr(
-        "transcriptions.known_speaker.get_known_speaker_backend",
+        "transcriptions.known_speakers.embedding_backend.get_known_speaker_backend",
         lambda *a: pytest.fail("backend started"),
     )
     with pytest.raises(ValueError):
@@ -256,7 +257,7 @@ def test_bundle_refuses_member_replaced_after_header_preflight(tmp_path, monkeyp
 
     monkeypatch.setattr(np.lib.format, "read_array_header_1_0", replace_after_last_header)
     monkeypatch.setattr(
-        "transcriptions.known_speaker.get_known_speaker_backend",
+        "transcriptions.known_speakers.embedding_backend.get_known_speaker_backend",
         lambda *a: pytest.fail("backend started"),
     )
     with pytest.raises(ValueError, match=r"bundle\.array") as raised:
@@ -274,7 +275,7 @@ def test_bundle_constructor_shapes_refuse_before_backend(tmp_path, monkeypatch, 
         value["turns"]["regular"] = [{"start": 0, "end": 1, "speaker": "a", "extra": 1}]
     ev.write_json(path / "bundle.json", value)
     monkeypatch.setattr(
-        "transcriptions.known_speaker.get_known_speaker_backend",
+        "transcriptions.known_speakers.embedding_backend.get_known_speaker_backend",
         lambda *a: pytest.fail("bad shape reached backend"),
     )
     with pytest.raises(ValueError):
@@ -288,7 +289,7 @@ def test_bundle_hardlink_member_refuses_before_backend(tmp_path, monkeypatch):
     (path / "audio.npy").rename(outside)
     os.link(outside, path / "audio.npy")
     monkeypatch.setattr(
-        "transcriptions.known_speaker.get_known_speaker_backend",
+        "transcriptions.known_speakers.embedding_backend.get_known_speaker_backend",
         lambda *a: pytest.fail("outside hardlink reached backend"),
     )
     with pytest.raises(ValueError):

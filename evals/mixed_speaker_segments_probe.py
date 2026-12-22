@@ -253,18 +253,20 @@ def run_subwindow(args: argparse.Namespace) -> None:
     sources = source_inputs(args)
     admit_report_output(args.out, sources)
 
-    from transcriptions.known_speaker import (
+    from transcriptions.known_speakers.classification import is_confident
+    from transcriptions.known_speakers.config import KnownSpeakerConfig
+    from transcriptions.known_speakers.embedding_backend import get_known_speaker_backend
+    from transcriptions.known_speakers.samples import (
         SAMPLE_RATE,
-        KnownSpeakerConfig,
+        decode_mono_16k,
+        extract_reference_windows,
+        pad_to_min_duration,
+        slice_samples,
+    )
+    from transcriptions.known_speakers.voiceprints import (
         ReferenceAudio,
         build_speaker_centroids,
         classify_embedding,
-        decode_mono_16k,
-        extract_reference_windows,
-        get_known_speaker_backend,
-        is_confident,
-        pad_to_min_duration,
-        slice_samples,
     )
 
     plans = prepare_subwindows(args)

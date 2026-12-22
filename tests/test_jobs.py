@@ -1636,7 +1636,8 @@ def test_diarized_transcription_job_labels_server_owned_artifacts(
     monkeypatch.setattr("jobs.diarization_run.diarize_audio", fake_diarize)
     releases: list[bool] = []
     monkeypatch.setattr(
-        "transcriptions.known_speaker.release_speaker_models", lambda: releases.append(True)
+        "transcriptions.known_speakers.embedding_backend.release_speaker_models",
+        lambda: releases.append(True),
     )
     payload = build_job_payload(task_ref="archive-item-diarized")
     payload["diarization"] = {"enabled": True}
@@ -1821,7 +1822,8 @@ def test_requested_diarization_fails_when_backend_returns_no_usable_turns(
     monkeypatch.setattr("jobs.diarization_run.diarize_audio", lambda audio_path, params=None: [])
     releases: list[bool] = []
     monkeypatch.setattr(
-        "transcriptions.known_speaker.release_speaker_models", lambda: releases.append(True)
+        "transcriptions.known_speakers.embedding_backend.release_speaker_models",
+        lambda: releases.append(True),
     )
     payload = build_job_payload(task_ref="archive-item-diarization-empty")
     payload["diarization"] = {"enabled": True}

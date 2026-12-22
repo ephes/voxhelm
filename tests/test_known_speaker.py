@@ -21,52 +21,68 @@ from jobs.remote_results import (
 )
 from jobs.remote_worker_cli import claim_diarization
 from jobs.requests import parse_diarization_option
-from transcriptions import known_speaker
 from transcriptions.diarization import SpeakerTurn
 from transcriptions.errors import ApiError
-from transcriptions.known_speaker import (
+from transcriptions.known_speakers import speaker_track, voiceprints
+from transcriptions.known_speakers.classification import (
+    classify_segments,
+    find_mixed_windows,
+    is_confident,
+    mixed_window_bounds,
+)
+from transcriptions.known_speakers.config import (
     ANONYMOUS_STRATEGY,
     KNOWN_SPEAKER_STRATEGY,
-    MIXED_SPEAKERS_REASON,
-    SPEAKER_TRACK_REASON,
-    TURN_CORROBORATED_REASON,
     KnownSpeakerBackendUnavailableError,
     KnownSpeakerConfig,
     KnownSpeakerConfigurationError,
-    KnownSpeakerSegment,
+    known_speaker_config_from_mapping,
+    resegmentation_enabled,
+)
+from transcriptions.known_speakers.diarization_labels import raw_labels_are_known
+from transcriptions.known_speakers.embedding_backend import (
     PyannoteEmbeddingBackend,
+    UnavailableKnownSpeakerEmbeddingBackend,
+    build_known_speaker_backend,
+    get_pyannote_embedding_backend,
+)
+from transcriptions.known_speakers.postprocess import (
+    build_speakers_artifact,
+    run_known_speaker_postprocess,
+    summarize_known_speaker,
+)
+from transcriptions.known_speakers.recut import (
+    overlay_unmapped_turns,
+    resegment_result,
+    split_segment_at_turns,
+)
+from transcriptions.known_speakers.samples import (
+    pad_to_min_duration,
+    select_reference_window_bounds,
+    slice_samples,
+)
+from transcriptions.known_speakers.segments import (
+    MIXED_SPEAKERS_REASON,
+    SPEAKER_TRACK_REASON,
+    TURN_CORROBORATED_REASON,
+    KnownSpeakerSegment,
+    serialize_known_speaker_segments,
+)
+from transcriptions.known_speakers.speaker_track import (
+    TrackFrame,
+    build_speaker_track,
+    track_speaker_for_segment,
+    track_turns,
+)
+from transcriptions.known_speakers.voiceprints import (
     ReferenceAudio,
     SegmentClassification,
     SpeakerCandidate,
-    TrackFrame,
-    UnavailableKnownSpeakerEmbeddingBackend,
     average_vectors,
     build_centroid,
-    build_known_speaker_backend,
-    build_speaker_track,
-    build_speakers_artifact,
     classify_embedding,
-    classify_segments,
     cosine_similarity,
-    find_mixed_windows,
-    get_pyannote_embedding_backend,
-    is_confident,
-    known_speaker_config_from_mapping,
     l2_normalize,
-    mixed_window_bounds,
-    overlay_unmapped_turns,
-    pad_to_min_duration,
-    raw_labels_are_known,
-    resegment_result,
-    resegmentation_enabled,
-    run_known_speaker_postprocess,
-    select_reference_window_bounds,
-    serialize_known_speaker_segments,
-    slice_samples,
-    split_segment_at_turns,
-    summarize_known_speaker,
-    track_speaker_for_segment,
-    track_turns,
 )
 from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
 
@@ -138,7 +154,7 @@ def test_track_support_counts_frames_without_slicing(end, centers, clear_speaker
         TrackFrame(center, speaker or "Bravo", 0.8, 0.2, speaker is not None)
         for center, speaker in zip(centers, clear_speakers, strict=True)
     )
-    assert known_speaker.track_speaker_for_segment(0.0, end, frames, centers) == expected
+    assert speaker_track.track_speaker_for_segment(0.0, end, frames, centers) == expected
 
 
 def test_build_centroid_normalizes_average() -> None:
@@ -163,7 +179,7 @@ def test_classify_embedding_normalizes_probe_once(monkeypatch, scale: float) -> 
         ((name, cosine_similarity(probe, centroid)) for name, centroid in centroids.items()),
         key=lambda pair: (-pair[1], pair[0]),
     )
-    normalize = known_speaker.l2_normalize
+    normalize = voiceprints.l2_normalize
     probe_calls = 0
 
     def count_normalize(vector):
@@ -172,7 +188,7 @@ def test_classify_embedding_normalizes_probe_once(monkeypatch, scale: float) -> 
             probe_calls += 1
         return normalize(vector)
 
-    monkeypatch.setattr(known_speaker, "l2_normalize", count_normalize)
+    monkeypatch.setattr(voiceprints, "l2_normalize", count_normalize)
     classification = classify_embedding(probe, centroids)
 
     assert [
@@ -1606,7 +1622,7 @@ def test_overlay_without_track_turns_keeps_the_rest_neutral() -> None:
 def test_postprocess_cuts_at_an_unmapped_label_without_track_runs(monkeypatch) -> None:
     # No clear track run anywhere: the whole-segment vote still ties the host
     # label, so the guest turn alone splits the segment.
-    monkeypatch.setattr("transcriptions.known_speaker.track_turns", lambda frames: [])
+    monkeypatch.setattr("transcriptions.known_speakers.postprocess.track_turns", lambda frames: [])
     outcome = run_guest_episode(guest_label="SPEAKER_01")
 
     assert [(s.start, s.end, s.text) for s in outcome.result.segments[-2:]] == [

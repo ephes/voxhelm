@@ -9,7 +9,7 @@ import pytest
 
 from evals import known_speaker_eval as known
 from evals import mixed_speaker_segments_probe as probe
-from transcriptions import known_speaker as ks
+from transcriptions.known_speakers import embedding_backend, samples
 
 
 @pytest.mark.parametrize(
@@ -96,7 +96,7 @@ def test_late_output_alias_rechecked_before_publication(monkeypatch, tmp_path):
             str(out),
         ]
     )
-    monkeypatch.setattr(ks, "decode_mono_16k", lambda *a: [1] * 16000)
+    monkeypatch.setattr(samples, "decode_mono_16k", lambda *a: [1] * 16000)
 
     class Backend:
         def embed(self, *args):
@@ -104,7 +104,7 @@ def test_late_output_alias_rechecked_before_publication(monkeypatch, tmp_path):
                 os.link(audio, out)
             return [1.0, 0.0]
 
-    monkeypatch.setattr(ks, "get_known_speaker_backend", lambda *a: Backend())
+    monkeypatch.setattr(embedding_backend, "get_known_speaker_backend", lambda *a: Backend())
     with pytest.raises(ValueError, match="output"):
         probe.run_subwindow(args)
     assert audio.read_bytes() == b"synthetic input"

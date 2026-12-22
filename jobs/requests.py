@@ -26,7 +26,7 @@ from jobs.transcript_outputs import DEFAULT_TRANSCRIPT_FORMATS, TRANSCRIPT_FORMA
 from synthesis.service import AUDIO_OUTPUT_FORMATS, MAX_TTS_SPEED, MIN_TTS_SPEED
 from transcriptions.chapter_windows import ChapterMarkError, parse_chapter_marks
 from transcriptions.errors import ApiError
-from transcriptions.known_speaker import (
+from transcriptions.known_speakers.config import (
     ANONYMOUS_STRATEGY,
     DIARIZATION_STRATEGIES,
     KNOWN_SPEAKER_NUMBER_OPTIONS,
@@ -35,8 +35,8 @@ from transcriptions.known_speaker import (
     MIN_MIXED_WINDOW_HOP,
     KnownSpeakerConfigurationError,
     known_speaker_config_from_mapping,
-    normalized_speaker_name,
 )
+from transcriptions.known_speakers.voiceprints import normalized_speaker_name
 from transcriptions.profiles import ProfileError, get_transcription_profile, normalize_language_hint
 
 DEFAULT_SPEECH_OUTPUT_FORMATS = ("wav",)

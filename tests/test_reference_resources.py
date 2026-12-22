@@ -9,7 +9,7 @@ import pytest
 from jobs import diarization_run
 from jobs.diarization_run import decode_reference_windows, load_known_speaker_references
 from jobs.media import DownloadedMedia
-from transcriptions import known_speaker
+from transcriptions.known_speakers import config, samples
 
 
 @pytest.mark.parametrize(
@@ -43,9 +43,9 @@ def test_interval_samples_match_full_decode(
             timeout=30,
         )
         source = encoded
-    full = known_speaker.decode_mono_16k(source)
-    interval = known_speaker.decode_mono_16k(source, start=start, end=end)
-    np.testing.assert_array_equal(interval, known_speaker.slice_samples(full, 16000, start, end))
+    full = samples.decode_mono_16k(source)
+    interval = samples.decode_mono_16k(source, start=start, end=end)
+    np.testing.assert_array_equal(interval, samples.slice_samples(full, 16000, start, end))
 
 
 def test_long_source_range_bounds_pcm_materialization(tmp_path, monkeypatch):
@@ -64,10 +64,10 @@ def test_long_source_range_bounds_pcm_materialization(tmp_path, monkeypatch):
             out.writeframes(b"\0\0" * 32000)
         return subprocess.CompletedProcess(argv, 0)
 
-    monkeypatch.setattr(known_speaker, "_run_audio_decode", run)
-    samples = known_speaker.decode_mono_16k(tmp_path / "ten-hours.wav", start=36000, end=36002)
-    assert samples.shape == (32000,)
-    assert samples.nbytes == 128000
+    monkeypatch.setattr(samples, "_run_audio_decode", run)
+    decoded = samples.decode_mono_16k(tmp_path / "ten-hours.wav", start=36000, end=36002)
+    assert decoded.shape == (32000,)
+    assert decoded.nbytes == 128000
     assert not Path(seen[0][-1]).parent.exists()
 
 
@@ -82,9 +82,9 @@ def test_interval_failure_cleans_tempfiles(tmp_path, monkeypatch, failure):
             raise subprocess.TimeoutExpired(argv, 1)
         raise subprocess.CalledProcessError(1, argv)
 
-    monkeypatch.setattr(known_speaker, "_run_audio_decode", run)
-    with pytest.raises(known_speaker.KnownSpeakerError):
-        known_speaker.decode_mono_16k(tmp_path / "source.wav", start=4, end=5)
+    monkeypatch.setattr(samples, "_run_audio_decode", run)
+    with pytest.raises(config.KnownSpeakerError):
+        samples.decode_mono_16k(tmp_path / "source.wav", start=4, end=5)
     assert not outputs[0].parent.exists()
 
 
@@ -136,7 +136,7 @@ def test_reference_sources_are_job_scoped_snapshots(tmp_path, monkeypatch, setti
     assert decoded[0][2] == {
         "start": 0.0,
         "end": 2.0,
-        "max_frames": known_speaker.REFERENCE_MAX_FRAMES,
+        "max_frames": samples.REFERENCE_MAX_FRAMES,
     }
     assert all(not path.exists() for _, path in downloaded)
     assert caller.read_bytes() == b"caller"
@@ -213,7 +213,7 @@ def test_reference_callers_request_frame_ceiling(tmp_path, monkeypatch, kind):
 
     monkeypatch.setattr(diarization_run, "decode_mono_16k", decode)
     decode_reference_windows({"kind": kind, "start": 0, "end": 1}, source=source)
-    assert seen[0]["max_frames"] == known_speaker.REFERENCE_MAX_FRAMES
+    assert seen[0]["max_frames"] == samples.REFERENCE_MAX_FRAMES
 
 
 @pytest.mark.parametrize("frames", [16, 17, 2**30])
@@ -229,15 +229,15 @@ def test_reference_header_ceiling_precedes_read_and_conversion(tmp_path, monkeyp
     context = Mock()
     context.__enter__ = Mock(return_value=wav)
     context.__exit__ = Mock(return_value=False)
-    monkeypatch.setattr(known_speaker.wave, "open", lambda *args: context)
-    monkeypatch.setattr(known_speaker, "_run_audio_decode", lambda *args, **kwargs: None)
+    monkeypatch.setattr(samples.wave, "open", lambda *args: context)
+    monkeypatch.setattr(samples, "_run_audio_decode", lambda *args, **kwargs: None)
     if frames > 16:
-        with pytest.raises(known_speaker.KnownSpeakerError, match="decoded frame limit"):
-            known_speaker.decode_mono_16k(tmp_path / "synthetic", max_frames=16)
+        with pytest.raises(config.KnownSpeakerError, match="decoded frame limit"):
+            samples.decode_mono_16k(tmp_path / "synthetic", max_frames=16)
         wav.readframes.assert_not_called()
     else:
-        samples = known_speaker.decode_mono_16k(tmp_path / "synthetic", max_frames=16)
-        assert samples.shape == (16,)
+        decoded = samples.decode_mono_16k(tmp_path / "synthetic", max_frames=16)
+        assert decoded.shape == (16,)
         wav.readframes.assert_called_once_with(16)
 
 
@@ -256,9 +256,9 @@ def test_compressed_reference_ceiling(tmp_path, settings, encoding):
             [ffmpeg, "-y", "-i", str(source), str(target)], check=True, capture_output=True
         )
         source = target
-    with pytest.raises(known_speaker.KnownSpeakerError, match="decoded frame limit"):
-        known_speaker.decode_mono_16k(source, max_frames=16000)
-    assert len(known_speaker.decode_mono_16k(source)) >= 32000
+    with pytest.raises(config.KnownSpeakerError, match="decoded frame limit"):
+        samples.decode_mono_16k(source, max_frames=16000)
+    assert len(samples.decode_mono_16k(source)) >= 32000
 
 
 @pytest.mark.parametrize("mode", ["stdout", "stderr", "nonzero", "timeout"])
@@ -287,11 +287,11 @@ def test_decoder_diagnostics_are_bounded_and_process_reaped(tmp_path, settings, 
         owned.append(proc)
         return proc
 
-    monkeypatch.setattr(known_speaker.subprocess, "Popen", spawn)
+    monkeypatch.setattr(samples.subprocess, "Popen", spawn)
     settings.VOXHELM_AUDIO_DECODE_TIMEOUT_SECONDS = 0.5
     started = time.monotonic()
-    with pytest.raises(known_speaker.KnownSpeakerError) as caught:
-        known_speaker.decode_mono_16k(tmp_path / "source", max_frames=16000)
+    with pytest.raises(config.KnownSpeakerError) as caught:
+        samples.decode_mono_16k(tmp_path / "source", max_frames=16000)
     assert time.monotonic() - started < 4
     assert "synthetic-private" not in str(caught.value)
     assert len(owned) == 1 and owned[0].poll() is not None
@@ -316,10 +316,10 @@ def test_real_reference_frame_boundary(tmp_path, settings, start, frames, rate):
         wav.writeframes(b"\0\0" * round((start + frames / 16000) * rate))
     interval = {"start": start, "end": start + frames / 16000} if start else {}
     if frames > 16000:
-        with pytest.raises(known_speaker.KnownSpeakerError, match="decoded frame limit"):
-            known_speaker.decode_mono_16k(source, max_frames=16000, **interval)
+        with pytest.raises(config.KnownSpeakerError, match="decoded frame limit"):
+            samples.decode_mono_16k(source, max_frames=16000, **interval)
     else:
-        assert len(known_speaker.decode_mono_16k(source, max_frames=16000, **interval)) == frames
+        assert len(samples.decode_mono_16k(source, max_frames=16000, **interval)) == frames
 
 
 def test_full_job_decoder_discards_diagnostics_without_reference_limit(tmp_path, monkeypatch):
@@ -338,5 +338,5 @@ def test_full_job_decoder_discards_diagnostics_without_reference_limit(tmp_path,
     def spawn(argv, **kwargs):
         return original([sys.executable, str(script), *argv[1:]], **kwargs)
 
-    monkeypatch.setattr(known_speaker.subprocess, "Popen", spawn)
-    assert len(known_speaker.decode_mono_16k(tmp_path / "source")) == 16000
+    monkeypatch.setattr(samples.subprocess, "Popen", spawn)
+    assert len(samples.decode_mono_16k(tmp_path / "source")) == 16000

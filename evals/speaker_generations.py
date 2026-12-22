@@ -46,7 +46,7 @@ GENERATION_SETTINGS = (
     "VOXHELM_SANITIZE_REPEAT_THRESHOLD",
 )
 
-# Capture-path modules (ASR, diarization, decode, sanitizer). known_speaker.py is
+# Capture-path modules (ASR, diarization, decode, sanitizer). known_speakers/ is
 # the postprocessing under comparison: its reference/job decode outputs are frozen
 # as sample-sealed arrays, so editing it must still replay the same bundles.
 CAPTURE_CODE = (

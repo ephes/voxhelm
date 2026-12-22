@@ -83,7 +83,7 @@ Non-goals:
    For the anonymous strategy this is the final answer
    (`apply_speaker_labels`, line 323).
 4. **Known-speaker postprocess**, `run_known_speaker_postprocess`
-   (`transcriptions/known_speaker.py:1449`), for jobs with
+   (`transcriptions/known_speakers/postprocess.py`), for jobs with
    `strategy=pyannote_known_speaker`:
    - One centroid per speaker from up to 16 windows of 5 s per reference
      (`REFERENCE_WINDOW_SECONDS`, `REFERENCE_MAX_WINDOWS`, lines 141-142;
@@ -630,7 +630,7 @@ in slice 2 with the unchanged code.
    is added to this document; right is within 93-97 % and unnamed lines
    within 7-15 % per episode (the pilot range), otherwise the difference to
    the pilot is explained in the document.
-3. **Episode voiceprint pass for known speakers.** `transcriptions/known_speaker.py`
+3. **Episode voiceprint pass for known speakers.** `transcriptions/known_speakers/episode_voiceprints.py`
    (centroids, candidates, classification, accept reason, summary counters,
    `short_segment_margin` in `KnownSpeakerConfig`), `tests/test_known_speaker.py`.
    No centroids for untied labels yet, so the pass is skipped for jobs with
@@ -1058,7 +1058,7 @@ Version 2 binds the canonical manifest, actual source/reference bytes, explicit
 local model artifacts, backend settings, installed package versions and the
 capture-path transcription modules (`CAPTURE_CODE` in
 `evals/speaker_generations.py`: ASR service, diarization, decode, sanitizer and
-their imports). `transcriptions/known_speaker.py` is deliberately excluded: it is
+their imports). `transcriptions/known_speakers/` is deliberately excluded: it is
 the postprocessing under comparison, and its decode/window output is frozen as
 sample-sealed arrays, so old/branch code replays of the same bundles keep working.
 When capture code gains a new `transcriptions` import, add it to `CAPTURE_CODE`

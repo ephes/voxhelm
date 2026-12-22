@@ -1,6 +1,6 @@
 """Gold-set evaluation for the known-speaker voiceprint postprocessor.
 
-Runs the *shipped* ``transcriptions.known_speaker`` code path end to end against
+Runs the *shipped* ``transcriptions.known_speakers`` code path end to end against
 real material: contributor reference FLAC tracks build the centroids, the
 mastered production audio is classified segment by segment, and predictions are
 scored against a hand/track-labeled gold transcript.
@@ -34,14 +34,14 @@ from evals.speaker_reports import (  # noqa: E402
     admit_report_output,
     publish_report,
 )
-from transcriptions.known_speaker import (  # noqa: E402
-    KnownSpeakerConfig,
-    PyannoteEmbeddingBackend,
-    ReferenceAudio,
+from transcriptions.known_speakers.config import KnownSpeakerConfig  # noqa: E402
+from transcriptions.known_speakers.embedding_backend import PyannoteEmbeddingBackend  # noqa: E402
+from transcriptions.known_speakers.postprocess import run_known_speaker_postprocess  # noqa: E402
+from transcriptions.known_speakers.samples import (  # noqa: E402
     decode_mono_16k,
     extract_reference_windows,
-    run_known_speaker_postprocess,
 )
+from transcriptions.known_speakers.voiceprints import ReferenceAudio  # noqa: E402
 from transcriptions.types import TranscriptionResult, TranscriptionSegment  # noqa: E402
 
 REAPER = Path.home() / "Documents/REAPER Media/pp_64"

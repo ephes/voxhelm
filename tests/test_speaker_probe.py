@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from evals import mixed_speaker_segments_probe as probe
-from transcriptions import known_speaker as ks
+from transcriptions.known_speakers import config, embedding_backend, samples
 
 
 def subwindow_args():
@@ -37,8 +37,10 @@ def test_range_admission(value):
 def test_source_extents_refuse_before_backend(monkeypatch, field):
     args = subwindow_args()
     setattr(args, field, [("Alice", 0, 3)] if field == "reference" else [(0, 3)])
-    monkeypatch.setattr(ks, "decode_mono_16k", lambda path: np.ones(32000))
-    monkeypatch.setattr(ks, "get_known_speaker_backend", lambda *a: pytest.fail("backend acquired"))
+    monkeypatch.setattr(samples, "decode_mono_16k", lambda path: np.ones(32000))
+    monkeypatch.setattr(
+        embedding_backend, "get_known_speaker_backend", lambda *a: pytest.fail("backend acquired")
+    )
     with pytest.raises(ValueError, match="source interval"):
         probe.run_subwindow(args)
 
@@ -52,13 +54,13 @@ def test_exact_end_and_short_segment_keep_padding(monkeypatch):
             calls.append(len(samples))
             return [1.0, 0.0]
 
-    monkeypatch.setattr(ks, "decode_mono_16k", lambda path: np.ones(32000))
-    monkeypatch.setattr(ks, "get_known_speaker_backend", lambda *a: Backend())
+    monkeypatch.setattr(samples, "decode_mono_16k", lambda path: np.ones(32000))
+    monkeypatch.setattr(embedding_backend, "get_known_speaker_backend", lambda *a: Backend())
     reports = []
     monkeypatch.setattr(probe, "write_report", lambda report, out, **kw: reports.append(report))
     probe.run_subwindow(args)
     assert reports[0]["whole_segments"][0]["end"] == 0.1
-    assert calls[1] >= int(ks.KnownSpeakerConfig().min_segment_duration * 16000)
+    assert calls[1] >= int(config.KnownSpeakerConfig().min_segment_duration * 16000)
     assert [(r["start"], r["end"]) for r in next(iter(reports[0]["windows"].values()))] == [
         (0, 1),
         (0.5, 1.5),
@@ -76,8 +78,12 @@ def test_window_expansion_refuses_before_decode_or_backend(monkeypatch, case):
         args.window = [(1, 1e-308)]
     else:
         args.target = [(0, 2)] * 4000  # Each fits three windows; whole-run cap applies.
-    monkeypatch.setattr(ks, "decode_mono_16k", lambda *a: pytest.fail("decoded before preflight"))
-    monkeypatch.setattr(ks, "get_known_speaker_backend", lambda *a: pytest.fail("backend acquired"))
+    monkeypatch.setattr(
+        samples, "decode_mono_16k", lambda *a: pytest.fail("decoded before preflight")
+    )
+    monkeypatch.setattr(
+        embedding_backend, "get_known_speaker_backend", lambda *a: pytest.fail("backend acquired")
+    )
     with pytest.raises(ValueError, match="window expansion"):
         probe.run_subwindow(args)
 

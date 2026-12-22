@@ -22,23 +22,29 @@ from transcriptions.diarization import (
     diarize_audio,
 )
 from transcriptions.errors import ApiError
-from transcriptions.known_speaker import (
+from transcriptions.known_speakers.config import (
     ANONYMOUS_STRATEGY,
     KNOWN_SPEAKER_STRATEGY,
-    REFERENCE_MAX_FRAMES,
-    SAMPLE_RATE,
     KnownSpeakerConfig,
     KnownSpeakerConfigurationError,
-    ReferenceAudio,
-    build_speakers_artifact,
-    decode_mono_16k,
-    extract_reference_windows,
-    get_known_speaker_backend,
     known_speaker_config_from_mapping,
     resegmentation_enabled,
-    run_known_speaker_postprocess,
+)
+from transcriptions.known_speakers.embedding_backend import (
+    get_known_speaker_backend,
     speaker_models_released,
 )
+from transcriptions.known_speakers.postprocess import (
+    build_speakers_artifact,
+    run_known_speaker_postprocess,
+)
+from transcriptions.known_speakers.samples import (
+    REFERENCE_MAX_FRAMES,
+    SAMPLE_RATE,
+    decode_mono_16k,
+    extract_reference_windows,
+)
+from transcriptions.known_speakers.voiceprints import ReferenceAudio
 from transcriptions.types import TranscriptionResult
 
 LOGGER = logging.getLogger(__name__)

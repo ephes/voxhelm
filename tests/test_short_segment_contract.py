@@ -10,7 +10,10 @@ from jobs.requests import parse_known_speaker_config
 from tests.test_known_speaker import known_speaker_payload
 from tests.test_remote_workers import claim_one, known_speaker_capabilities, submit_remote_job
 from transcriptions.errors import ApiError
-from transcriptions.known_speaker import KnownSpeakerConfig, known_speaker_config_from_mapping
+from transcriptions.known_speakers.config import (
+    KnownSpeakerConfig,
+    known_speaker_config_from_mapping,
+)
 
 
 @pytest.mark.parametrize("margin", [0, 0.15, 0.3, 3])

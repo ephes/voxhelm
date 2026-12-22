@@ -33,7 +33,7 @@ from transcriptions.diarization import (
     choose_speaker_for_segment,
     normalize_speaker_turns,
 )
-from transcriptions.known_speaker import raw_turn_overlaps
+from transcriptions.known_speakers.diarization_labels import raw_turn_overlaps
 from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 # --- B17: diarization turn finite domain -------------------------------------------------

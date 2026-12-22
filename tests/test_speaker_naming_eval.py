@@ -62,7 +62,7 @@ def test_bundle_uses_production_paths_and_replays_deterministically(tmp_path, mo
         PyannoteDiarizationBackend,
         SpeakerTurn,
     )
-    from transcriptions.known_speaker import KnownSpeakerConfig
+    from transcriptions.known_speakers.config import KnownSpeakerConfig
     from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
 
     result = TranscriptionResult(
@@ -86,7 +86,7 @@ def test_bundle_uses_production_paths_and_replays_deterministically(tmp_path, mo
         return numpy.ones(48000, dtype="float32")
 
     monkeypatch.setattr("transcriptions.service.transcribe_audio", transcribe)
-    monkeypatch.setattr("transcriptions.known_speaker.decode_mono_16k", decode)
+    monkeypatch.setattr("transcriptions.known_speakers.samples.decode_mono_16k", decode)
     diarize_params = []
 
     def diarize_annotations(_backend, _path, params=None):
@@ -105,7 +105,8 @@ def test_bundle_uses_production_paths_and_replays_deterministically(tmp_path, mo
             return [1.0, 0.0]
 
     monkeypatch.setattr(
-        "transcriptions.known_speaker.get_known_speaker_backend", lambda _: Backend()
+        "transcriptions.known_speakers.embedding_backend.get_known_speaker_backend",
+        lambda _: Backend(),
     )
     (tmp_path / "episode.wav").write_bytes(b"synthetic")
     (tmp_path / "model.bin").write_bytes(b"synthetic model")

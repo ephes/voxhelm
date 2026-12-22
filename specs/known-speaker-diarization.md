@@ -403,7 +403,7 @@ whisper.cpp run (see `2026-10-12_mixed_speaker_segments.md`).
 
 ## Implementation
 
-- `transcriptions/known_speaker.py`: config, reference/centroid math,
+- `transcriptions/known_speakers/`: config, reference/centroid math,
   classification, accept policy, mixed-segment veto, sidecar artifact, pyannote
   embedding backend
   (lazy, behind `KnownSpeakerEmbeddingBackendProtocol`).

@@ -73,9 +73,29 @@ One function-level import remains on purpose: `jobs.staging` calls the expiry cl
 | `backends/` | one module per engine; `whisper_json` is the payload mlx-whisper and WhisperKit share |
 | `routing` | which backends a request runs on, in order, and with which model |
 | `service` | `transcribe_audio`: admission, fallback, sanitizing |
-| `resident_models` | models kept loaded, reloaded when their files change |
+| `resident_models` | models kept loaded, reloaded when their files change; helps a failed call let go of them |
 | `cancellation` | interrupts a child process or an HTTP exchange when the caller goes away; also used by the worker's API client |
 | `languages` | which languages Parakeet and Cohere support |
+
+## The known-speaker code after step 6
+
+`transcriptions/known_speakers/`, in the order a job runs through it:
+
+| Module | Responsibility |
+|---|---|
+| `config` | strategies, thresholds and their checks, errors |
+| `samples` | ffmpeg to mono samples, and slices of them |
+| `embedding_backend` | the pyannote model: loading and releasing |
+| `voiceprints` | embeddings and centroids: whose voice is closest |
+| `speaker_track`, `recut` | who speaks when, and segments cut where that changes |
+| `diarization_labels` | which known speaker an anonymous label stands for |
+| `classification` | the speaker of each segment, or uncertain |
+| `episode_voiceprints` | second pass over uncertain short cues |
+| `segments`, `postprocess` | the sidecar's records; the whole pass and its summary |
+
+`samples` keeps its own decoder process instead of `audio_decode.run_audio_decode`: it
+decodes job audio without a diagnostic limit and drains both pipes, which was kept on
+purpose when the other decoder was written.
 
 ## Rules for the code
 

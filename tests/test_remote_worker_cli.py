@@ -327,7 +327,8 @@ def test_process_claim_uploads_known_speaker_sidecar(
     monkeypatch.setattr("jobs.diarization_run._run_known_speaker", fake_run_known_speaker)
     releases: list[bool] = []
     monkeypatch.setattr(
-        "transcriptions.known_speaker.release_speaker_models", lambda: releases.append(True)
+        "transcriptions.known_speakers.embedding_backend.release_speaker_models",
+        lambda: releases.append(True),
     )
     claim = base_claim()
     claim["output"] = {

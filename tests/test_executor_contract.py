@@ -27,7 +27,7 @@ from tests.test_jobs import configure_task_backend
 from tests.test_remote_workers import enable_remote_workers, producer_headers, stage_upload
 from transcriptions.backends.whispercpp import WhisperCppBackend
 from transcriptions.diarization import PyannoteDiarizationBackend, SpeakerTurn
-from transcriptions.known_speaker import PyannoteEmbeddingBackend
+from transcriptions.known_speakers.embedding_backend import PyannoteEmbeddingBackend
 from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
 
 EPISODE_URL = "https://media.example.com/episode.wav"

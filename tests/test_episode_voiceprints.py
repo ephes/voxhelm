@@ -8,18 +8,19 @@ import pytest
 
 from lane_scheduler import InferenceCancelled
 from transcriptions.diarization import SpeakerTurn
-from transcriptions.known_speaker import (
-    EPISODE_VOICEPRINT_REASON,
-    KnownSpeakerConfig,
-    KnownSpeakerSegment,
-    MixedWindow,
-    ReferenceAudio,
-    SpeakerCandidate,
-    apply_episode_voiceprints,
+from transcriptions.known_speakers.config import KnownSpeakerConfig
+from transcriptions.known_speakers.episode_voiceprints import apply_episode_voiceprints
+from transcriptions.known_speakers.postprocess import (
     build_speakers_artifact,
     run_known_speaker_postprocess,
-    tile_to_min_duration,
 )
+from transcriptions.known_speakers.samples import tile_to_min_duration
+from transcriptions.known_speakers.segments import (
+    EPISODE_VOICEPRINT_REASON,
+    KnownSpeakerSegment,
+    MixedWindow,
+)
+from transcriptions.known_speakers.voiceprints import ReferenceAudio, SpeakerCandidate
 from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 
@@ -168,7 +169,9 @@ def test_mixed_veto_rechecks_episode_winner(monkeypatch):
         assert set(kwargs["centroids"]) == {"A", "B"}
         return [MixedWindow(30, 31.5, "A", 0.9, 0.8)]
 
-    monkeypatch.setattr("transcriptions.known_speaker.find_mixed_windows", veto)
+    monkeypatch.setattr(
+        "transcriptions.known_speakers.episode_voiceprints.find_mixed_windows", veto
+    )
     updated, _ = apply(original, turns, audio)
     assert updated[-1].speaker is None
     assert updated[-1].speaker_uncertain_reason == "mixed_speakers"
@@ -244,7 +247,7 @@ def test_integrated_pass_counts_and_zero_preserves_existing_summary():
 
 def test_guest_voice_relabels_host_label_and_serializes_overlap():
     from evals.speaker_naming_eval import published_names
-    from transcriptions.known_speaker import KnownSpeakerOutcome
+    from transcriptions.known_speakers.postprocess import KnownSpeakerOutcome
 
     original, turns, audio = episode(guest=True, short_identity=3)
     updated, skipped = apply(original, turns, audio)
@@ -277,7 +280,7 @@ def test_guest_voice_relabels_host_label_and_serializes_overlap():
 
 @pytest.mark.parametrize("label,changed", [("Speaker 3", False), (None, True)])
 def test_guest_decision_preserves_absent_overlap_and_does_not_invent_changes(label, changed):
-    from transcriptions.known_speaker import serialize_known_speaker_segments
+    from transcriptions.known_speakers.segments import serialize_known_speaker_segments
 
     original, turns, audio = episode(guest=True, short_identity=3, short_label=label)
     updated, _ = apply(original, turns, audio)
@@ -317,9 +320,9 @@ def test_small_unresolved_label_does_not_disable_pass():
 def test_episode_profile_selection_is_bounded_and_uses_margin_for_known_length_for_guest(
     monkeypatch,
 ):
-    from transcriptions.known_speaker import build_episode_centroids
+    from transcriptions.known_speakers.episode_voiceprints import build_episode_centroids
 
-    monkeypatch.setattr("transcriptions.known_speaker.EPISODE_MAX_SEGMENTS", 5)
+    monkeypatch.setattr("transcriptions.known_speakers.episode_voiceprints.EPISODE_MAX_SEGMENTS", 5)
     original, turns, audio = episode(guest=True)
     # A low-margin contaminated known cue must lose to the five clean A cues.
     # A shorter contaminated guest cue must lose to the five 6-second guest cues.

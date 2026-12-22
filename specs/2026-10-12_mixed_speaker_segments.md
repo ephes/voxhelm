@@ -49,7 +49,7 @@ segments.
   without any turn exist.
 - Raw turns are not persisted by either execution path
   (`jobs/diarization_run.py`); only the per-segment label reaches the sidecar.
-- `transcriptions/known_speaker.py::classify_segments` embeds the audio of the
+- `transcriptions/known_speakers/classification.py::classify_segments` embeds the audio of the
   whole segment once and classifies that single embedding. `is_confident`
   looks only at duration, top similarity and margin. Whether the raw pyannote
   turns show more than one speaker inside the segment is not considered; only
@@ -224,7 +224,7 @@ For both: record the reason and the evidence in the sidecar segment as new
 optional fields (version stays 1, fields are additive) and report
 `mixed_segment_count` in the summary.
 
-**1b as implemented.** `find_mixed_windows` in `transcriptions/known_speaker.py`
+**1b as implemented.** `find_mixed_windows` in `transcriptions/known_speakers/classification.py`
 checks every segment that would be auto-accepted: 1.5 s windows, 0.75 s hop,
 plus a window aligned to the segment end. A window that names a different top
 speaker with margin >= 0.15 and top similarity >= 0.30 vetoes the segment. The
@@ -565,7 +565,7 @@ acceptance policy and was not tuned. Text stays lowercase and unpunctuated.
 
 The prototype is now `build_speaker_track`, `track_turns`, `resegment_result`
 and the track acceptance in `classify_segments`
-(`transcriptions/known_speaker.py`); the contract is in
+(`transcriptions/known_speakers/`); the contract is in
 `known-speaker-diarization.md`, "Re-cut at speaker changes". Word timings come
 from `TranscribeParams.word_timestamps` (whisper.cpp `-ojf -p 1`). Run with the
 worker dependencies on the `-p 1` transcripts, veto and turn corroboration on:

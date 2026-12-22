@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 from stat import S_ISREG
@@ -59,3 +60,16 @@ class ResidentModels:
         self._loaded[configured] = (generation, model)
         _LOGGER.info("%s model loaded seconds=%.1f", self.label.lower(), monotonic() - started)
         return model
+
+
+def clear_exception_frames(exc: BaseException) -> None:
+    """Drop the locals of the frames in ``exc``'s traceback and its chain."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [exc]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        traceback.clear_frames(current.__traceback__)
+        pending.extend((current.__cause__, current.__context__))

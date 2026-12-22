@@ -196,8 +196,7 @@ lane admission; the worker runs one job at a time (`concurrency=1`), which
 does not coordinate with other inference on the same host (on `studio` the
 control plane, the Wyoming sidecar and the local jobs share the GPU). The
 worker therefore admits the STT call through `admit_local_inference` on the
-non-interactive lane, as the embedding step already does
-(`embed_under_inference_lane`). On hosts that share the scheduler directory
+non-interactive lane. On hosts that share the scheduler directory
 with the control plane this serializes against it; on `atlas` it is the
 only user.
 

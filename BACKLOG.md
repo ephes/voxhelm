@@ -212,11 +212,11 @@ clean contributor reference material are the preferred follow-up direction.
 - [x] Add a non-default known-speaker postprocessor behind an explicit request flag. It should classify mastered
   transcript segment windows against contributor reference embeddings, preserve anonymous pyannote labels as
   fallback/debug metadata, and emit candidates, margins, confidence, and uncertainty flags. Done in `d6429fb`
-  (`transcriptions/known_speaker.py`, `diarization.strategy=pyannote_known_speaker`, see
+  (`transcriptions/known_speakers/`, `diarization.strategy=pyannote_known_speaker`, see
   `specs/known-speaker-diarization.md`).
 - [x] Keep `pyannote/wespeaker-voxceleb-resnet34-LM` as the first known-speaker embedding model candidate based on
   the 2026-05-27 research spike; keep `pyannote/embedding` as a possible high-precision/lower-coverage alternative.
-  It is `DEFAULT_KNOWN_SPEAKER_EMBEDDING_MODEL` in `transcriptions/known_speaker.py` (`d6429fb`).
+  It is `DEFAULT_KNOWN_SPEAKER_EMBEDDING_MODEL` in `transcriptions/known_speakers/config.py` (`d6429fb`).
 - [x] Document required Hugging Face access for the configured pyannote model and gated dependencies (README
   "Speaker diarization"):
   - `pyannote/speaker-diarization-3.1`

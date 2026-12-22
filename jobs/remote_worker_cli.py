@@ -50,7 +50,6 @@ from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
 from transcriptions.backends.cohere import (
     COHERE_BACKEND_NAME,
     check_cohere_model_dir,
-    clear_exception_frames,
     release_cohere_models,
 )
 from transcriptions.backends.parakeet import PARAKEET_BACKEND_NAME, resolve_parakeet_runtime
@@ -60,13 +59,14 @@ from transcriptions.backends.whispercpp import (
 )
 from transcriptions.cancellation import run_cancellable_request
 from transcriptions.chapter_windows import ChapterMarkError, parse_chapter_marks
-from transcriptions.known_speaker import KNOWN_SPEAKER_STRATEGY, KnownSpeakerConfig
+from transcriptions.known_speakers.config import KNOWN_SPEAKER_STRATEGY, KnownSpeakerConfig
 from transcriptions.profiles import (
     ProfileTranscription,
     available_profile_names,
     get_transcription_profile,
     run_profile_transcription,
 )
+from transcriptions.resident_models import clear_exception_frames
 from transcriptions.routing import build_backend_service, resolve_model_name_for_backend
 from transcriptions.sanitizer import sanitize_result
 from transcriptions.types import BackendUnavailableError, TranscribeParams, TranscriptionResult

@@ -39,7 +39,7 @@ from jobs.staging import release_staged_media_claims_for_job
 from jobs.transcript_outputs import DEFAULT_TRANSCRIPT_FORMATS
 from transcriptions.backends.cohere import COHERE_BACKEND_NAME
 from transcriptions.errors import ApiError
-from transcriptions.known_speaker import (
+from transcriptions.known_speakers.config import (
     ANONYMOUS_STRATEGY,
     KNOWN_SPEAKER_STRATEGY,
     KnownSpeakerConfig,

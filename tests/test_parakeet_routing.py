@@ -17,7 +17,8 @@ from tests.test_remote_workers import claim_one, known_speaker_capabilities, sub
 from transcriptions.backends.mlx import MlxWhisperBackend
 from transcriptions.backends.parakeet import ParakeetBackend, normalize_parakeet_payload
 from transcriptions.backends.whispercpp import WhisperCppBackend
-from transcriptions.known_speaker import KnownSpeakerConfig, run_known_speaker_postprocess
+from transcriptions.known_speakers.config import KnownSpeakerConfig
+from transcriptions.known_speakers.postprocess import run_known_speaker_postprocess
 from transcriptions.routing import build_backend_service, get_backend_services_for_params
 from transcriptions.service import transcribe_audio
 from transcriptions.types import (

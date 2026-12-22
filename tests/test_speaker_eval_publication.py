@@ -36,7 +36,7 @@ def capture(tmp_path, monkeypatch):
         lambda *a, **k: {"regular": [SpeakerTurn(0, 1, "a")], "exclusive": []},
     )
     monkeypatch.setattr(
-        "transcriptions.known_speaker.decode_mono_16k",
+        "transcriptions.known_speakers.samples.decode_mono_16k",
         lambda *a, **k: np.ones(16000, dtype=np.float32),
     )
     return manifest, tmp_path / "bundle"
@@ -59,7 +59,7 @@ def test_bundle_failure_never_publishes_and_retry_succeeds(capture, monkeypatch,
                     fail()
                 return np.ones(16000, dtype=np.float32)
 
-            patch.setattr("transcriptions.known_speaker.decode_mono_16k", decode)
+            patch.setattr("transcriptions.known_speakers.samples.decode_mono_16k", decode)
         else:
             patch.setattr(ev, "write_json", fail)
         with pytest.raises(RuntimeError):
@@ -108,7 +108,7 @@ def test_unchanged_identity_and_postprocess_variants_reuse(capture):
 def test_long_job_audio_refuses_before_asr(capture, monkeypatch):
     from evals.speaker_inputs import MAX_AUDIO_SECONDS
     from transcriptions.diarization import PYANNOTE_MAX_FRAMES
-    from transcriptions.known_speaker import KnownSpeakerError
+    from transcriptions.known_speakers.config import KnownSpeakerError
 
     manifest, destination = capture
     assert MAX_AUDIO_SECONDS * 16000 == PYANNOTE_MAX_FRAMES
@@ -122,7 +122,7 @@ def test_long_job_audio_refuses_before_asr(capture, monkeypatch):
         allowances.append(kwargs.get("max_frames"))
         raise KnownSpeakerError("over the decoded frame limit")
 
-    monkeypatch.setattr("transcriptions.known_speaker.decode_mono_16k", decode)
+    monkeypatch.setattr("transcriptions.known_speakers.samples.decode_mono_16k", decode)
     monkeypatch.setattr(
         "transcriptions.service.transcribe_audio", lambda *a, **k: pytest.fail("ASR started")
     )
@@ -142,7 +142,7 @@ def test_capture_code_identity_excludes_postprocess_and_covers_capture_imports(c
     ev.create_bundle(manifest, destination)
     identity = ev.read_json(destination / "bundle.json")["identity"]
     # Old/new postprocessing code must be able to replay the same frozen bundles.
-    assert "known_speaker.py" not in identity["code"]
+    assert not any("known_speaker" in name for name in identity["code"])
     assert set(identity["code"]) == set(CAPTURE_CODE)
     package = Path(ev.__file__).resolve().parent.parent / "transcriptions"
     pending, seen = ["service.py", "diarization.py"], set()
@@ -272,7 +272,7 @@ def test_frozen_sample_replacement_refuses_before_embedding(capture, monkeypatch
     ev.create_bundle(manifest, destination)
     np.save(destination / "audio.npy", np.zeros(16000, dtype=np.float32))
     monkeypatch.setattr(
-        "transcriptions.known_speaker.get_known_speaker_backend",
+        "transcriptions.known_speakers.embedding_backend.get_known_speaker_backend",
         lambda *a: pytest.fail("changed frozen samples reached embedding"),
     )
     with pytest.raises(ValueError, match="bundle"):

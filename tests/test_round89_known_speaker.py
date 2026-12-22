@@ -7,15 +7,14 @@ import pytest
 
 from jobs.requests import parse_known_speaker_config, parse_known_speakers
 from transcriptions.errors import ApiError
-from transcriptions.known_speaker import (
+from transcriptions.known_speakers.config import (
     KNOWN_SPEAKER_NUMBER_OPTIONS,
     KnownSpeakerConfig,
     KnownSpeakerConfigurationError,
-    ReferenceAudio,
-    build_speaker_centroids,
     known_speaker_config_from_mapping,
-    run_known_speaker_postprocess,
 )
+from transcriptions.known_speakers.postprocess import run_known_speaker_postprocess
+from transcriptions.known_speakers.voiceprints import ReferenceAudio, build_speaker_centroids
 from transcriptions.types import TranscriptionResult
 
 
@@ -160,16 +159,16 @@ def test_cancellation_stops_between_embedding_units(phase, stop_at):
 
 
 def test_long_track_widens_hop_within_budget(monkeypatch):
-    import transcriptions.known_speaker as module
+    from transcriptions.known_speakers import speaker_track
 
     # A small operation budget stands in for a multi-hour episode.
-    monkeypatch.setattr(module, "MAX_TRACK_FRAMES", 5, raising=False)
+    monkeypatch.setattr(speaker_track, "MAX_TRACK_FRAMES", 5, raising=False)
     backend = Backend()
     config = KnownSpeakerConfig(mixed_window_duration=0.5, resegment_hop=0.25)
     audio = numpy.zeros(10 * 16000)
-    hop = module.speaker_track_hop(audio, config)
+    hop = speaker_track.speaker_track_hop(audio, config)
     assert hop == pytest.approx((10 - 0.5) / 4)
-    frames = module.build_speaker_track(
+    frames = speaker_track.build_speaker_track(
         job_audio_samples=audio,
         centroids={"Alex": [1, 0]},
         config=config,
@@ -180,15 +179,15 @@ def test_long_track_widens_hop_within_budget(monkeypatch):
 
 
 def test_track_budget_exact_boundary(monkeypatch):
-    import transcriptions.known_speaker as module
+    from transcriptions.known_speakers import speaker_track
 
     # Small operation budget makes the exact admitted/widened boundary observable.
-    monkeypatch.setattr(module, "MAX_TRACK_FRAMES", 3, raising=False)
+    monkeypatch.setattr(speaker_track, "MAX_TRACK_FRAMES", 3, raising=False)
     backend = Backend()
     config = KnownSpeakerConfig(mixed_window_duration=0.5, resegment_hop=0.25)
     audio = numpy.zeros(16000)
-    assert module.speaker_track_hop(audio, config) == 0.25
-    frames = module.build_speaker_track(
+    assert speaker_track.speaker_track_hop(audio, config) == 0.25
+    frames = speaker_track.build_speaker_track(
         job_audio_samples=audio,
         centroids={"Alex": [1, 0]},
         config=config,
@@ -196,8 +195,8 @@ def test_track_budget_exact_boundary(monkeypatch):
     )
     assert len(frames) == backend.calls == 3
     longer = numpy.zeros(20000)
-    assert module.speaker_track_hop(longer, config) > 0.25
-    frames = module.build_speaker_track(
+    assert speaker_track.speaker_track_hop(longer, config) > 0.25
+    frames = speaker_track.build_speaker_track(
         job_audio_samples=longer,
         centroids={"Alex": [1, 0]},
         config=config,
@@ -208,10 +207,10 @@ def test_track_budget_exact_boundary(monkeypatch):
 
 
 def test_postprocess_records_widened_track_hop(monkeypatch):
-    import transcriptions.known_speaker as module
+    from transcriptions.known_speakers import speaker_track
     from transcriptions.types import TranscriptionSegment, TranscriptionWord
 
-    monkeypatch.setattr(module, "MAX_TRACK_FRAMES", 4, raising=False)
+    monkeypatch.setattr(speaker_track, "MAX_TRACK_FRAMES", 4, raising=False)
     words = (
         TranscriptionWord(start=0.0, end=1.0, text="hello"),
         TranscriptionWord(start=1.0, end=2.0, text="there"),
@@ -230,7 +229,7 @@ def test_postprocess_records_widened_track_hop(monkeypatch):
 
 
 def _count_algorithm_lines(function):
-    """Deterministic work counter; includes local helpers in the same module."""
+    """Deterministic work counter; includes local helpers in the same known_speaker."""
     import sys
 
     count = 0
@@ -258,7 +257,7 @@ def _count_algorithm_lines(function):
 
 def test_piece_fold_linear_work_and_word_identity():
     from transcriptions.diarization import SpeakerTurn
-    from transcriptions.known_speaker import split_segment_at_turns
+    from transcriptions.known_speakers.recut import split_segment_at_turns
     from transcriptions.types import TranscriptionSegment, TranscriptionWord
 
     count = 2000
@@ -294,7 +293,7 @@ def test_overlap_resolver_small_oracle():
     import random
 
     from transcriptions.diarization import SpeakerTurn
-    from transcriptions.known_speaker import resolve_overlapping_turns
+    from transcriptions.known_speakers.recut import resolve_overlapping_turns
 
     rng = random.Random(89)
     for _ in range(100):
@@ -311,7 +310,7 @@ def test_overlap_resolver_small_oracle():
 
 def test_overlap_resolver_nested_work_bound():
     from transcriptions.diarization import SpeakerTurn
-    from transcriptions.known_speaker import resolve_overlapping_turns
+    from transcriptions.known_speakers.recut import resolve_overlapping_turns
 
     count = 2000
     turns = [SpeakerTurn(start=i, end=2 * count - i, speaker=str(i)) for i in range(count)]
@@ -322,7 +321,7 @@ def test_overlap_resolver_nested_work_bound():
 
 def test_unmapped_overlay_work_bound():
     from transcriptions.diarization import SpeakerTurn
-    from transcriptions.known_speaker import overlay_unmapped_turns
+    from transcriptions.known_speakers.recut import overlay_unmapped_turns
 
     count = 2000
     turns = [SpeakerTurn(start=i * 3, end=i * 3 + 3, speaker="known") for i in range(count)]
@@ -337,7 +336,7 @@ def test_piece_fold_matches_small_range_oracle():
     import random
 
     from transcriptions.diarization import SpeakerTurn
-    from transcriptions.known_speaker import split_segment_at_turns
+    from transcriptions.known_speakers.recut import split_segment_at_turns
     from transcriptions.types import TranscriptionSegment, TranscriptionWord
 
     rng = random.Random(89)
