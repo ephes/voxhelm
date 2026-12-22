@@ -34,8 +34,10 @@
 # - "/" and a unit from PER_UNITS after a numbered unit, an EUR amount or "°C" is
 #   "pro" ("10 m/s"). m², l, mg, kW, Mbit and "ct" before "/kWh" are units too.
 # - "S." is "Seite" only as a capital before a number.
-# - The second date of "am 5. und 6. Mai" or "vom 5. bis 6. Mai" takes the
-#   article or preposition of the first.
+# - The later ordinals of "am 5. und 6. Mai", "im 19. und 20. Jahrhundert" or
+#   "im 1., 2. und 3. Quartal" take the article or preposition of the first.
+# - "des", "einer", "zur", "beim" and "in der" (or another preposition) are ordinal
+#   prefixes for "-en" ("des 20. Jahrhunderts", "in der 2. Hälfte"), "jedes" for "-e".
 from __future__ import annotations
 
 import re
@@ -231,12 +233,38 @@ NAMED_DATE = (
     r"(?:\s+(?P<year>20\d{2})|(?=\s+(?P<literal_year>\d{4})(?!\w)))?(?!\w)"
 )
 NAMED_DATE_RE = re.compile(rf"(?i){NAMED_DATE}")
-# The first half of "am 5. und 6. Mai" or "vom 5. Mai bis 6. Juni", up to the
-# second day.
-PRECEDING_DAY_RE = re.compile(
-    r"(?i)\b(am|der|die|das|den|zum|vom|dem|jeden)\s+"
-    rf"\d{{1,2}}\.(?:\s*(?:{MONTHS})(?:\s+\d{{4}})?)?\s+(?:und|oder|bis)\s+$"
+# "der" is a dative or genitive after these. Not "während" and "seit": they are also
+# conjunctions ("während der 2. Weltkrieg tobte").
+DER_PREPOSITIONS = (
+    "ab|an|auf|aus|außerhalb|bei|hinter|in|innerhalb|mit|nach|neben|trotz|über|unter|"
+    "von|vor|wegen|zu|zwischen"
 )
+# Longer prefixes first.
+ORDINAL_PREFIX = (
+    rf"(?:(?:{DER_PREPOSITIONS})\s+der|am|im|beim|zum|zur|vom|dem|den|der|des|die|das|"
+    r"einer|einen|einem|eine|jeden|jedem|jedes|jeder|jede)"
+)
+# Everything before a later ordinal of "am 5. und 6. Mai", "vom 5. Mai bis 6. Juni" or
+# "im 1., 2. und 3. Quartal", from the prefix of the first.
+PRECEDING_ORDINALS_RE = re.compile(
+    rf"(?i)\b(?P<prefix>{ORDINAL_PREFIX})\s+"
+    rf"(?:\d{{1,6}}\.(?:\s*(?:{MONTHS})(?:\s+\d{{4}})?)?(?:,|\s+(?:und|oder|bis))\s+)+$"
+)
+
+
+def _ordinal_with_prefix(number: int, prefix: str) -> str:
+    """Inflect an ordinal for the lowercase words before it."""
+    if prefix in {"der", "die", "das", "eine", "jede", "jeder", "jedes"}:
+        return ordinal_weak(number)
+    return ordinal_dative(number) if prefix else ordinal_to_words(number)
+
+
+def _list_prefix(match: re.Match[str]) -> str:
+    """The prefix of the first ordinal when this one continues its list."""
+    # Lists are short; looking back over a whole long text would be quadratic.
+    start = max(0, match.start() - 200)
+    preceding = PRECEDING_ORDINALS_RE.search(match.string, start, match.start())
+    return " ".join(preceding.group("prefix").lower().split()) if preceding else ""
 
 
 def _is_calendar_date(day: int, month: int, year: str | None) -> bool:
@@ -530,21 +558,13 @@ def normalize_german_text(text: str) -> str:
 
     def replace_text_date(match: re.Match[str]) -> str:
         prefix_full = match.group("date_prefix") or ""
-        prefix = prefix_full.strip().lower()
         day = int(match.group("date_day"))
         month = match.group("month")
         year = match.group("year")
         if not _is_named_calendar_date(match):
             return match.group(0)
-        if not prefix:
-            preceding_day = PRECEDING_DAY_RE.search(match.string, 0, match.start())
-            prefix = preceding_day.group(1).lower() if preceding_day else ""
-
-        day_word = ordinal_to_words(day)
-        if prefix in {"am", "den", "zum", "dem", "vom", "bis zum", "jeden"}:
-            day_word = ordinal_dative(day)
-        elif prefix in {"der", "die", "das"} and day_word.endswith("er"):
-            day_word = day_word[:-1]
+        prefix = prefix_full.strip().lower() or _list_prefix(match)
+        day_word = _ordinal_with_prefix(day, prefix)
 
         result = f"{prefix_full}{day_word} {month}"
         if year:
@@ -568,11 +588,14 @@ def normalize_german_text(text: str) -> str:
             return replace_text_date(match)
 
         prefix_full = match.group("ordinal_prefix") or ""
-        prefix = prefix_full.strip().lower()
+        prefix = prefix_full.strip().lower() or _list_prefix(match)
         raw_number = match.group("ordinal_number")
         number = int(raw_number)
 
         following = match.string[match.end() :].lstrip()
+        if following.startswith(","):
+            # The first of a list; without a prefix nothing says how to read it.
+            return f"{prefix_full}{_ordinal_with_prefix(number, prefix)}" if prefix else match[0]
         next_word = re.match(r"\w+", following)
         before_capital = next_word is not None and next_word.group(0)[0].isupper()
         before_lowercase = next_word is not None and next_word.group(0)[0].islower()
@@ -581,7 +604,7 @@ def normalize_german_text(text: str) -> str:
             # The same pass speaks that date as a lowercase ordinal word.
             before_capital, before_lowercase = False, True
 
-        if not prefix_full:
+        if not prefix:
             if before_lowercase:
                 return ordinal_to_words(number)
             preceding = match.string[: match.start()]
@@ -599,24 +622,7 @@ def normalize_german_text(text: str) -> str:
             and next_word.group(0).lower() in SENTENCE_STARTERS
         )
 
-        if prefix.startswith("nach ") or prefix in {
-            "am",
-            "im",
-            "zum",
-            "vom",
-            "dem",
-            "den",
-            "einen",
-            "einem",
-            "jeden",
-            "jedem",
-        }:
-            word = ordinal_dative(number)
-        elif prefix in {"der", "die", "das", "eine", "einer", "jede", "jeder"}:
-            word = ordinal_weak(number)
-        else:
-            word = ordinal_to_words(number)
-
+        word = _ordinal_with_prefix(number, prefix)
         return f"{prefix_full}{word}{'.' if keep_stop else ''}"
 
     text = DEGREE_QUANTITY_RE.sub(replace_degree, text)
@@ -636,14 +642,13 @@ def normalize_german_text(text: str) -> str:
     )
     text = re.sub(
         r"(?i)(?<!\w)(?<!\d[.:])(?:"
-        r"(?P<date_prefix>am\s+|der\s+|die\s+|das\s+|den\s+|zum\s+|vom\s+|dem\s+|bis\s+zum\s+|jeden\s+)?"
+        r"(?P<date_prefix>am\s+|der\s+|des\s+|die\s+|das\s+|den\s+|zum\s+|vom\s+|dem\s+|"
+        r"bis\s+zum\s+|jeden\s+)?"
         + NAMED_DATE
-        + r"|(?P<ordinal_prefix>am\s+|im\s+|zum\s+|vom\s+|dem\s+|den\s+|der\s+|die\s+|das\s+|"
-        r"eine\s+|einer\s+|einen\s+|einem\s+|jeden\s+|jedem\s+|jede\s+|jeder\s+|"
-        r"nach\s+der\s+(?:gefühlt\s+)?)?"
+        + rf"|(?P<ordinal_prefix>nach\s+der\s+gefühlt\s+|{ORDINAL_PREFIX}\s+)?"
         # An ordinal prefix such as "im" can begin before a named date.
         rf"(?!\d{{1,2}}\.\s*(?:{MONTHS})(?!\w))"
-        r"(?P<ordinal_number>\d{1,6})\.(?=\s+\w|$))",
+        r"(?P<ordinal_number>\d{1,6})\.(?=\s+\w|$|,\s+\d{1,6}\.(?:[\s,]|$)))",
         replace_text_date_or_ordinal,
         text,
     )

@@ -353,8 +353,10 @@ with spaces is `pro` only before `s`, `sec`, `s²`, `min`, `h` and `kWh`
 unit whose first part is not a known unit (`5 Gbit/s`). Ambiguous spellings stay
 literal: `2 KW` (calendar weeks), `5 L` (a size) and `0,5 ct` (carats; `ct` is
 `Cent` only in `ct/kWh`). `S.` reads as `Seite` only as a capital before a number.
-In `am 5. und 6. Mai` or `vom 30. Mai bis 2. Juni` the second date is inflected
-like the first.
+In `am 5. und 6. Mai`, `vom 30. Mai bis 2. Juni`, `im 19. und 20. Jahrhundert` or
+`im 1., 2. und 3. Quartal` the later ordinals are inflected like the first. `des`,
+`einer`, `zur`, `beim` and a preposition with `der` (`in der 2. Hälfte`) give the
+ending `-en`, but not `seit der` and `während der`, which can also start a clause.
 Cardinal labels such as `Kapitel 2.` become `Kapitel zwei.` and keep their
 sentence punctuation without reserving internal marker text; literal input such
 as `__GODE_CARDINAL_DOT__` and its surrounding whitespace survives unchanged.

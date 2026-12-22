@@ -119,6 +119,48 @@ def test_ordinal_before_named_date(text: str, expected: str) -> None:
     assert normalize_german_text(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # The later ordinals of a list are inflected like the first.
+        ("Im 19. und 20. Jahrhundert.", "Im neunzehnten und zwanzigsten Jahrhundert."),
+        ("Vom 18. bis 20. Jahrhundert.", "Vom achtzehnten bis zwanzigsten Jahrhundert."),
+        ("Die 1. und 2. Bundesliga.", "Die erste und zweite Bundesliga."),
+        ("In der 5. oder 6. Woche.", "In der fünften oder sechsten Woche."),
+        ("Am 3. und 4. Danach nicht.", "Am dritten und vierten. Danach nicht."),
+        ("Im 1., 2. und 3. Quartal.", "Im ersten, zweiten und dritten Quartal."),
+        ("Am 5., 6. und 7. Mai.", "Am fünften, sechsten und siebten Mai."),
+        # Genitive and dative.
+        ("Mitte des 20. Jahrhunderts.", "Mitte des zwanzigsten Jahrhunderts."),
+        ("Am Abend des 24. Dezember.", "Am Abend des vierundzwanzigsten Dezember."),
+        ("In der 2. Hälfte.", "In der zweiten Hälfte."),
+        (
+            "Im 1., 2., 3. und 4. Quartal.",
+            "Im ersten, zweiten, dritten und vierten Quartal.",
+        ),
+        ("Ab der 3. Klasse.", "Ab der dritten Klasse."),
+        ("Seit der 2. Weltkrieg vorbei ist.", "Seit der zweite Weltkrieg vorbei ist."),
+        ("Von der 1. bis zur 4. Klasse.", "Von der ersten bis zur vierten Klasse."),
+        ("Beim 3. Versuch.", "Beim dritten Versuch."),
+        ("Mit einer 2. Impfung.", "Mit einer zweiten Impfung."),
+        ("Jedes 3. Kind.", "Jedes dritte Kind."),
+        ("Die Punkte 1., 2. und 3. gelten.", "Die Punkte 1., zweiter und dritter gelten."),
+        # Unchanged: nominative, "während" as a conjunction, a list that is none.
+        ("Der 2. Weltkrieg.", "Der zweite Weltkrieg."),
+        ("Während der 2. Weltkrieg tobte.", "Während der zweite Weltkrieg tobte."),
+        ("Die 3. Auflage.", "Die dritte Auflage."),
+        ("Jeder 3. Deutsche.", "Jeder dritte Deutsche."),
+        ("Platz 1. und 2. Danach nichts.", "Platz erster und zwei. Danach nichts."),
+        (
+            "Am 3. Mai. Er wurde 80. Seine Frau auch.",
+            "Am dritten Mai. Er wurde achtzig. Seine Frau auch.",
+        ),
+    ],
+)
+def test_ordinals_take_the_case_of_their_article(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected
+
+
 @pytest.mark.parametrize("text", ["Am 3.4.1990.", "Am 3.4.3000."])
 def test_glued_non_20xx_years_are_not_expanded(text: str) -> None:
     # The numeric date rule only accepts a directly attached 20xx year.

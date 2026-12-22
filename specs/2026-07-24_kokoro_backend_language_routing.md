@@ -196,8 +196,12 @@ One new backend, one routing layer, minimal surgery elsewhere:
     `Mrd.` are singular only for a plain one (`1,0 Mio.` stays plural).
   - Units whose other spelling has its own meaning (`g`, `m`, `m3`, `mA`,
     `mHz`, `v. Chr.`) are matched case-sensitively (2026-12), so `5G`, `100M` and
-    `500 v. Chr.` stay literal. `S.` is a page only before a number. The second
-    date of a pair ("am 5. und 6. Mai") takes the prefix of the first.
+    `500 v. Chr.` stay literal. `S.` is a page only before a number. The later
+    ordinals of a list ("am 5. und 6. Mai", "im 1., 2. und 3. Quartal") take
+    the prefix of the first. "des", "einer", "zur", "beim" and a preposition
+    with "der" are prefixes for "-en"; "während der" and "seit der" are not,
+    because both words are also conjunctions ("seit der 2. Weltkrieg vorbei
+    ist"), so "seit der 3. Klasse" keeps "dritte" (accepted limit).
   - A numbered unit, an EUR amount or a temperature in °C followed by `/` and
     an entry of `PER_UNITS` is read with "pro" (2026-12): `10 m/s`,
     `9,81 m/s²`, `100 kWh/(m²a)`, `5 m³/h`, `0,30 EUR/kWh`, `30 °C/min`. `CO2`
