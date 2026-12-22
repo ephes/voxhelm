@@ -198,12 +198,21 @@ One new backend, one routing layer, minimal surgery elsewhere:
     `mHz`, `v. Chr.`) are matched case-sensitively (2026-12), so `5G`, `100M` and
     `500 v. Chr.` stay literal. `S.` is a page only before a number. The second
     date of a pair ("am 5. und 6. Mai") takes the prefix of the first.
-  - A numbered unit followed directly by `/` and an entry of `PER_UNITS` is
-    read with "pro" (2026-12): `10 m/s`, `9,81 m/s²`, `100 kWh/(m²a)`,
-    `5 m³/h`. Any other slash is kept, also one with spaces around it, and the
-    text after it goes through the usual rules (`230 V/50 Hz` becomes
+  - A numbered unit, an EUR amount or a temperature in °C followed by `/` and
+    an entry of `PER_UNITS` is read with "pro" (2026-12): `10 m/s`,
+    `9,81 m/s²`, `100 kWh/(m²a)`, `5 m³/h`, `0,30 EUR/kWh`, `30 °C/min`. `CO2`
+    may stand before the slash (`120 g CO2/km`). Any other slash is kept, and
+    the text after it goes through the usual rules (`230 V/50 Hz` becomes
     `zweihundertdreißig Volt/fünfzig Hertz`). `100 km` is a divisor only after
-    an energy (`15 kWh/100 km`), because `50 km/100 km` lists two distances.
+    an energy or liters (`15 kWh/100 km`, `5 l/100 km`), because
+    `50 km/100 km` lists two distances.
+  - A slash with one space on each side is "pro" only before `s`, `sec`, `s²`,
+    `min`, `h` and `kWh` (`10 m / s`), since it often separates items
+    (`80 kg / m`). It is kept where the divisor labels a value (`10 m / h 5 m`)
+    or, except for `h` and `kWh`, is followed by a full stop and more text,
+    where `s.` and `min.` can be abbreviations (`10 m / s. Abb. 3`).
+  - Ambiguous units stay literal: `KW` (calendar week), `L` (size) and `ct`
+    (carat) other than in `ct/kWh`.
   - Cardinal labels (`Kapitel 2.`, `Seite 4.`, etc.) emit their spoken number
     and dot directly; subsequent ordinal rules cannot match the words. No
     reserved sentinel or global restoration is used, so literal marker-looking

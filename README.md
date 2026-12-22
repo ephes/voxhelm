@@ -346,9 +346,13 @@ Units are matched in their proper case where another case means something else:
 volts. Other units also accept sloppy spellings such as `5 KG`. A slash and a
 second unit after a numbered unit read as `pro`: `10 m/s` is `zehn Meter pro
 Sekunde`, likewise `km/h`, `m/s²`, `kWh/a`, `kWh/(m²a)`, `g/km`, `m³/h` or
-`kWh/Jahr` (table `PER_UNITS`). Any other slash stays (`230 V/50 Hz`), and so
-does a unit whose first part is not a known unit (`5 mg/l`). `S.` reads as
-`Seite` only as a capital before a number.
+`kWh/Jahr` (table `PER_UNITS`), also after an amount in EUR (`0,30 EUR/kWh`),
+after `°C` (`30 °C/min`) and with `CO2` in between (`120 g CO2/km`). A slash
+with spaces is `pro` only before `s`, `sec`, `s²`, `min`, `h` and `kWh`
+(`10 m / s`). Any other slash stays (`230 V/50 Hz`, `80 kg / m`), and so does a
+unit whose first part is not a known unit (`5 Gbit/s`). Ambiguous spellings stay
+literal: `2 KW` (calendar weeks), `5 L` (a size) and `0,5 ct` (carats; `ct` is
+`Cent` only in `ct/kWh`). `S.` reads as `Seite` only as a capital before a number.
 In `am 5. und 6. Mai` or `vom 30. Mai bis 2. Juni` the second date is inflected
 like the first.
 Cardinal labels such as `Kapitel 2.` become `Kapitel zwei.` and keep their

@@ -22,6 +22,7 @@
 #   A prefixed ordinal ("am 3.", "der 1.") stays an ordinal but keeps its full
 #   stop at the end of the text or before a capitalised sentence starter
 #   (pronoun, article, conjunction or adverb, see SENTENCE_STARTERS).
+#   A quantity spoken after "N. " starts with a capital, to count as a digit there.
 # - year_to_words reads 1100-1999 as spoken years ("neunzehnhundertneunzig").
 # - Numeric substitutions preserve tokens above 64 digits without conversion.
 # - Cardinal labels emit their punctuation directly; no text markers are reserved.
@@ -30,7 +31,8 @@
 # - The "z. B." expansion requires a word boundary after the "B".
 # - Units are matched case-sensitively where another case means something else
 #   ("5G", "100M", "v. Chr."), one "Mio."/"Mrd." is singular, "m³" is "m3".
-# - "/" and a unit from PER_UNITS after a numbered unit is "pro" ("10 m/s").
+# - "/" and a unit from PER_UNITS after a numbered unit, an EUR amount or "°C" is
+#   "pro" ("10 m/s"). m², l, mg, kW, Mbit and "ct" before "/kWh" are units too.
 # - "S." is "Seite" only as a capital before a number.
 # - The second date of "am 5. und 6. Mai" or "vom 5. bis 6. Mai" takes the
 #   article or preposition of the first.
@@ -91,15 +93,23 @@ NUMBERED_UNITS = (
     (r"(?i:mAh)", "Milliamperestunde", "Milliamperestunden", "f"),
     (r"m[Aa]", "Milliampere", "Milliampere", None),
     (r"(?i:kg)", "Kilogramm", "Kilogramm", None),
+    (r"mg", "Milligramm", "Milligramm", None),
     (r"g", "Gramm", "Gramm", None),
     (r"(?i:km)", "Kilometer", "Kilometer", None),
     (r"(?i:cm)", "Zentimeter", "Zentimeter", None),
     (r"(?i:mm)", "Millimeter", "Millimeter", None),
     (r"m[3³]", "Kubikmeter", "Kubikmeter", None),
+    (r"m[2²]", "Quadratmeter", "Quadratmeter", None),
     (r"m", "Meter", "Meter", None),
     (r"(?i:ltr)\.", "Liter", "Liter", None),
+    (r"l", "Liter", "Liter", None),
+    # "KW" is also a calendar week.
+    (r"kW", "Kilowatt", "Kilowatt", None),
     (r"(?i:W)", "Watt", "Watt", None),
     (r"(?:V|v(?!\.\s*(?:Chr|u\.)))", "Volt", "Volt", None),
+    (r"(?i:Mbit)", "Megabit", "Megabit", None),
+    # "0,5 ct" alone is also a carat weight.
+    (r"ct(?=/(?i:kWh)\b)", "Cent", "Cent", None),
     (r"(?i:Tsd)\.", "Tausend", "Tausend", None),
     (r"(?i:Mio)\.", "Million", "Millionen", "f"),
     (r"(?i:Mrd)\.", "Milliarde", "Milliarden", "f"),
@@ -109,7 +119,7 @@ NUMBERED_UNITS = (
 # Before anything else the slash is kept ("230 V/50 Hz", "5 km/Halle").
 PER_UNITS = (
     (r"s(?:²|\^?2)", "Quadratsekunde"),
-    (r"s", "Sekunde"),
+    (r"s(?:ec)?", "Sekunde"),
     (r"min", "Minute"),
     (r"[hH]", "Stunde"),
     (r"d", "Tag"),
@@ -123,12 +133,23 @@ PER_UNITS = (
     (r"km", "Kilometer"),
     (r"100\s*km", "einhundert Kilometer"),
     (r"kg", "Kilogramm"),
+    (r"(?i:kWh)", "Kilowattstunde"),
     (r"[lL]", "Liter"),
     *((word, word) for word in "Sekunde Minute Stunde Tag Woche Monat Jahr".split()),
 )
-# "100 km" only after an energy: "50 km/100 km" lists two distances.
+# "100 km" only after an energy or liters: "50 km/100 km" lists two distances.
+PER_SLASH = r"/(?!(?<![wW][hH]/)(?<!l/)100)"
+# With spaces a slash often separates items, so only divisors that are hardly
+# anything else count, and not where they label or abbreviate what follows
+# ("10 m / h 5 m", "10 m / s. Abb. 3", "5 km / min. 30 Minuten").
+PER_SPACED_SLASH = (
+    r"\s/\s(?=(?:s(?:ec|²|\^?2)?|min|h|(?i:kWh))(?![\w^])"
+    r"(?!(?<!h)\.(?:\s+\S|[\w§])|\s*(?:[=:]|[-−–]?\s*\d)))"
+)
+# The gas of "120 g CO2/km" stays between the unit and "pro".
 PER_UNIT = (
-    r"(?:/(?!(?<![wW][hH]/)100)(?P<per>" + "|".join(unit[0] for unit in PER_UNITS) + r")(?![\w^]))?"
+    rf"(?:(?P<gas>\s+CO[2₂])?(?:{PER_SLASH}|{PER_SPACED_SLASH})"
+    r"(?P<per>" + "|".join(unit[0] for unit in PER_UNITS) + r")(?![\w^]))?"
 )
 
 NUM_TO_WORD = {
@@ -241,7 +262,7 @@ def _is_named_calendar_date(match: re.Match[str]) -> bool:
 QUANTITY_TOKEN = r"(?<!\w)(?<![\d.,][.,])([-−]?\d+(?:[.,]+\d+)*)"
 GROUPED_QUANTITY_RE = re.compile(r"-?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?")
 DECIMAL_QUANTITY_RE = re.compile(r"-?\d+(?:[,.]\d+)?")
-EURO_AMOUNT_RE = re.compile(QUANTITY_TOKEN + r"\s*EUR\b", re.IGNORECASE)
+EURO_AMOUNT_RE = re.compile(QUANTITY_TOKEN + r"\s*(?i:EUR)\b" + PER_UNIT)
 
 
 def _normalized_quantity(raw: str) -> str | None:
@@ -366,16 +387,28 @@ def _unit_form(raw: str, singular: str, plural: str) -> str:
     return plural
 
 
+def _after_number(match: re.Match[str], words: str) -> str:
+    # The ordinal rule must not take the now lowercase number for a word that
+    # continues the sentence ("im Jahr 1990. 80 m² sind ...").
+    before = match.string[: match.start()]
+    stripped = before.rstrip()
+    if stripped != before and stripped.endswith(".") and stripped[-2:-1].isdigit():
+        return words[0].upper() + words[1:]
+    return words
+
+
 def _numbered_unit_suffix(unit_pattern: str) -> str:
     if unit_pattern.endswith(r"\."):
         return unit_pattern + r"(?![\w-])"
     return unit_pattern + r"(?=\b|[.,!?])"
 
 
-def _per_unit_words(per: str | None) -> str:
+def _per_unit_words(match: re.Match[str]) -> str:
+    per = match.group("per")
     if per is None:
         return ""
-    return next(f" pro {word}" for pattern, word in PER_UNITS if re.fullmatch(pattern, per))
+    word = next(word for pattern, word in PER_UNITS if re.fullmatch(pattern, per))
+    return f"{match.group('gas') or ''} pro {word}"
 
 
 PHYSICAL_QUANTITY_RE = re.compile(
@@ -384,32 +417,37 @@ PHYSICAL_QUANTITY_RE = re.compile(
     + "|".join(_numbered_unit_suffix(unit[0]) for unit in NUMBERED_UNITS)
     + ")"
 )
-DEGREE_QUANTITY_RE = re.compile(QUANTITY_TOKEN + r"\s*°(?:\s*([Cc])\b)?")
+DEGREE_QUANTITY_RE = re.compile(QUANTITY_TOKEN + r"\s*°(?:\s*([Cc])\b" + PER_UNIT + ")?")
+
+
+# One pass over all units, so that a rule sees the original text on both sides.
+NUMBERED_UNIT_RE = re.compile(
+    QUANTITY_TOKEN
+    + r"\s*(?:"
+    + "|".join(
+        f"(?P<unit{index}>{_numbered_unit_suffix(unit[0])})"
+        for index, unit in enumerate(NUMBERED_UNITS)
+    )
+    + ")"
+    + PER_UNIT
+)
 
 
 def _normalize_numbered_units(text: str) -> str:
-    for unit_pattern, singular, plural, gender in NUMBERED_UNITS:
-
-        def replace_unit(
-            match: re.Match[str],
-            _singular: str = singular,
-            _plural: str = plural,
-            _gender: str | None = gender,
-        ) -> str:
-            raw = _normalized_quantity(match.group(1))
-            if raw is None:
-                return match.group(0)
-            number_word = _number_word_with_gender(raw, _gender)
-            unit_word = _unit_form(raw, _singular, _plural)
-            return f"{number_word} {unit_word}{_per_unit_words(match.group('per'))}"
-
-        text = re.sub(
-            QUANTITY_TOKEN + r"\s*" + _numbered_unit_suffix(unit_pattern) + PER_UNIT,
-            replace_unit,
-            text,
+    def replace_unit(match: re.Match[str]) -> str:
+        raw = _normalized_quantity(match.group(1))
+        if raw is None:
+            return match.group(0)
+        _, singular, plural, gender = next(
+            unit
+            for index, unit in enumerate(NUMBERED_UNITS)
+            if match.group(f"unit{index}") is not None
         )
+        number_word = _number_word_with_gender(raw, gender)
+        unit_word = _unit_form(raw, singular, plural)
+        return _after_number(match, f"{number_word} {unit_word}{_per_unit_words(match)}")
 
-    return text
+    return NUMBERED_UNIT_RE.sub(replace_unit, text)
 
 
 def _normalize_euro_amounts(text: str) -> str:
@@ -418,14 +456,15 @@ def _normalize_euro_amounts(text: str) -> str:
         if raw is None:
             return match.group(0)
         euros_raw, _, cents_raw = raw.replace(".", ",").partition(",")
+        per = _per_unit_words(match)
         if not 1 <= len(cents_raw) <= 2:
-            return f"{_number_word_with_gender(raw, None)} Euro"
+            return _after_number(match, f"{_number_word_with_gender(raw, None)} Euro{per}")
 
         euros_word = _number_word_with_gender(euros_raw, None)
         cents = int(cents_raw.ljust(2, "0"))
         if cents == 0:
-            return f"{euros_word} Euro"
-        return f"{euros_word} Euro {number_to_words(cents)}"
+            return _after_number(match, f"{euros_word} Euro{per}")
+        return _after_number(match, f"{euros_word} Euro {number_to_words(cents)}{per}")
 
     return EURO_AMOUNT_RE.sub(replace_euro_amount, text)
 
@@ -468,7 +507,7 @@ def normalize_german_text(text: str) -> str:
         prefix = "minus " if raw.startswith("-") else ""
         value = decimal_to_words(raw.lstrip("-"))
         unit = "Grad Celsius" if match.group(2) else "Grad"
-        return f"{prefix}{value} {unit}"
+        return _after_number(match, f"{prefix}{value} {unit}{_per_unit_words(match)}")
 
     def replace_numeric_date(match: re.Match[str]) -> str:
         prefix = match.group(1) or ""
