@@ -189,7 +189,7 @@ verification), not blocked.
 
 - `TranscribeParams` gains `cancel_event: threading.Event | None =
   field(default=None, compare=False, repr=False)`; every existing constructor
-  call (views, Wyoming, `jobs/local_execution.py`, `jobs/remote_worker_cli.py`) and
+  call (views, Wyoming, `jobs/local_execution.py`, `jobs/worker_claim.py`) and
   parameter equality stay unchanged.
 - `WhisperCppBackend` runs `whisper-cli` with `subprocess.Popen` and polls
   `communicate(timeout=...)`; when `cancel_event` is set it terminates the

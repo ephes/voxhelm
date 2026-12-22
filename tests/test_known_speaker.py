@@ -19,8 +19,8 @@ from jobs.remote_results import (
     KNOWN_SPEAKER_SUMMARY_NUMBER_KEYS,
     KNOWN_SPEAKER_SUMMARY_STRING_KEYS,
 )
-from jobs.remote_worker_cli import claim_diarization
 from jobs.requests import parse_diarization_option
+from jobs.worker_claim import claim_diarization
 from transcriptions.diarization import SpeakerTurn
 from transcriptions.errors import ApiError
 from transcriptions.known_speakers import speaker_track, voiceprints

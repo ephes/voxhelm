@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 
-from jobs import remote_worker_cli as worker_cli
+from jobs import remote_worker_cli, worker_claim
 from jobs.local_execution import local_transcript_metadata
 from jobs.remote_results import sanitize_remote_result_metadata
 from tests.test_remote_worker_cli import (
@@ -469,7 +469,7 @@ def test_remote_worker_fails_the_attempt_as_retryable_without_publishing(
         targets.append(backend_name)
         return IncompleteBackend() if backend_name == "whispercpp" else MustNotRunBackend()
 
-    monkeypatch.setattr(worker_cli, "build_backend_service", backend_for)
+    monkeypatch.setattr(worker_claim, "build_backend_service", backend_for)
     claim = base_claim()
     claim["fallbacks"] = [{"backend": "mlx", "model": "whisper-large-v3"}]
     client = RecordingClient()
@@ -483,9 +483,11 @@ def test_remote_worker_fails_the_attempt_as_retryable_without_publishing(
 
     monkeypatch.setattr(client, "fail_job", fail_job)
 
-    outcome = worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    outcome = remote_worker_cli.run_worker_once(
+        config=client.config, client=client, capabilities={}
+    )
 
-    assert outcome == worker_cli.WorkerOutcome.FAILED
+    assert outcome == remote_worker_cli.WorkerOutcome.FAILED
     assert targets == ["whispercpp"]
     assert client.completed is None
     assert len(failures) == 1
@@ -539,9 +541,9 @@ def test_remote_metadata_records_coverage_and_the_server_keeps_it(
             del audio_path, params
             return covered_result()
 
-    monkeypatch.setattr(worker_cli, "build_backend_service", lambda **_: CoveredBackend())
+    monkeypatch.setattr(worker_claim, "build_backend_service", lambda **_: CoveredBackend())
     client = RecordingClient()
-    worker_cli.process_claim(base_claim(), config=client.config, client=client)
+    worker_claim.process_claim(base_claim(), config=client.config, client=client)
     assert client.completed is not None
     sent = client.completed["result_metadata"]
     assert sent["media_duration_seconds"] == 12.346

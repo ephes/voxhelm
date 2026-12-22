@@ -46,7 +46,7 @@ older and newer workers, so no step changes a claim, a manifest or a status code
 the same job through the local executor and through the real worker code against the
 real worker API, and compares every published file and the metadata.
 
-## The job code after steps 1 to 4
+## The job code after steps 1 to 4 and 7
 
 | Module in `jobs/` | Responsibility |
 |---|---|
@@ -61,6 +61,16 @@ real worker API, and compares every published file and the metadata.
 | `remote_settlement` | job heartbeat, completion, failure |
 | `remote_results` | checks of a completion's manifest and metadata |
 | `payloads` | field checks shared by both APIs |
+
+The worker process has its own modules; `remote_*` above is the control plane's side of
+the same API (step 7):
+
+| Module in `jobs/` | Responsibility |
+|---|---|
+| `remote_worker_cli` | the command: configuration, poll loop, backoff |
+| `worker_client` | requests to the worker API, their errors, the lease heartbeat |
+| `worker_capabilities` | what this worker can run right now |
+| `worker_claim` | one claimed job from input to manifest |
 
 One function-level import remains on purpose: `jobs.staging` calls the expiry cleanup of
 `jobs.retention`, which in turn needs the staged-upload claims through `job_state`.

@@ -29,7 +29,7 @@ def test_recovery_oracles_detect_counterfactual_regressions(tmp_path, scenario, 
 
 @pytest.mark.django_db
 def test_worker_replay_after_lost_success_response(client, settings, monkeypatch):
-    from jobs import remote_worker_cli as cli
+    from jobs import worker_client
     from jobs.models import JobArtifact
     from tests.test_remote_worker_cli import RecordingClient
     from tests.test_remote_workers import (
@@ -44,7 +44,7 @@ def test_worker_replay_after_lost_success_response(client, settings, monkeypatch
     claim = claim_one(client).json()["job"]
     manifest = transcript_manifest(str(job.pk), claim["attempt"])
     store_manifest_artifacts(settings, manifest)
-    worker = cli.WorkerClient(config=RecordingClient().config)
+    worker = worker_client.WorkerClient(config=RecordingClient().config)
     committed = []
 
     def send(method, path, payload):
@@ -61,7 +61,7 @@ def test_worker_replay_after_lost_success_response(client, settings, monkeypatch
             )
         )
         if len(committed) == 1:
-            raise cli.WorkerTransportError("lost response")
+            raise worker_client.WorkerTransportError("lost response")
         return response.status_code, response.json()
 
     monkeypatch.setattr(worker, "_request", send)

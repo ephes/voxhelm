@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from jobs import remote_worker_cli as worker_cli
+from jobs import remote_worker_cli, worker_client
 
 
 @contextmanager
@@ -52,8 +52,8 @@ def control_server(*, status=200, body=b'{"job": {"id": "job-1"}}', drip=None):
 
 
 def client(base_url, timeout=2):
-    return worker_cli.WorkerClient(
-        config=worker_cli.WorkerConfig(
+    return worker_client.WorkerClient(
+        config=worker_client.WorkerConfig(
             base_url=base_url,
             worker_id="synthetic-worker",
             token="synthetic-worker-credential",
@@ -65,16 +65,16 @@ def client(base_url, timeout=2):
 
 @pytest.mark.parametrize("status", [200, 500])
 def test_oversized_control_body_is_bounded(status, monkeypatch):
-    monkeypatch.setattr(worker_cli, "MAX_CONTROL_RESPONSE_BYTES", 64, raising=False)
+    monkeypatch.setattr(worker_client, "MAX_CONTROL_RESPONSE_BYTES", 64, raising=False)
     body = b'{"job": {}, "private": "' + b"synthetic-secret" * 100 + b'"}'
     with control_server(status=status, body=body) as url:
         if status >= 400:
-            with pytest.raises(worker_cli.WorkerHttpError) as http_error:
+            with pytest.raises(worker_client.WorkerHttpError) as http_error:
                 client(url).claim(capabilities={})
             assert http_error.value.status == status
             detail = str(http_error.value)
         else:
-            with pytest.raises(worker_cli.WorkerError, match="byte limit") as error:
+            with pytest.raises(worker_client.WorkerError, match="byte limit") as error:
                 client(url).claim(capabilities={})
             detail = str(error.value)
     assert "synthetic-secret" not in detail
@@ -86,12 +86,12 @@ def test_dripping_control_response_has_elapsed_deadline(status, drip):
     with control_server(status=status, drip=drip) as url:
         started = time.monotonic()
         if status >= 400 and drip == "body":
-            with pytest.raises(worker_cli.WorkerHttpError) as http_error:
+            with pytest.raises(worker_client.WorkerHttpError) as http_error:
                 client(url, timeout=2).claim(capabilities={})
             assert http_error.value.status == status
             detail = str(http_error.value)
         else:
-            with pytest.raises(worker_cli.WorkerError, match="elapsed budget") as error:
+            with pytest.raises(worker_client.WorkerError, match="elapsed budget") as error:
                 client(url, timeout=0.15).claim(capabilities={})
             detail = str(error.value)
         elapsed = time.monotonic() - started
@@ -103,7 +103,7 @@ def test_http_error_detail_does_not_echo_remote_body():
     with control_server(
         status=403, body=b"synthetic-worker-credential\nhttps://private.invalid"
     ) as url:
-        with pytest.raises(worker_cli.WorkerHttpError) as error:
+        with pytest.raises(worker_client.WorkerHttpError) as error:
             client(url).claim(capabilities={})
     assert error.value.status == 403
     assert "synthetic-worker-credential" not in str(error.value)
@@ -159,23 +159,25 @@ def test_streams_close_and_failed_claims_never_start_inference(
 
     original_client = httpx.AsyncClient
     monkeypatch.setattr(
-        worker_cli.httpx,
+        worker_client.httpx,
         "AsyncClient",
         lambda **kwargs: original_client(transport=httpx.MockTransport(respond), **kwargs),
     )
-    monkeypatch.setattr(worker_cli, "MAX_CONTROL_RESPONSE_BYTES", 64)
+    monkeypatch.setattr(worker_client, "MAX_CONTROL_RESPONSE_BYTES", 64)
     process = Mock()
-    monkeypatch.setattr(worker_cli, "process_claim", process)
+    monkeypatch.setattr(remote_worker_cli, "process_claim", process)
     worker = client("http://synthetic.invalid", timeout=0.3)
     caplog.set_level(logging.ERROR)
     if failure == "ok" and status == 200:
-        assert worker_cli.run_worker_once(config=worker.config, client=worker, capabilities={})
+        assert remote_worker_cli.run_worker_once(
+            config=worker.config, client=worker, capabilities={}
+        )
         process.assert_called_once()
     else:
-        with pytest.raises((worker_cli.WorkerError, worker_cli.WorkerHttpError)) as error:
-            worker_cli.run_worker_once(config=worker.config, client=worker, capabilities={})
+        with pytest.raises((worker_client.WorkerError, worker_client.WorkerHttpError)) as error:
+            remote_worker_cli.run_worker_once(config=worker.config, client=worker, capabilities={})
         process.assert_not_called()
-        worker_cli.LOGGER.error("worker poll failed: %s", error.value)
+        worker_client.LOGGER.error("worker poll failed: %s", error.value)
         assert "synthetic-secret" not in caplog.text
         assert "synthetic-worker-credential" not in caplog.text
     assert len(streams) == 2
@@ -210,7 +212,7 @@ def test_slow_dns_does_not_extend_request_deadline(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     before = time.monotonic()
     try:
-        with pytest.raises(worker_cli.WorkerError, match="elapsed budget"):
+        with pytest.raises(worker_client.WorkerError, match="elapsed budget"):
             client("http://synthetic.invalid", timeout=0.15).claim(capabilities={})
         elapsed = time.monotonic() - before
         assert started.is_set()
@@ -222,10 +224,10 @@ def test_slow_dns_does_not_extend_request_deadline(monkeypatch):
 @pytest.mark.parametrize("status", [401, 403, 404, 409])
 def test_error_status_preserves_nonretryable_decision(status):
     with control_server(status=status, body=b"secret" * 10000, drip="body") as url:
-        with pytest.raises(worker_cli.WorkerHttpError) as error:
+        with pytest.raises(worker_client.WorkerHttpError) as error:
             client(url).claim(capabilities={})
     assert error.value.status == status
-    assert not worker_cli.retryable_worker_error(error.value)
+    assert not remote_worker_cli.retryable_worker_error(error.value)
 
 
 def test_keyboard_interrupt_cancels_request_and_closes_stream(monkeypatch):
@@ -247,7 +249,7 @@ def test_keyboard_interrupt_cancels_request_and_closes_stream(monkeypatch):
 
     original_client = httpx.AsyncClient
     monkeypatch.setattr(
-        worker_cli.httpx,
+        worker_client.httpx,
         "AsyncClient",
         lambda **kwargs: original_client(
             transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=Stream())),
@@ -264,7 +266,7 @@ def test_keyboard_interrupt_cancels_request_and_closes_stream(monkeypatch):
         loop.call_later(0.1, interrupt)
         return loop
 
-    monkeypatch.setattr(worker_cli.asyncio, "new_event_loop", interrupted_loop)
+    monkeypatch.setattr(worker_client.asyncio, "new_event_loop", interrupted_loop)
     with pytest.raises(KeyboardInterrupt):
         client("http://synthetic.invalid").claim(capabilities={})
     assert started == [True]
@@ -279,7 +281,7 @@ def test_compressed_response_is_not_decompressed(monkeypatch):
     compressed = gzip.compress(b'{"job": {}, "padding": "' + b"x" * (2 * 1024 * 1024) + b'"}')
     original_client = httpx.AsyncClient
     monkeypatch.setattr(
-        worker_cli.httpx,
+        worker_client.httpx,
         "AsyncClient",
         lambda **kwargs: original_client(
             transport=httpx.MockTransport(
@@ -290,7 +292,7 @@ def test_compressed_response_is_not_decompressed(monkeypatch):
             **kwargs,
         ),
     )
-    with pytest.raises(worker_cli.WorkerError, match="invalid JSON"):
+    with pytest.raises(worker_client.WorkerError, match="invalid JSON"):
         client("http://synthetic.invalid").claim(capabilities={})
 
 
@@ -300,7 +302,7 @@ def test_worker_uses_stdlib_tls_context_and_safe_transport_error(monkeypatch):
     import httpx
 
     context = ssl.create_default_context()
-    monkeypatch.setattr(worker_cli.ssl, "create_default_context", lambda: context)
+    monkeypatch.setattr(worker_client.ssl, "create_default_context", lambda: context)
     original_client = httpx.AsyncClient
     used = []
 
@@ -311,8 +313,8 @@ def test_worker_uses_stdlib_tls_context_and_safe_transport_error(monkeypatch):
         used.append(kwargs["verify"])
         return original_client(transport=httpx.MockTransport(fail), **kwargs)
 
-    monkeypatch.setattr(worker_cli.httpx, "AsyncClient", make_client)
-    with pytest.raises(worker_cli.WorkerError, match="ConnectError") as error:
+    monkeypatch.setattr(worker_client.httpx, "AsyncClient", make_client)
+    with pytest.raises(worker_client.WorkerError, match="ConnectError") as error:
         client("http://synthetic.invalid").claim(capabilities={})
     assert used == [context]
     assert "synthetic-worker-credential" not in str(error.value)
@@ -333,7 +335,7 @@ def test_poll_exception_log_does_not_echo_error_body(monkeypatch, caplog, status
 
     original_client = httpx.AsyncClient
     monkeypatch.setattr(
-        worker_cli.httpx,
+        worker_client.httpx,
         "AsyncClient",
         lambda **kwargs: original_client(
             transport=httpx.MockTransport(
@@ -345,14 +347,16 @@ def test_poll_exception_log_does_not_echo_error_body(monkeypatch, caplog, status
             **kwargs,
         ),
     )
-    monkeypatch.setattr(worker_cli, "setup_django_for_worker", lambda: None)
+    monkeypatch.setattr(remote_worker_cli, "setup_django_for_worker", lambda: None)
     monkeypatch.setattr(
-        worker_cli, "parse_worker_config", lambda args: client("http://synthetic.invalid").config
+        remote_worker_cli,
+        "parse_worker_config",
+        lambda args: client("http://synthetic.invalid").config,
     )
-    monkeypatch.setattr(worker_cli, "log_startup", lambda config: None)
-    monkeypatch.setattr(worker_cli, "build_capabilities", lambda: {})
+    monkeypatch.setattr(remote_worker_cli, "log_startup", lambda config: None)
+    monkeypatch.setattr(remote_worker_cli, "build_capabilities", lambda: {})
     caplog.set_level(logging.WARNING)
-    assert worker_cli.main(["--once"]) == 1
+    assert remote_worker_cli.main(["--once"]) == 1
     assert expected in caplog.text
     if status == 403:
         assert "Traceback" not in caplog.text
@@ -368,27 +372,29 @@ def test_json_parser_limits_are_safe_worker_errors(failure, through_client, monk
         # CPython builds/versions differ in which nesting depths they accept.
         # Inject the parser failure rather than depending on a stack threshold.
         body = b'{"job":{},"synthetic_parser_limit":true}'
-        original_loads = worker_cli.json.loads
+        original_loads = worker_client.json.loads
 
         def limited_loads(value, *args, **kwargs):
             if value == body.decode():
                 raise RecursionError("synthetic-private-response")
             return original_loads(value, *args, **kwargs)
 
-        monkeypatch.setattr(worker_cli.json, "loads", limited_loads)
-    with pytest.raises(worker_cli.WorkerError, match="^Voxhelm worker API returned invalid JSON.$"):
+        monkeypatch.setattr(worker_client.json, "loads", limited_loads)
+    with pytest.raises(
+        worker_client.WorkerError, match="^Voxhelm worker API returned invalid JSON.$"
+    ):
         if through_client:
             with control_server(body=body) as url:
                 client(url).claim(capabilities={})
         else:
-            worker_cli.parse_json_response(body)
+            worker_client.parse_json_response(body)
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf")])
 def test_nonfinite_request_payload_fails_locally_before_sending(value, monkeypatch):
     sent = []
-    monkeypatch.setattr(worker_cli.httpx, "AsyncClient", lambda *a, **k: sent.append(1))
-    with pytest.raises(worker_cli.WorkerError, match="non-finite"):
+    monkeypatch.setattr(worker_client.httpx, "AsyncClient", lambda *a, **k: sent.append(1))
+    with pytest.raises(worker_client.WorkerError, match="non-finite"):
         client("http://127.0.0.1:9").heartbeat_worker(
             capabilities={"score": value}, running_job_ids=[]
         )

@@ -5,7 +5,7 @@ import numpy
 import pytest
 
 from jobs.local_artifacts import publish_transcript_outputs
-from jobs.remote_worker_cli import upload_transcript_outputs
+from jobs.worker_claim import upload_transcript_outputs
 from transcriptions import formats
 from transcriptions.known_speakers.config import KnownSpeakerConfig, KnownSpeakerError
 from transcriptions.known_speakers.postprocess import (

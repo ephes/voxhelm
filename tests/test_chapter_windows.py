@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from django.utils import timezone
 
-from jobs import remote_worker_cli as worker_cli
+from jobs import remote_worker_cli, worker_capabilities, worker_claim, worker_client
 from jobs.artifacts import current_artifact_store_identity, get_artifact_store
 from jobs.fingerprints import job_request_fingerprint_from_fields
 from jobs.models import Job, JobArtifact
@@ -768,22 +768,24 @@ def test_chapter_windows_are_refused_for_a_job_without_marks(client, settings):
 def test_worker_advertises_the_profile_only_with_ffprobe(runtime, settings):
     settings.VOXHELM_DIARIZATION_BACKEND = "none"
     settings.VOXHELM_WHISPERKIT_ENABLED = False
-    capabilities = worker_cli.build_capabilities()
+    capabilities = worker_capabilities.build_capabilities()
     assert capabilities["profiles"] == [AD_ANALYSIS_V1]
 
     real = settings.VOXHELM_FFPROBE_BIN
     settings.VOXHELM_FFPROBE_BIN = str(runtime.window.root / "no-such-ffprobe")
-    assert worker_cli.with_current_stt_runtimes(capabilities)["profiles"] == []
+    assert worker_capabilities.with_current_stt_runtimes(capabilities)["profiles"] == []
     settings.VOXHELM_FFPROBE_BIN = real
-    assert worker_cli.with_current_stt_runtimes(capabilities)["profiles"] == [AD_ANALYSIS_V1]
+    assert worker_capabilities.with_current_stt_runtimes(capabilities)["profiles"] == [
+        AD_ANALYSIS_V1
+    ]
 
 
 def test_worker_refuses_bad_marks_for_good(runtime):
     claim = {"id": "job-1", "profile": AD_ANALYSIS_V1, "language": "en", "chapter_marks_ms": [5, 5]}
 
     with pytest.raises(ChapterMarkError):
-        worker_cli.transcribe_claim_profile(claim=claim, audio_path=Path("/tmp/a.mp3"))
-    assert not worker_cli.retryable_worker_error(ChapterMarkError("after the end"))
+        worker_claim.transcribe_claim_profile(claim=claim, audio_path=Path("/tmp/a.mp3"))
+    assert not remote_worker_cli.retryable_worker_error(ChapterMarkError("after the end"))
     with pytest.raises(FileNotFoundError):
         runtime.args()
 
@@ -820,7 +822,7 @@ def test_worker_uploads_the_chapter_windows_for_a_claim_with_marks(runtime, tmp_
             completed.update(kwargs)
             return {}
 
-    config = worker_cli.WorkerConfig(
+    config = worker_client.WorkerConfig(
         base_url="http://voxhelm.local",
         worker_id="atlas",
         token="t",
@@ -829,7 +831,7 @@ def test_worker_uploads_the_chapter_windows_for_a_claim_with_marks(runtime, tmp_
         http_timeout_seconds=5,
         heartbeat_interval_seconds=60,
     )
-    worker_cli.process_claim(claim, config=config, client=FakeClient())  # type: ignore[arg-type]
+    worker_claim.process_claim(claim, config=config, client=FakeClient())  # type: ignore[arg-type]
 
     names = [artifact["name"] for artifact in completed["artifacts"]]
     assert names == ["source.mp3", "transcript.json", "words.json", "chapter_windows.json"]

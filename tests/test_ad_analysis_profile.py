@@ -16,8 +16,7 @@ import pytest
 from django.core.management import CommandError, call_command
 from django.utils import timezone
 
-from jobs import remote_worker_cli as worker_cli
-from jobs import retention
+from jobs import remote_worker_cli, retention, worker_capabilities, worker_claim, worker_client
 from jobs.artifacts import (
     FilesystemArtifactStore,
     current_artifact_store_identity,
@@ -117,7 +116,7 @@ def parakeet_cli(settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         raise AssertionError(f"profile job built the {backend_name} backend")
 
     monkeypatch.setattr("transcriptions.routing.build_backend_service", no_other_engine)
-    monkeypatch.setattr(worker_cli, "build_backend_service", no_other_engine)
+    monkeypatch.setattr(worker_claim, "build_backend_service", no_other_engine)
     # The drift check's turbo runtime; the fixture's audio is English, so every retried
     # window is detected as English and Parakeet's words stay.
     window = install_fake_window_runtime(settings, tmp_path, monkeypatch)
@@ -517,11 +516,11 @@ def test_remote_profile_completion_is_validated(client, settings, artifacts, met
 def test_worker_advertises_the_profile_only_while_parakeet_resolves(parakeet_cli, settings):
     settings.VOXHELM_DIARIZATION_BACKEND = "none"
     settings.VOXHELM_WHISPERKIT_ENABLED = False
-    capabilities = worker_cli.build_capabilities()
+    capabilities = worker_capabilities.build_capabilities()
     assert capabilities["profiles"] == [AD_ANALYSIS_V1]
 
     (parakeet_cli.model_dir / "model.safetensors").unlink()
-    assert worker_cli.with_current_stt_runtimes(capabilities)["profiles"] == []
+    assert worker_capabilities.with_current_stt_runtimes(capabilities)["profiles"] == []
 
 
 def test_worker_profile_claim_never_falls_back(parakeet_cli):
@@ -536,10 +535,10 @@ def test_worker_profile_claim_never_falls_back(parakeet_cli):
     }
 
     with pytest.raises(BackendUnavailableError):
-        worker_cli.transcribe_claim_profile(claim=claim, audio_path=Path("/tmp/a.mp3"))
+        worker_claim.transcribe_claim_profile(claim=claim, audio_path=Path("/tmp/a.mp3"))
     assert parakeet_cli.other_engine_calls == []
     # Reported as retryable: the job goes back to the queue for a capable worker.
-    assert worker_cli.retryable_worker_error(BackendUnavailableError("gone"))
+    assert remote_worker_cli.retryable_worker_error(BackendUnavailableError("gone"))
 
 
 @pytest.mark.django_db
@@ -573,7 +572,7 @@ def test_worker_uploads_words_and_identity_for_a_profile_claim(parakeet_cli, tmp
             completed.update(kwargs)
             return {}
 
-    config = worker_cli.WorkerConfig(
+    config = worker_client.WorkerConfig(
         base_url="http://voxhelm.local",
         worker_id="atlas",
         token="t",
@@ -582,7 +581,7 @@ def test_worker_uploads_words_and_identity_for_a_profile_claim(parakeet_cli, tmp
         http_timeout_seconds=5,
         heartbeat_interval_seconds=60,
     )
-    worker_cli.process_claim(claim, config=config, client=FakeClient())  # type: ignore[arg-type]
+    worker_claim.process_claim(claim, config=config, client=FakeClient())  # type: ignore[arg-type]
 
     names = [artifact["name"] for artifact in completed["artifacts"]]
     assert names == ["source.mp3", "transcript.json", "words.json"]

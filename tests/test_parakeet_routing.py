@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from jobs import remote_worker_cli as worker_cli
+from jobs import remote_worker_cli, worker_capabilities, worker_claim, worker_client
 from jobs.models import Job
 from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
 from tests.test_known_speaker import StubEmbeddingBackend, make_reference, two_speaker_audio
@@ -449,14 +449,14 @@ def install_worker_backends(monkeypatch, errors: dict[str, Exception]) -> list[t
         del model_name
         return ScriptedBackend(backend_name, calls, errors.get(backend_name))
 
-    monkeypatch.setattr(worker_cli, "build_backend_service", build)
+    monkeypatch.setattr(worker_claim, "build_backend_service", build)
     return calls
 
 
 def test_worker_falls_back_to_whispercpp_when_parakeet_is_unavailable(monkeypatch) -> None:
     calls = install_worker_backends(monkeypatch, {"parakeet": BackendUnavailableError("gone")})
 
-    result = worker_cli.transcribe_claim_audio(
+    result = worker_claim.transcribe_claim_audio(
         claim=known_speaker_claim(fallbacks=WHISPERCPP_AND_MLX), audio_path=Path("/tmp/a.wav")
     )
 
@@ -470,10 +470,10 @@ def test_worker_falls_back_to_whispercpp_when_parakeet_is_unavailable(monkeypatc
 def test_worker_records_the_backend_that_actually_ran(monkeypatch) -> None:
     install_worker_backends(monkeypatch, {"parakeet": BackendUnavailableError("gone")})
     claim = known_speaker_claim(fallbacks=WHISPERCPP_AND_MLX)
-    result = worker_cli.transcribe_claim_audio(claim=claim, audio_path=Path("/tmp/a.wav"))
+    result = worker_claim.transcribe_claim_audio(claim=claim, audio_path=Path("/tmp/a.wav"))
     media = type("Media", (), {"source_name": "a.wav", "content_type": "audio/wav"})()
 
-    metadata = worker_cli.build_result_metadata(
+    metadata = worker_claim.build_result_metadata(
         claim=claim, media=media, result=result, processing_seconds=1.0
     )
 
@@ -488,7 +488,7 @@ def test_worker_continues_to_the_next_advertised_entry(monkeypatch) -> None:
             "whispercpp": BackendUnavailableError("no binary"),
         },
     )
-    result = worker_cli.transcribe_claim_audio(
+    result = worker_claim.transcribe_claim_audio(
         claim=known_speaker_claim(fallbacks=WHISPERCPP_AND_MLX), audio_path=Path("/tmp/a.wav")
     )
     assert result.backend_name == "mlx"
@@ -504,8 +504,8 @@ def test_worker_fails_with_every_reason_when_nothing_is_available(monkeypatch) -
             "mlx": BackendUnavailableError("not installed"),
         },
     )
-    with pytest.raises(worker_cli.WorkerError) as info:
-        worker_cli.transcribe_claim_audio(
+    with pytest.raises(worker_client.WorkerError) as info:
+        worker_claim.transcribe_claim_audio(
             claim=known_speaker_claim(fallbacks=WHISPERCPP_AND_MLX), audio_path=Path("/tmp/a.wav")
         )
     message = str(info.value)
@@ -517,7 +517,7 @@ def test_worker_fails_with_every_reason_when_nothing_is_available(monkeypatch) -
 def test_worker_fails_at_once_on_any_other_error(monkeypatch) -> None:
     calls = install_worker_backends(monkeypatch, {"parakeet": RuntimeError("Parakeet crashed")})
     with pytest.raises(RuntimeError, match="Parakeet crashed"):
-        worker_cli.transcribe_claim_audio(
+        worker_claim.transcribe_claim_audio(
             claim=known_speaker_claim(fallbacks=WHISPERCPP_AND_MLX), audio_path=Path("/tmp/a.wav")
         )
     assert [name for name, _ in calls] == ["parakeet"]
@@ -525,8 +525,8 @@ def test_worker_fails_at_once_on_any_other_error(monkeypatch) -> None:
 
 def test_worker_without_fallbacks_behaves_as_before(monkeypatch) -> None:
     calls = install_worker_backends(monkeypatch, {"parakeet": BackendUnavailableError("gone")})
-    with pytest.raises(worker_cli.WorkerError, match="parakeet: gone"):
-        worker_cli.transcribe_claim_audio(
+    with pytest.raises(worker_client.WorkerError, match="parakeet: gone"):
+        worker_claim.transcribe_claim_audio(
             claim=known_speaker_claim(), audio_path=Path("/tmp/a.wav")
         )
     assert [name for name, _ in calls] == ["parakeet"]
@@ -538,8 +538,8 @@ def test_worker_without_fallbacks_behaves_as_before(monkeypatch) -> None:
 )
 def test_worker_rejects_malformed_fallbacks(monkeypatch, fallbacks: object) -> None:
     calls = install_worker_backends(monkeypatch, {})
-    with pytest.raises(worker_cli.WorkerError):
-        worker_cli.transcribe_claim_audio(
+    with pytest.raises(worker_client.WorkerError):
+        worker_claim.transcribe_claim_audio(
             claim=known_speaker_claim(fallbacks=fallbacks), audio_path=Path("/tmp/a.wav")
         )
     assert calls == []
@@ -555,7 +555,7 @@ def test_remote_stt_waits_while_the_non_interactive_lane_is_occupied(
     finished = threading.Event()
 
     def run() -> None:
-        worker_cli.transcribe_claim_audio(
+        worker_claim.transcribe_claim_audio(
             claim=known_speaker_claim(), audio_path=Path("/tmp/a.wav")
         )
         finished.set()
@@ -596,27 +596,27 @@ def parakeet_runtime(settings, tmp_path: Path):
 def test_capabilities_advertise_parakeet_only_with_cli_and_complete_model(
     parakeet_runtime: Path, settings
 ) -> None:
-    capabilities = worker_cli.build_capabilities()
+    capabilities = worker_capabilities.build_capabilities()
     assert capabilities["backends"] == ["parakeet", "whispercpp"]
     assert "parakeet-tdt-0.6b-v3" in capabilities["models"]
 
     (parakeet_runtime / "model.safetensors").unlink()
-    refreshed = worker_cli.with_current_stt_runtimes(capabilities)
+    refreshed = worker_capabilities.with_current_stt_runtimes(capabilities)
     assert refreshed["backends"] == ["whispercpp"]
     assert "parakeet-tdt-0.6b-v3" not in refreshed["models"]
     assert refreshed["output_formats"] == capabilities["output_formats"]
 
     (parakeet_runtime / "model.safetensors").write_bytes(b"weights")
     settings.VOXHELM_PARAKEET_BIN = "voxhelm-no-such-parakeet"
-    assert "parakeet" not in worker_cli.with_current_stt_runtimes(capabilities)["backends"]
+    assert "parakeet" not in worker_capabilities.with_current_stt_runtimes(capabilities)["backends"]
     settings.VOXHELM_PARAKEET_BIN = str(parakeet_runtime.parent / "parakeet-mlx")
     settings.VOXHELM_PARAKEET_MODEL_DIR = ""
-    assert "parakeet" not in worker_cli.with_current_stt_runtimes(capabilities)["backends"]
+    assert "parakeet" not in worker_capabilities.with_current_stt_runtimes(capabilities)["backends"]
 
 
 def test_worker_rechecks_parakeet_on_every_heartbeat(parakeet_runtime: Path, monkeypatch) -> None:
-    monkeypatch.setattr(worker_cli, "setup_django_for_worker", lambda: None)
-    monkeypatch.setattr(worker_cli, "log_startup", lambda config: None)
+    monkeypatch.setattr(remote_worker_cli, "setup_django_for_worker", lambda: None)
+    monkeypatch.setattr(remote_worker_cli, "log_startup", lambda config: None)
     seen: list[list[str]] = []
 
     def run_once(*, config, client, capabilities):
@@ -627,10 +627,12 @@ def test_worker_rechecks_parakeet_on_every_heartbeat(parakeet_runtime: Path, mon
             return True
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(worker_cli, "run_worker_once", run_once)
+    monkeypatch.setattr(remote_worker_cli, "run_worker_once", run_once)
     monkeypatch.setenv("VOXHELM_WORKER_TOKEN", "token")
 
-    exit_code = worker_cli.main(["--base-url", "http://voxhelm.local", "--worker-id", "atlas"])
+    exit_code = remote_worker_cli.main(
+        ["--base-url", "http://voxhelm.local", "--worker-id", "atlas"]
+    )
 
     assert exit_code == 130
     assert seen == [["parakeet", "whispercpp"], ["whispercpp"]]
@@ -638,7 +640,7 @@ def test_worker_rechecks_parakeet_on_every_heartbeat(parakeet_runtime: Path, mon
 
 def test_worker_logs_the_parakeet_cli_version(parakeet_runtime: Path, caplog) -> None:
     with caplog.at_level("INFO", logger="voxhelm.remote_worker"):
-        worker_cli.log_parakeet_version()
+        worker_capabilities.log_parakeet_version()
     assert "parakeet cli version=parakeet-mlx 0.5.3" in caplog.text
 
 
@@ -731,7 +733,7 @@ def test_capabilities_advertise_an_available_whispercpp_outside_the_chain(
     settings.VOXHELM_WHISPERCPP_BIN = str(binary)
     settings.VOXHELM_WHISPERCPP_MODEL = str(model)
 
-    assert worker_cli.build_capabilities()["backends"] == sorted({primary, "whispercpp"})
+    assert worker_capabilities.build_capabilities()["backends"] == sorted({primary, "whispercpp"})
 
     model.unlink()
-    assert worker_cli.build_capabilities()["backends"] == [primary]
+    assert worker_capabilities.build_capabilities()["backends"] == [primary]

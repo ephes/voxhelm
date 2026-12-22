@@ -192,7 +192,7 @@ clean contributor reference material are the preferred follow-up direction.
   ops-control `34cb5a62` (origin/main, 2026-12-09): `files/mac-apps/playbook-literals.json` lists the host in
   `voxhelm_remote_worker_allowed_url_hosts` but only `s3.home…` and `rustfs.home…` in
   `voxhelm_remote_worker_private_url_hosts`, and the ops-deploy worker env renders no `VOXHELM_TRUSTED_HTTP_HOSTS`.
-  The worker fetches claim URLs itself (`jobs/remote_worker_cli.py`, `download_allowed_media`), so a plain-HTTP
+  The worker fetches claim URLs itself (`jobs/worker_claim.py`, `download_allowed_media`), so a plain-HTTP
   macmini URL (trusted on the control plane) fails its scheme check and an HTTPS one that resolves to a tailnet
   address fails the private-address check. Decide in ops-control: drop the host from the worker allowlist, or add it
   to the worker's private (HTTPS) or trusted HTTP hosts.

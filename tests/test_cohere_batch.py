@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from jobs import remote_worker_cli as worker_cli
+from jobs import worker_capabilities, worker_claim
 from jobs.models import Job
 from tests import test_cohere
 from tests.test_cohere import backend_for, params, post
@@ -384,28 +384,28 @@ def cohere_runtime(settings, monkeypatch, tmp_path: Path) -> Path:
     settings.VOXHELM_COHERE_MODEL_DIR = str(model_dir)
     settings.VOXHELM_COHERE_MODEL_NAME = "cohere-transcribe-2.0"
     monkeypatch.setitem(sys.modules, "mlx_audio", types.ModuleType("mlx_audio"))
-    monkeypatch.setattr(worker_cli, "module_available", lambda name: name in sys.modules)
+    monkeypatch.setattr(worker_capabilities, "module_available", lambda name: name in sys.modules)
     return model_dir
 
 
 def test_capabilities_advertise_cohere_only_with_mlx_audio_and_a_complete_model(
     cohere_runtime: Path, settings, monkeypatch
 ) -> None:
-    capabilities = worker_cli.build_capabilities()
+    capabilities = worker_capabilities.build_capabilities()
     assert capabilities["backends"] == ["cohere", "mlx"]
     assert "cohere-transcribe-2.0" in capabilities["models"]
 
     (cohere_runtime / "tokenizer.json").unlink()
-    refreshed = worker_cli.with_current_stt_runtimes(capabilities)
+    refreshed = worker_capabilities.with_current_stt_runtimes(capabilities)
     assert refreshed["backends"] == ["mlx"]
     assert "cohere-transcribe-2.0" not in refreshed["models"]
 
     (cohere_runtime / "tokenizer.json").write_text("{}")
     monkeypatch.delitem(sys.modules, "mlx_audio")
-    assert "cohere" not in worker_cli.with_current_stt_runtimes(capabilities)["backends"]
+    assert "cohere" not in worker_capabilities.with_current_stt_runtimes(capabilities)["backends"]
     monkeypatch.setitem(sys.modules, "mlx_audio", types.ModuleType("mlx_audio"))
     settings.VOXHELM_COHERE_MODEL_DIR = ""
-    assert "cohere" not in worker_cli.with_current_stt_runtimes(capabilities)["backends"]
+    assert "cohere" not in worker_capabilities.with_current_stt_runtimes(capabilities)["backends"]
 
 
 def test_a_worker_runs_cohere_with_segment_times_and_falls_back(monkeypatch) -> None:
@@ -421,7 +421,7 @@ def test_a_worker_runs_cohere_with_segment_times_and_falls_back(monkeypatch) -> 
         "fallbacks": [{"backend": "mlx", "model": "mlx-community/whisper-large-v3-mlx"}],
     }
 
-    result = worker_cli.transcribe_claim_audio(claim=claim, audio_path=Path("/tmp/a.wav"))
+    result = worker_claim.transcribe_claim_audio(claim=claim, audio_path=Path("/tmp/a.wav"))
 
     assert result.backend_name == "mlx"
     assert [(name, p.segment_timings, p.word_timestamps) for name, p in calls] == [
@@ -434,7 +434,7 @@ def test_a_cohere_name_shared_with_whisper_stays_advertised(cohere_runtime: Path
     settings.VOXHELM_MLX_MODEL = "shared-name"
     settings.VOXHELM_COHERE_MODEL_NAME = "shared-name"
     settings.VOXHELM_COHERE_MODEL_DIR = ""
-    capabilities = worker_cli.build_capabilities()
+    capabilities = worker_capabilities.build_capabilities()
     assert capabilities["backends"] == ["mlx"]
     assert "shared-name" in capabilities["models"]
 
@@ -486,10 +486,12 @@ def test_a_cohere_name_shared_with_parakeet_stays_advertised(
     settings.VOXHELM_PARAKEET_MODEL_NAME = "shared-name"
     settings.VOXHELM_COHERE_MODEL_NAME = "shared-name"
     settings.VOXHELM_COHERE_MODEL_DIR = ""
-    monkeypatch.setattr(worker_cli, "parakeet_runtime_available", lambda: True)
-    monkeypatch.setattr(worker_cli, "available_profile_names", lambda: ["ad-analysis-v1"])
+    monkeypatch.setattr(worker_capabilities, "parakeet_runtime_available", lambda: True)
+    monkeypatch.setattr(worker_capabilities, "available_profile_names", lambda: ["ad-analysis-v1"])
 
-    refreshed = worker_cli.with_current_stt_runtimes({"backends": ["mlx"], "models": ["m"]})
+    refreshed = worker_capabilities.with_current_stt_runtimes(
+        {"backends": ["mlx"], "models": ["m"]}
+    )
 
     assert refreshed["backends"] == ["mlx", "parakeet"]
     assert "shared-name" in refreshed["models"]
@@ -596,7 +598,7 @@ def record_releases(monkeypatch) -> list[bool]:
         releases.append(True)
         return True
 
-    monkeypatch.setattr(worker_cli, "release_cohere_models", release)
+    monkeypatch.setattr(worker_claim, "release_cohere_models", release)
     return releases
 
 
@@ -611,7 +613,7 @@ def test_a_worker_releases_cohere_after_a_cohere_job(monkeypatch, errors) -> Non
     install_worker_backends(monkeypatch, errors)
     releases = record_releases(monkeypatch)
 
-    worker_cli.transcribe_claim_audio(claim=cohere_claim(), audio_path=Path("/tmp/a.wav"))
+    worker_claim.transcribe_claim_audio(claim=cohere_claim(), audio_path=Path("/tmp/a.wav"))
 
     assert releases == [True]
 
@@ -631,7 +633,7 @@ def test_a_failed_cohere_job_frees_the_model_before_the_release(monkeypatch) -> 
             raise RuntimeError("decode failed")
 
     monkeypatch.setattr(
-        worker_cli, "build_backend_service", lambda *, backend_name, model_name: FailingCohere()
+        worker_claim, "build_backend_service", lambda *, backend_name, model_name: FailingCohere()
     )
     alive_at_release: list[bool] = []
 
@@ -640,10 +642,10 @@ def test_a_failed_cohere_job_frees_the_model_before_the_release(monkeypatch) -> 
         alive_at_release.append(held[0]() is not None)
         return True
 
-    monkeypatch.setattr(worker_cli, "release_cohere_models", release)
+    monkeypatch.setattr(worker_claim, "release_cohere_models", release)
 
     with pytest.raises(RuntimeError, match="decode failed"):
-        worker_cli.transcribe_claim_audio(claim=cohere_claim(), audio_path=Path("/tmp/a.wav"))
+        worker_claim.transcribe_claim_audio(claim=cohere_claim(), audio_path=Path("/tmp/a.wav"))
 
     assert alive_at_release == [False]
 
@@ -656,7 +658,7 @@ def test_other_worker_jobs_leave_cohere_alone(monkeypatch) -> None:
     claim = {**cohere_claim(), "backend": "whispercpp", "model": "ggml-large-v3.bin"}
     claim["fallbacks"] = []
 
-    worker_cli.transcribe_claim_audio(claim=claim, audio_path=Path("/tmp/a.wav"))
+    worker_claim.transcribe_claim_audio(claim=claim, audio_path=Path("/tmp/a.wav"))
 
     assert releases == []
 
@@ -674,9 +676,9 @@ def test_a_worker_releases_cohere_before_the_admission_slot_is_returned(monkeypa
         yield
         raise RuntimeError("slot release failed")
 
-    monkeypatch.setattr(worker_cli, "admit_local_inference", admission)
+    monkeypatch.setattr(worker_claim, "admit_local_inference", admission)
 
     with pytest.raises(RuntimeError, match="slot release failed"):
-        worker_cli.transcribe_claim_audio(claim=cohere_claim(), audio_path=Path("/tmp/a.wav"))
+        worker_claim.transcribe_claim_audio(claim=cohere_claim(), audio_path=Path("/tmp/a.wav"))
 
     assert releases == [True]

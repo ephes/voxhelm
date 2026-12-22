@@ -30,7 +30,7 @@ from transcriptions.types import TranscriptionResult
 
 @dataclass(frozen=True)
 class OutputArtifact:
-    """An artifact the producer can fetch; its name, format and content type are fixed."""
+    """How a file of a job is named, typed and stored."""
 
     name: str
     kind: str

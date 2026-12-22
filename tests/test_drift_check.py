@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from django.utils import timezone
 
-from jobs import remote_worker_cli as worker_cli
+from jobs import remote_worker_cli, worker_capabilities, worker_claim
 from jobs.models import Job, JobArtifact
 from jobs.retention import prune_job_artifacts
 from lane_scheduler import InferenceCancelled
@@ -732,16 +732,18 @@ def test_backstop_removes_the_words_with_their_records(client, settings, runtime
 def test_worker_advertises_the_profile_only_while_the_window_runtime_resolves(runtime, settings):
     settings.VOXHELM_DIARIZATION_BACKEND = "none"
     settings.VOXHELM_WHISPERKIT_ENABLED = False
-    capabilities = worker_cli.build_capabilities()
+    capabilities = worker_capabilities.build_capabilities()
     assert capabilities["profiles"] == [AD_ANALYSIS_V1]
 
     runtime.window.model.rename(runtime.window.model.with_suffix(".moved"))
-    current = worker_cli.with_current_stt_runtimes(capabilities)
+    current = worker_capabilities.with_current_stt_runtimes(capabilities)
     assert current["profiles"] == []
     assert "parakeet" in current["backends"]  # Parakeet alone is not the profile
 
     runtime.window.model.with_suffix(".moved").rename(runtime.window.model)
-    assert worker_cli.with_current_stt_runtimes(capabilities)["profiles"] == [AD_ANALYSIS_V1]
+    assert worker_capabilities.with_current_stt_runtimes(capabilities)["profiles"] == [
+        AD_ANALYSIS_V1
+    ]
 
 
 def test_worker_profile_claim_without_the_window_runtime_is_retryable(runtime):
@@ -749,10 +751,10 @@ def test_worker_profile_claim_without_the_window_runtime_is_retryable(runtime):
     claim = {"id": "job-1", "profile": AD_ANALYSIS_V1, "language": "de"}
 
     with pytest.raises(BackendUnavailableError):
-        worker_cli.transcribe_claim_profile(claim=claim, audio_path=Path("/tmp/a.mp3"))
+        worker_claim.transcribe_claim_profile(claim=claim, audio_path=Path("/tmp/a.mp3"))
     with pytest.raises(FileNotFoundError):
         runtime.args()
-    assert worker_cli.retryable_worker_error(BackendUnavailableError("gone"))
+    assert remote_worker_cli.retryable_worker_error(BackendUnavailableError("gone"))
 
 
 @pytest.mark.django_db

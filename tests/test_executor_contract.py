@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from jobs import media as media_module
-from jobs import remote_worker_cli as worker_cli
+from jobs import remote_worker_cli, worker_capabilities, worker_client
 from jobs.models import Job, JobArtifact
 from jobs.transcript_outputs import PUBLISHED_ARTIFACTS
 from tests.test_ad_analysis_profile import (  # noqa: F401  (fixture)
@@ -35,12 +35,12 @@ ALL_FORMATS = ["podlove", "text", "json", "vtt", "dote"]
 MARKS = [1591000, 1701741]
 
 
-class BridgeClient(worker_cli.WorkerClient):
+class BridgeClient(worker_client.WorkerClient):
     """The worker's client with Django's test client as its transport."""
 
     def __init__(self, client: Any) -> None:
         super().__init__(
-            config=worker_cli.WorkerConfig(
+            config=worker_client.WorkerConfig(
                 base_url="http://voxhelm.local",
                 worker_id="atlas",
                 token="atlas-token",
@@ -59,7 +59,7 @@ class BridgeClient(worker_cli.WorkerClient):
             HTTP_AUTHORIZATION=f"Bearer {self.config.token}",
         )
         if response.status_code >= 400:
-            raise worker_cli.WorkerHttpError(
+            raise worker_client.WorkerHttpError(
                 status=response.status_code, detail=response.content.decode()
             )
         return response.status_code, response.json() if response.content else None
@@ -100,7 +100,7 @@ def engines(settings, monkeypatch, tmp_path):
     )
     monkeypatch.setattr(PyannoteEmbeddingBackend, "embed", lambda self, samples, rate: [1.0, 0.0])
     # pyannote.audio is not a test dependency.
-    monkeypatch.setattr(worker_cli, "diarization_runtime_available", lambda: True)
+    monkeypatch.setattr(worker_capabilities, "diarization_runtime_available", lambda: True)
     fetches: list[str] = []
 
     def fetch(*, source_url: str, **kwargs: Any) -> media_module.FetchedUrl:
@@ -130,12 +130,12 @@ def run_remotely(client, settings, payload: dict[str, Any]) -> dict[str, Any]:
     response = post_job(client, {**payload, "task_ref": "remote"})
     assert response.status_code == 201, response.content
     bridge = BridgeClient(client)
-    outcome = worker_cli.run_worker_once(
-        config=bridge.config, client=bridge, capabilities=worker_cli.build_capabilities()
+    outcome = remote_worker_cli.run_worker_once(
+        config=bridge.config, client=bridge, capabilities=worker_capabilities.build_capabilities()
     )
     job_url = f"/v1/jobs/{response.json()['id']}"
     body = client.get(job_url, **producer_headers()).json()
-    assert outcome is worker_cli.WorkerOutcome.SUCCEEDED, body
+    assert outcome is remote_worker_cli.WorkerOutcome.SUCCEEDED, body
     return body
 
 

@@ -10,17 +10,22 @@ from unittest.mock import Mock
 
 import pytest
 
-from jobs import remote_worker_cli as worker_cli
-from jobs import transcript_outputs
+from jobs import (
+    remote_worker_cli,
+    transcript_outputs,
+    worker_capabilities,
+    worker_claim,
+    worker_client,
+)
 from jobs.artifacts import current_artifact_store_identity, get_artifact_store
 from jobs.media import DownloadedMedia
 from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 
-class RecordingClient(worker_cli.WorkerClient):
+class RecordingClient(worker_client.WorkerClient):
     def __init__(self) -> None:
         super().__init__(
-            config=worker_cli.WorkerConfig(
+            config=worker_client.WorkerConfig(
                 base_url="http://voxhelm.local",
                 worker_id="atlas",
                 token="token",
@@ -98,9 +103,9 @@ class LoopSttService:
 
 
 def test_transcribe_claim_audio_sanitizes_repeated_loop(monkeypatch: Any) -> None:
-    monkeypatch.setattr(worker_cli, "build_backend_service", lambda **_: LoopSttService())
+    monkeypatch.setattr(worker_claim, "build_backend_service", lambda **_: LoopSttService())
 
-    result = worker_cli.transcribe_claim_audio(
+    result = worker_claim.transcribe_claim_audio(
         claim=base_claim(),
         audio_path=Path("/tmp/episode.wav"),
     )
@@ -124,15 +129,15 @@ def test_transcribe_claim_audio_requests_word_timestamps_for_known_speaker_claim
     monkeypatch: Any,
 ) -> None:
     service = RecordingSttService()
-    monkeypatch.setattr(worker_cli, "build_backend_service", lambda **_: service)
+    monkeypatch.setattr(worker_claim, "build_backend_service", lambda **_: service)
     known_speaker_claim = base_claim()
     known_speaker_claim["output"]["diarization"] = {
         "enabled": True,
         "strategy": "pyannote_known_speaker",
     }
 
-    worker_cli.transcribe_claim_audio(claim=base_claim(), audio_path=Path("/tmp/episode.wav"))
-    worker_cli.transcribe_claim_audio(
+    worker_claim.transcribe_claim_audio(claim=base_claim(), audio_path=Path("/tmp/episode.wav"))
+    worker_claim.transcribe_claim_audio(
         claim=known_speaker_claim, audio_path=Path("/tmp/episode.wav")
     )
 
@@ -144,22 +149,22 @@ def test_worker_version_reports_installed_package_version() -> None:
         expected = importlib.metadata.version("voxhelm")
     except importlib.metadata.PackageNotFoundError:
         expected = "unknown"
-    assert worker_cli.worker_version() == expected
+    assert remote_worker_cli.worker_version() == expected
 
 
 def test_log_startup_emits_version_and_worker_id(caplog: Any) -> None:
-    config = worker_cli.WorkerConfig(
+    config = worker_client.WorkerConfig(
         base_url="http://voxhelm.local",
         worker_id="studio",
         token="token",
         hostname="studio.tailde2ec.ts.net",
     )
     with caplog.at_level(logging.INFO, logger="voxhelm.remote_worker"):
-        worker_cli.log_startup(config)
+        remote_worker_cli.log_startup(config)
 
     messages = [record.getMessage() for record in caplog.records]
     assert any(
-        f"version={worker_cli.worker_version()}" in message and "worker_id=studio" in message
+        f"version={remote_worker_cli.worker_version()}" in message and "worker_id=studio" in message
         for message in messages
     )
 
@@ -199,7 +204,7 @@ def install_fake_download(monkeypatch: Any, tmp_path: Path) -> None:
             source_kind="url",
         )
 
-    monkeypatch.setattr(worker_cli, "download_allowed_media", fake_download_allowed_media)
+    monkeypatch.setattr(worker_claim, "download_allowed_media", fake_download_allowed_media)
 
 
 def completed_payload(client: RecordingClient) -> dict[str, Any]:
@@ -220,15 +225,15 @@ def test_process_claim_uploads_source_and_requested_transcripts(
 ) -> None:
     configure_filesystem_store(settings, tmp_path / "artifacts")
     install_fake_download(monkeypatch, tmp_path)
-    monkeypatch.setattr(worker_cli, "build_backend_service", lambda **_: FakeSttService())
+    monkeypatch.setattr(worker_claim, "build_backend_service", lambda **_: FakeSttService())
 
     client = RecordingClient()
     claim = base_claim()
     if omit_formats:
         del claim["output"]["formats"]
-    worker_cli.process_claim(
+    worker_claim.process_claim(
         claim,
-        config=worker_cli.WorkerConfig(
+        config=worker_client.WorkerConfig(
             base_url="http://voxhelm.local",
             worker_id="atlas",
             token="token",
@@ -271,17 +276,19 @@ def test_worker_rejects_unsupported_format_before_materializing(monkeypatch):
     download = Mock(side_effect=AssertionError("input download started"))
     transcribe = Mock()
     store = Mock()
-    monkeypatch.setattr(worker_cli, "download_allowed_media", download)
-    monkeypatch.setattr(worker_cli, "transcribe_claim_audio", transcribe)
-    monkeypatch.setattr(worker_cli, "get_artifact_store_for_identity", lambda _identity: store)
+    monkeypatch.setattr(worker_claim, "download_allowed_media", download)
+    monkeypatch.setattr(worker_claim, "transcribe_claim_audio", transcribe)
+    monkeypatch.setattr(worker_claim, "get_artifact_store_for_identity", lambda _identity: store)
 
-    outcome = worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    outcome = remote_worker_cli.run_worker_once(
+        config=client.config, client=client, capabilities={}
+    )
 
     download.assert_not_called()
     transcribe.assert_not_called()
     assert store.mock_calls == []
     assert client.completed is None
-    assert outcome is worker_cli.WorkerOutcome.FAILED
+    assert outcome is remote_worker_cli.WorkerOutcome.FAILED
     report_failure.assert_called_once_with(
         job_id=claim["id"],
         lease_token=claim["lease_token"],
@@ -297,7 +304,7 @@ def test_process_claim_uploads_known_speaker_sidecar(
 ) -> None:
     configure_filesystem_store(settings, tmp_path / "artifacts")
     install_fake_download(monkeypatch, tmp_path)
-    monkeypatch.setattr(worker_cli, "build_backend_service", lambda **_: FakeSttService())
+    monkeypatch.setattr(worker_claim, "build_backend_service", lambda **_: FakeSttService())
 
     def fake_run_known_speaker(
         diarization: dict[str, Any],
@@ -341,9 +348,9 @@ def test_process_claim_uploads_known_speaker_sidecar(
     }
 
     client = RecordingClient()
-    worker_cli.process_claim(
+    worker_claim.process_claim(
         claim,
-        config=worker_cli.WorkerConfig(
+        config=worker_client.WorkerConfig(
             base_url="http://voxhelm.local",
             worker_id="atlas",
             token="token",
@@ -383,9 +390,9 @@ def test_build_capabilities_advertises_known_speaker_when_diarization_enabled(
     settings.VOXHELM_WHISPERKIT_ENABLED = False
     settings.VOXHELM_DIARIZATION_BACKEND = "pyannote"
     settings.VOXHELM_HUGGINGFACE_TOKEN = "hf-token"
-    monkeypatch.setattr(worker_cli, "module_available", lambda module_name: True)
+    monkeypatch.setattr(worker_capabilities, "module_available", lambda module_name: True)
 
-    capabilities = worker_cli.build_capabilities()
+    capabilities = worker_capabilities.build_capabilities()
 
     assert capabilities["backends"] == ["whispercpp"]
     assert "ggml-large-v3.bin" in capabilities["models"]
@@ -408,12 +415,12 @@ def test_build_capabilities_does_not_advertise_missing_diarization_runtime(
     settings.VOXHELM_DIARIZATION_BACKEND = "pyannote"
     settings.VOXHELM_HUGGINGFACE_TOKEN = "hf-token"
     monkeypatch.setattr(
-        worker_cli,
+        worker_capabilities,
         "module_available",
         lambda module_name: module_name != "pyannote.audio",
     )
 
-    capabilities = worker_cli.build_capabilities()
+    capabilities = worker_capabilities.build_capabilities()
 
     assert "speakers" not in capabilities["output_formats"]
     assert capabilities["diarization"] == {
@@ -425,11 +432,11 @@ def test_build_capabilities_does_not_advertise_missing_diarization_runtime(
 
 def test_parse_worker_config_uses_django_token_map(settings: Any) -> None:
     settings.VOXHELM_WORKER_TOKENS = {"atlas": "json-style-token"}
-    args = worker_cli.build_arg_parser().parse_args(
+    args = remote_worker_cli.build_arg_parser().parse_args(
         ["--base-url", "http://voxhelm.local", "--worker-id", "atlas"]
     )
 
-    config = worker_cli.parse_worker_config(args)
+    config = remote_worker_cli.parse_worker_config(args)
 
     assert config.token == "json-style-token"
 
@@ -469,25 +476,27 @@ def test_worker_checks_staged_upload(monkeypatch, settings, tmp_path, size_field
         destination.touch(exist_ok=False)
         return destination
 
-    monkeypatch.setattr(worker_cli, "reserve_temp_media_path", reserve)
+    monkeypatch.setattr(worker_claim, "reserve_temp_media_path", reserve)
     transcribe = Mock(return_value=sample_transcription_result())
-    monkeypatch.setattr(worker_cli, "transcribe_claim_audio", transcribe)
+    monkeypatch.setattr(worker_claim, "transcribe_claim_audio", transcribe)
     client = RecordingClient()
     monkeypatch.setattr(client, "claim", lambda **_: claim)
     monkeypatch.setattr(client, "heartbeat_worker", lambda **_: {})
     report_failure = Mock()
     monkeypatch.setattr(client, "fail_job", report_failure)
 
-    outcome = worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    outcome = remote_worker_cli.run_worker_once(
+        config=client.config, client=client, capabilities={}
+    )
 
     assert not destination.exists()
     if error is None:
-        assert outcome is worker_cli.WorkerOutcome.SUCCEEDED
+        assert outcome is remote_worker_cli.WorkerOutcome.SUCCEEDED
         transcribe.assert_called_once()
         assert "transcript.txt" in artifact_by_name(completed_payload(client))
         report_failure.assert_not_called()
     else:
-        assert outcome is worker_cli.WorkerOutcome.FAILED
+        assert outcome is remote_worker_cli.WorkerOutcome.FAILED
         transcribe.assert_not_called()
         assert client.completed is None
         assert not (root / claim["artifact_prefix"]).exists()
@@ -499,9 +508,9 @@ def test_worker_checks_staged_upload(monkeypatch, settings, tmp_path, size_field
 @pytest.mark.parametrize("size", [-1, True, 7.0, "7"])
 def test_invalid_staged_size_fails_before_download(monkeypatch, size):
     open_store = Mock()
-    monkeypatch.setattr(worker_cli, "get_artifact_store_for_identity", open_store)
-    with pytest.raises(worker_cli.WorkerError, match=r"claim\.input\.size_bytes"):
-        worker_cli.materialize_staged_upload(
+    monkeypatch.setattr(worker_claim, "get_artifact_store_for_identity", open_store)
+    with pytest.raises(worker_client.WorkerError, match=r"claim\.input\.size_bytes"):
+        worker_claim.materialize_staged_upload(
             {"filename": "input.mp3", "size_bytes": size, "staged_artifact": {"storage_key": "src"}}
         )
     open_store.assert_not_called()
@@ -524,15 +533,15 @@ def test_materialize_staged_upload_removes_reserved_file_on_download_failure(
             assert destination_path == destination
             raise RuntimeError("download failed")
 
-    monkeypatch.setattr(worker_cli, "reserve_temp_media_path", fake_reserve_temp_media_path)
+    monkeypatch.setattr(worker_claim, "reserve_temp_media_path", fake_reserve_temp_media_path)
     monkeypatch.setattr(
-        worker_cli,
+        worker_claim,
         "get_artifact_store_for_identity",
         lambda _identity: FailingStore(),
     )
 
     with pytest.raises(RuntimeError, match="download failed"):
-        worker_cli.materialize_staged_upload(
+        worker_claim.materialize_staged_upload(
             {
                 "kind": "upload",
                 "filename": "input.mp3",
@@ -591,8 +600,8 @@ def test_worker_api_refuses_credential_redirects(status, operation):
     origin = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
     origin_thread = threading.Thread(target=origin.serve_forever, daemon=True)
     origin_thread.start()
-    client = worker_cli.WorkerClient(
-        config=worker_cli.WorkerConfig(
+    client = worker_client.WorkerClient(
+        config=worker_client.WorkerConfig(
             base_url=f"http://127.0.0.1:{origin.server_port}",
             worker_id="test-worker",
             token="synthetic-worker-credential",
@@ -610,7 +619,7 @@ def test_worker_api_refuses_credential_redirects(status, operation):
         if status == 200:
             assert isinstance(request(), dict)
         else:
-            with pytest.raises(worker_cli.WorkerError, match="redirects are refused") as error:
+            with pytest.raises(worker_client.WorkerError, match="redirects are refused") as error:
                 request()
             assert "synthetic-worker-credential" not in str(error.value)
             assert "credential-destination" not in str(error.value)
@@ -629,18 +638,18 @@ def test_worker_api_refuses_credential_redirects(status, operation):
 @pytest.mark.parametrize("log_level", ["INFO", "CRITICAL"])
 def test_main_warns_for_token_flag_without_disclosing_value(monkeypatch, capsys, log_level):
     monkeypatch.setenv("VOXHELM_WORKER_TOKEN", "environment-secret")
-    monkeypatch.setattr(worker_cli, "setup_django_for_worker", lambda: None)
-    monkeypatch.setattr(worker_cli, "build_capabilities", lambda: {})
-    monkeypatch.setattr(worker_cli, "log_startup", lambda config: None)
+    monkeypatch.setattr(remote_worker_cli, "setup_django_for_worker", lambda: None)
+    monkeypatch.setattr(remote_worker_cli, "build_capabilities", lambda: {})
+    monkeypatch.setattr(remote_worker_cli, "log_startup", lambda config: None)
     seen = []
 
     def run_once(*, config, client, capabilities):
         seen.append(config.token)
         return False
 
-    monkeypatch.setattr(worker_cli, "run_worker_once", run_once)
+    monkeypatch.setattr(remote_worker_cli, "run_worker_once", run_once)
     assert (
-        worker_cli.main(
+        remote_worker_cli.main(
             [
                 "--base-url",
                 "http://voxhelm.local",
@@ -676,17 +685,17 @@ def test_main_environment_token_does_not_warn(monkeypatch, tmp_path, capsys, use
         args.extend(["--env-file", str(env_file)])
     else:
         monkeypatch.setenv("VOXHELM_WORKER_TOKEN", "environment-secret")
-    monkeypatch.setattr(worker_cli, "setup_django_for_worker", lambda: None)
-    monkeypatch.setattr(worker_cli, "build_capabilities", lambda: {})
-    monkeypatch.setattr(worker_cli, "log_startup", lambda config: None)
+    monkeypatch.setattr(remote_worker_cli, "setup_django_for_worker", lambda: None)
+    monkeypatch.setattr(remote_worker_cli, "build_capabilities", lambda: {})
+    monkeypatch.setattr(remote_worker_cli, "log_startup", lambda config: None)
     seen = []
 
     def run_once(*, config, client, capabilities):
         seen.append(config.token)
         return False
 
-    monkeypatch.setattr(worker_cli, "run_worker_once", run_once)
-    assert worker_cli.main(args) == 0
+    monkeypatch.setattr(remote_worker_cli, "run_worker_once", run_once)
+    assert remote_worker_cli.main(args) == 0
     assert seen == ["environment-secret"]
     output = capsys.readouterr()
     assert output.err == ""
@@ -699,7 +708,7 @@ def test_heartbeater_exit_cancels_active_http(monkeypatch, body_error):
 
     started = threading.Event()
     closed = threading.Event()
-    client = worker_cli.WorkerClient(config=RecordingClient().config)
+    client = worker_client.WorkerClient(config=RecordingClient().config)
 
     import httpx
 
@@ -714,7 +723,7 @@ def test_heartbeater_exit_cancels_active_http(monkeypatch, body_error):
 
     original_client = httpx.AsyncClient
     monkeypatch.setattr(
-        worker_cli.httpx,
+        worker_client.httpx,
         "AsyncClient",
         lambda **kwargs: original_client(
             transport=httpx.MockTransport(
@@ -723,7 +732,7 @@ def test_heartbeater_exit_cancels_active_http(monkeypatch, body_error):
             **kwargs,
         ),
     )
-    heartbeater = worker_cli.LeaseHeartbeater(
+    heartbeater = worker_client.LeaseHeartbeater(
         client=client, job_id="synthetic-job", lease_token="synthetic-lease", interval_seconds=0.001
     )
     # Avoid sleeping for a full production interval in this synchronization test.
@@ -755,7 +764,7 @@ def test_claim_stops_after_lease_loss(monkeypatch, settings, tmp_path, status, l
 
     def beat(**kwargs):
         if kwargs["progress"]["phase"] == loss_phase or revoked.is_set():
-            raise worker_cli.WorkerHttpError(status=status, detail="synthetic")
+            raise worker_client.WorkerHttpError(status=status, detail="synthetic")
         return {}
 
     def infer(**kwargs):
@@ -767,15 +776,15 @@ def test_claim_stops_after_lease_loss(monkeypatch, settings, tmp_path, status, l
         return sample_transcription_result()
 
     active = []
-    original_enter = worker_cli.LeaseHeartbeater.__enter__
+    original_enter = worker_client.LeaseHeartbeater.__enter__
 
     def enter(heartbeater):
         active.append(heartbeater)
         return original_enter(heartbeater)
 
-    monkeypatch.setattr(worker_cli.LeaseHeartbeater, "__enter__", enter)
+    monkeypatch.setattr(worker_client.LeaseHeartbeater, "__enter__", enter)
     monkeypatch.setattr(client, "heartbeat_job", beat)
-    monkeypatch.setattr(worker_cli, "transcribe_claim_audio", infer)
+    monkeypatch.setattr(worker_claim, "transcribe_claim_audio", infer)
     original_render = transcript_outputs.render_transcript
 
     def render(output_format, result, **kwargs):
@@ -786,24 +795,25 @@ def test_claim_stops_after_lease_loss(monkeypatch, settings, tmp_path, status, l
         return original_render(output_format, result, **kwargs)
 
     monkeypatch.setattr(transcript_outputs, "render_transcript", render)
-    original_upload = worker_cli.upload_bytes_artifact
+    original_upload = worker_claim.upload_artifact
 
-    def upload(**kwargs):
-        uploaded.append(kwargs["name"])
-        entry = original_upload(**kwargs)
-        if loss_phase == "during_upload":
-            revoked.set()
-            active[0]._beat_once()
+    def upload(store, artifact_prefix, artifact, content, *, exposed):
+        entry = original_upload(store, artifact_prefix, artifact, content, exposed=exposed)
+        if exposed:
+            uploaded.append(artifact.name)
+            if loss_phase == "during_upload":
+                revoked.set()
+                active[0]._beat_once()
         return entry
 
-    monkeypatch.setattr(worker_cli, "upload_bytes_artifact", upload)
+    monkeypatch.setattr(worker_claim, "upload_artifact", upload)
     if status == 503:
-        worker_cli.process_claim(base_claim(), config=client.config, client=client)
+        worker_claim.process_claim(base_claim(), config=client.config, client=client)
         assert client.completed is not None
         assert inferred and rendered and uploaded
     else:
-        with pytest.raises(worker_cli.WorkerError, match="revoked"):
-            worker_cli.process_claim(base_claim(), config=client.config, client=client)
+        with pytest.raises(worker_client.WorkerError, match="revoked"):
+            worker_claim.process_claim(base_claim(), config=client.config, client=client)
         assert bool(inferred) == (loss_phase != "transcribe")
         assert rendered == (["text"] if loss_phase in {"during_render", "during_upload"} else [])
         assert uploaded == (["transcript.txt"] if loss_phase == "during_upload" else [])
@@ -817,26 +827,26 @@ def test_lost_lease_is_not_reported_as_failure(monkeypatch):
     monkeypatch.setattr(client, "fail_job", lambda **kwargs: pytest.fail("stale failure report"))
 
     def process(*args, **kwargs):
-        raise worker_cli.WorkerLeaseLost("synthetic revoked lease")
+        raise worker_client.WorkerLeaseLost("synthetic revoked lease")
 
-    monkeypatch.setattr(worker_cli, "process_claim", process)
-    with pytest.raises(worker_cli.WorkerLeaseLost):
-        worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    monkeypatch.setattr(remote_worker_cli, "process_claim", process)
+    with pytest.raises(worker_client.WorkerLeaseLost):
+        remote_worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
 
 
 @pytest.mark.parametrize(
-    "original_error", [None, ValueError("synthetic"), worker_cli.WorkerLeaseLost("revoked")]
+    "original_error", [None, ValueError("synthetic"), worker_client.WorkerLeaseLost("revoked")]
 )
 def test_heartbeat_join_timeout_preserves_original_outcome(original_error):
     from unittest.mock import Mock
 
-    beat = worker_cli.LeaseHeartbeater(
+    beat = worker_client.LeaseHeartbeater(
         client=RecordingClient(), job_id="synthetic", lease_token="lease", interval_seconds=60
     )
     beat._thread = Mock()
     beat._thread.is_alive.return_value = True
     if original_error is None:
-        with pytest.raises(worker_cli.WorkerHeartbeatShutdownError):
+        with pytest.raises(worker_client.WorkerHeartbeatShutdownError):
             beat.__exit__(None, None, None)
     else:
         # Context manager propagation preserves the body's existing exception.
@@ -851,7 +861,7 @@ def test_lease_loss_during_failed_inference_does_not_report_failure(
     install_fake_download(monkeypatch, tmp_path)
     client = RecordingClient()
     active = []
-    original_enter = worker_cli.LeaseHeartbeater.__enter__
+    original_enter = worker_client.LeaseHeartbeater.__enter__
 
     def enter(beat):
         active.append(beat)
@@ -861,13 +871,13 @@ def test_lease_loss_during_failed_inference_does_not_report_failure(
         active[0]._lost.set()
         raise ValueError("synthetic model failure after revocation")
 
-    monkeypatch.setattr(worker_cli.LeaseHeartbeater, "__enter__", enter)
-    monkeypatch.setattr(worker_cli, "transcribe_claim_audio", infer)
+    monkeypatch.setattr(worker_client.LeaseHeartbeater, "__enter__", enter)
+    monkeypatch.setattr(worker_claim, "transcribe_claim_audio", infer)
     monkeypatch.setattr(client, "heartbeat_worker", lambda **kwargs: {})
     monkeypatch.setattr(client, "claim", lambda **kwargs: base_claim())
     monkeypatch.setattr(client, "fail_job", lambda **kwargs: pytest.fail("stale failure report"))
-    with pytest.raises(worker_cli.WorkerLeaseLost):
-        worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    with pytest.raises(worker_client.WorkerLeaseLost):
+        remote_worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
 
 
 def test_heartbeat_shutdown_error_does_not_report_failure(monkeypatch):
@@ -879,11 +889,11 @@ def test_heartbeat_shutdown_error_does_not_report_failure(monkeypatch):
     )
 
     def process(*args, **kwargs):
-        raise worker_cli.WorkerHeartbeatShutdownError("synthetic")
+        raise worker_client.WorkerHeartbeatShutdownError("synthetic")
 
-    monkeypatch.setattr(worker_cli, "process_claim", process)
-    with pytest.raises(worker_cli.WorkerHeartbeatShutdownError):
-        worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    monkeypatch.setattr(remote_worker_cli, "process_claim", process)
+    with pytest.raises(worker_client.WorkerHeartbeatShutdownError):
+        remote_worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
 
 
 def test_late_heartbeat_conflict_does_not_override_completion(monkeypatch, settings, tmp_path):
@@ -891,7 +901,7 @@ def test_late_heartbeat_conflict_does_not_override_completion(monkeypatch, setti
     install_fake_download(monkeypatch, tmp_path)
     client = RecordingClient()
     active = []
-    original_enter = worker_cli.LeaseHeartbeater.__enter__
+    original_enter = worker_client.LeaseHeartbeater.__enter__
     original_complete = client.complete_job
 
     def enter(beat):
@@ -904,13 +914,13 @@ def test_late_heartbeat_conflict_does_not_override_completion(monkeypatch, setti
         active[0]._lost.set()
         return result
 
-    monkeypatch.setattr(worker_cli.LeaseHeartbeater, "__enter__", enter)
-    monkeypatch.setattr(worker_cli, "build_backend_service", lambda **kwargs: FakeSttService())
+    monkeypatch.setattr(worker_client.LeaseHeartbeater, "__enter__", enter)
+    monkeypatch.setattr(worker_claim, "build_backend_service", lambda **kwargs: FakeSttService())
     monkeypatch.setattr(client, "complete_job", complete)
     monkeypatch.setattr(client, "heartbeat_worker", lambda **kwargs: {})
     monkeypatch.setattr(client, "claim", lambda **kwargs: base_claim())
     monkeypatch.setattr(client, "fail_job", lambda **kwargs: pytest.fail("duplicate report"))
-    assert worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    assert remote_worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
     assert client.completed is not None
 
 
@@ -919,11 +929,11 @@ def test_once_exit_status_tracks_processing_outcome(monkeypatch, outcome):
     client = RecordingClient()
     reports = []
     monkeypatch.setenv("VOXHELM_WORKER_TOKEN", "synthetic-credential")
-    monkeypatch.setattr(worker_cli, "setup_django_for_worker", lambda: None)
-    monkeypatch.setattr(worker_cli, "log_parakeet_version", lambda: None)
-    monkeypatch.setattr(worker_cli, "build_capabilities", lambda: {})
-    monkeypatch.setattr(worker_cli, "with_current_stt_runtimes", lambda caps: caps)
-    monkeypatch.setattr(worker_cli, "WorkerClient", lambda **kwargs: client)
+    monkeypatch.setattr(remote_worker_cli, "setup_django_for_worker", lambda: None)
+    monkeypatch.setattr(remote_worker_cli, "log_parakeet_version", lambda: None)
+    monkeypatch.setattr(remote_worker_cli, "build_capabilities", lambda: {})
+    monkeypatch.setattr(remote_worker_cli, "with_current_stt_runtimes", lambda caps: caps)
+    monkeypatch.setattr(remote_worker_cli, "WorkerClient", lambda **kwargs: client)
     monkeypatch.setattr(client, "heartbeat_worker", lambda **kwargs: {})
     monkeypatch.setattr(
         client, "claim", lambda **kwargs: None if outcome == "no_work" else base_claim()
@@ -936,12 +946,12 @@ def test_once_exit_status_tracks_processing_outcome(monkeypatch, outcome):
     def report(**kwargs):
         reports.append(kwargs)
         if outcome == "report_failure":
-            raise worker_cli.WorkerError("synthetic report failed")
+            raise worker_client.WorkerError("synthetic report failed")
         return {}
 
-    monkeypatch.setattr(worker_cli, "process_claim", process)
+    monkeypatch.setattr(remote_worker_cli, "process_claim", process)
     monkeypatch.setattr(client, "fail_job", report)
-    result = worker_cli.main(
+    result = remote_worker_cli.main(
         ["--base-url", "http://synthetic.invalid", "--worker-id", "synthetic", "--once"]
     )
     assert result == (1 if outcome in {"failure", "report_failure"} else 0)
@@ -954,13 +964,15 @@ def test_once_exit_status_tracks_processing_outcome(monkeypatch, outcome):
 @pytest.mark.parametrize("value", ["0", "-1", "3601", str(10**400)])
 def test_startup_rejects_bad_timing_before_runtime_or_network(monkeypatch, option, value):
     monkeypatch.setenv("VOXHELM_WORKER_TOKEN", "synthetic-credential")
-    monkeypatch.setattr(worker_cli, "setup_django_for_worker", lambda: None)
-    monkeypatch.setattr(worker_cli, "log_parakeet_version", lambda: pytest.fail("runtime probe"))
+    monkeypatch.setattr(remote_worker_cli, "setup_django_for_worker", lambda: None)
     monkeypatch.setattr(
-        worker_cli, "WorkerClient", lambda **kwargs: pytest.fail("client constructed")
+        remote_worker_cli, "log_parakeet_version", lambda: pytest.fail("runtime probe")
+    )
+    monkeypatch.setattr(
+        remote_worker_cli, "WorkerClient", lambda **kwargs: pytest.fail("client constructed")
     )
     with pytest.raises(SystemExit) as error:
-        worker_cli.main(
+        remote_worker_cli.main(
             [
                 "--base-url",
                 "http://synthetic.invalid",
@@ -980,8 +992,8 @@ def test_invalid_server_poll_hint_never_claims(monkeypatch, hint):
     client = RecordingClient()
     monkeypatch.setattr(client, "heartbeat_worker", lambda **kwargs: {"poll_after_seconds": hint})
     monkeypatch.setattr(client, "claim", lambda **kwargs: pytest.fail("invalid hint reached claim"))
-    with pytest.raises(worker_cli.WorkerError, match="poll_after_seconds"):
-        worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    with pytest.raises(worker_client.WorkerError, match="poll_after_seconds"):
+        remote_worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
 
 
 @pytest.mark.parametrize("hint", [1, 5, 3600])
@@ -989,25 +1001,27 @@ def test_valid_server_poll_hint_is_used(monkeypatch, hint):
     client = RecordingClient()
     monkeypatch.setattr(client, "heartbeat_worker", lambda **kwargs: {"poll_after_seconds": hint})
     monkeypatch.setattr(client, "claim", lambda **kwargs: None)
-    assert not worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    assert not remote_worker_cli.run_worker_once(
+        config=client.config, client=client, capabilities={}
+    )
     assert client.config.poll_seconds == hint
 
 
 def test_continuous_worker_keeps_polling_after_reported_failure(monkeypatch):
     client = RecordingClient()
     calls = []
-    original_run = worker_cli.run_worker_once
+    original_run = remote_worker_cli.run_worker_once
     monkeypatch.setenv("VOXHELM_WORKER_TOKEN", "synthetic-credential")
-    monkeypatch.setattr(worker_cli, "setup_django_for_worker", lambda: None)
-    monkeypatch.setattr(worker_cli, "log_parakeet_version", lambda: None)
-    monkeypatch.setattr(worker_cli, "build_capabilities", lambda: {})
-    monkeypatch.setattr(worker_cli, "with_current_stt_runtimes", lambda caps: caps)
-    monkeypatch.setattr(worker_cli, "WorkerClient", lambda **kwargs: client)
+    monkeypatch.setattr(remote_worker_cli, "setup_django_for_worker", lambda: None)
+    monkeypatch.setattr(remote_worker_cli, "log_parakeet_version", lambda: None)
+    monkeypatch.setattr(remote_worker_cli, "build_capabilities", lambda: {})
+    monkeypatch.setattr(remote_worker_cli, "with_current_stt_runtimes", lambda caps: caps)
+    monkeypatch.setattr(remote_worker_cli, "WorkerClient", lambda **kwargs: client)
     monkeypatch.setattr(client, "heartbeat_worker", lambda **kwargs: {})
     monkeypatch.setattr(client, "claim", lambda **kwargs: base_claim())
     monkeypatch.setattr(client, "fail_job", lambda **kwargs: {})
     pauses: list[float] = []
-    monkeypatch.setattr(worker_cli, "sleep", pauses.append)
+    monkeypatch.setattr(remote_worker_cli, "sleep", pauses.append)
 
     def process(*args, **kwargs):
         raise ValueError("synthetic inference error")
@@ -1018,14 +1032,16 @@ def test_continuous_worker_keeps_polling_after_reported_failure(monkeypatch):
             raise KeyboardInterrupt
         return original_run(**kwargs)
 
-    monkeypatch.setattr(worker_cli, "process_claim", process)
-    monkeypatch.setattr(worker_cli, "run_worker_once", run)
+    monkeypatch.setattr(remote_worker_cli, "process_claim", process)
+    monkeypatch.setattr(remote_worker_cli, "run_worker_once", run)
     assert (
-        worker_cli.main(["--base-url", "http://synthetic.invalid", "--worker-id", "synthetic"])
+        remote_worker_cli.main(
+            ["--base-url", "http://synthetic.invalid", "--worker-id", "synthetic"]
+        )
         == 130
     )
     assert len(calls) == 2
-    assert pauses == [worker_cli.DEFAULT_POLL_SECONDS]
+    assert pauses == [worker_client.DEFAULT_POLL_SECONDS]
 
 
 def run_loop_with_scripted_polls(monkeypatch, script, *, poll_seconds=5):
@@ -1043,18 +1059,18 @@ def run_loop_with_scripted_polls(monkeypatch, script, *, poll_seconds=5):
             raise step
         return step
 
-    monkeypatch.setattr(worker_cli, "with_current_stt_runtimes", lambda caps: caps)
-    monkeypatch.setattr(worker_cli, "run_worker_once", run)
-    monkeypatch.setattr(worker_cli, "sleep", lambda seconds: pytest.fail("real sleep used"))
-    result = worker_cli.run_worker_loop(
+    monkeypatch.setattr(remote_worker_cli, "with_current_stt_runtimes", lambda caps: caps)
+    monkeypatch.setattr(remote_worker_cli, "run_worker_once", run)
+    monkeypatch.setattr(remote_worker_cli, "sleep", lambda seconds: pytest.fail("real sleep used"))
+    result = remote_worker_cli.run_worker_loop(
         config=client.config, client=client, capabilities={}, sleep_fn=delays.append
     )
     assert result == 130
     return delays
 
 
-def forbidden() -> worker_cli.WorkerHttpError:
-    return worker_cli.WorkerRejected(status=403, detail="Forbidden")
+def forbidden() -> worker_client.WorkerHttpError:
+    return worker_client.WorkerRejected(status=403, detail="Forbidden")
 
 
 def test_rejected_worker_logs_one_concise_line_without_traceback(monkeypatch, caplog):
@@ -1088,7 +1104,7 @@ def test_backoff_cap_never_polls_faster_than_poll_interval(monkeypatch):
 
 
 def test_failed_jobs_back_off_until_a_job_succeeds(monkeypatch):
-    no_work, succeeded, failed = worker_cli.WorkerOutcome
+    no_work, succeeded, failed = remote_worker_cli.WorkerOutcome
     delays = run_loop_with_scripted_polls(
         monkeypatch, [failed, failed, no_work, failed, succeeded, failed]
     )
@@ -1097,7 +1113,7 @@ def test_failed_jobs_back_off_until_a_job_succeeds(monkeypatch):
 
 
 def test_backoff_resets_after_successful_poll(monkeypatch, caplog):
-    no_work = worker_cli.WorkerOutcome.NO_WORK
+    no_work = remote_worker_cli.WorkerOutcome.NO_WORK
     with caplog.at_level(logging.INFO, logger="voxhelm.remote_worker"):
         delays = run_loop_with_scripted_polls(
             monkeypatch,
@@ -1120,17 +1136,17 @@ def test_backoff_resets_after_successful_poll(monkeypatch, caplog):
 @pytest.mark.parametrize(
     "error",
     [
-        worker_cli.WorkerHttpError(status=503, detail="Service Unavailable"),
-        worker_cli.WorkerError("Could not reach Voxhelm worker API: ConnectError."),
+        worker_client.WorkerHttpError(status=503, detail="Service Unavailable"),
+        worker_client.WorkerError("Could not reach Voxhelm worker API: ConnectError."),
         # A 403 from a job report after a claim is not a disabled worker.
-        worker_cli.WorkerHttpError(status=403, detail="Forbidden"),
-        worker_cli.WorkerLeaseLost("lease lost"),
+        worker_client.WorkerHttpError(status=403, detail="Forbidden"),
+        worker_client.WorkerLeaseLost("lease lost"),
     ],
 )
 def test_other_poll_errors_keep_traceback_and_back_off(monkeypatch, caplog, error):
     with caplog.at_level(logging.INFO, logger="voxhelm.remote_worker"):
         delays = run_loop_with_scripted_polls(
-            monkeypatch, [error, error, error, worker_cli.WorkerOutcome.NO_WORK]
+            monkeypatch, [error, error, error, remote_worker_cli.WorkerOutcome.NO_WORK]
         )
 
     assert delays == [5, 10, 20, 5]
@@ -1147,28 +1163,28 @@ def test_403_from_heartbeat_or_claim_is_a_rejection(monkeypatch):
     client = RecordingClient()
 
     def reject(**kwargs):
-        raise worker_cli.WorkerHttpError(status=403, detail="Forbidden")
+        raise worker_client.WorkerHttpError(status=403, detail="Forbidden")
 
     monkeypatch.setattr(client, "heartbeat_worker", reject)
-    with pytest.raises(worker_cli.WorkerRejected):
-        worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    with pytest.raises(worker_client.WorkerRejected):
+        remote_worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
 
     client = RecordingClient()
     monkeypatch.setattr(client, "heartbeat_worker", lambda **kwargs: {})
     monkeypatch.setattr(client, "claim", reject)
-    with pytest.raises(worker_cli.WorkerRejected):
-        worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    with pytest.raises(worker_client.WorkerRejected):
+        remote_worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
 
     client = RecordingClient()
 
     def unavailable(**kwargs):
-        raise worker_cli.WorkerHttpError(status=503, detail="Service Unavailable")
+        raise worker_client.WorkerHttpError(status=503, detail="Service Unavailable")
 
     monkeypatch.setattr(client, "heartbeat_worker", lambda **kwargs: {})
     monkeypatch.setattr(client, "claim", unavailable)
-    with pytest.raises(worker_cli.WorkerHttpError) as error:
-        worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
-    assert not isinstance(error.value, worker_cli.WorkerRejected)
+    with pytest.raises(worker_client.WorkerHttpError) as error:
+        remote_worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+    assert not isinstance(error.value, worker_client.WorkerRejected)
 
 
 def test_unexpected_poll_error_keeps_traceback_and_backs_off(monkeypatch, caplog):
@@ -1185,12 +1201,12 @@ def test_once_rejection_logs_one_line_and_exits_nonzero(monkeypatch, caplog):
     client = RecordingClient()
 
     def reject(**kwargs):
-        raise worker_cli.WorkerHttpError(status=403, detail="Forbidden")
+        raise worker_client.WorkerHttpError(status=403, detail="Forbidden")
 
-    monkeypatch.setattr(worker_cli, "with_current_stt_runtimes", lambda caps: caps)
+    monkeypatch.setattr(remote_worker_cli, "with_current_stt_runtimes", lambda caps: caps)
     monkeypatch.setattr(client, "heartbeat_worker", reject)
     with caplog.at_level(logging.DEBUG, logger="voxhelm.remote_worker"):
-        result = worker_cli.run_worker_loop(
+        result = remote_worker_cli.run_worker_loop(
             config=client.config,
             client=client,
             capabilities={},
@@ -1209,15 +1225,15 @@ def test_interrupt_during_backoff_exits_like_shutdown(monkeypatch):
     client = RecordingClient()
 
     def reject(**kwargs):
-        raise worker_cli.WorkerHttpError(status=403, detail="Forbidden")
+        raise worker_client.WorkerHttpError(status=403, detail="Forbidden")
 
     def interrupted_sleep(seconds):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(worker_cli, "with_current_stt_runtimes", lambda caps: caps)
+    monkeypatch.setattr(remote_worker_cli, "with_current_stt_runtimes", lambda caps: caps)
     monkeypatch.setattr(client, "heartbeat_worker", reject)
     assert (
-        worker_cli.run_worker_loop(
+        remote_worker_cli.run_worker_loop(
             config=client.config, client=client, capabilities={}, sleep_fn=interrupted_sleep
         )
         == 130
@@ -1225,10 +1241,10 @@ def test_interrupt_during_backoff_exits_like_shutdown(monkeypatch):
 
 
 def test_accepted_again_after_mixed_failure_streak(monkeypatch, caplog):
-    unavailable = worker_cli.WorkerHttpError(status=503, detail="Service Unavailable")
+    unavailable = worker_client.WorkerHttpError(status=503, detail="Service Unavailable")
     with caplog.at_level(logging.INFO, logger="voxhelm.remote_worker"):
         run_loop_with_scripted_polls(
-            monkeypatch, [forbidden(), unavailable, worker_cli.WorkerOutcome.NO_WORK]
+            monkeypatch, [forbidden(), unavailable, remote_worker_cli.WorkerOutcome.NO_WORK]
         )
     assert caplog.records[-1].getMessage() == (
         "control plane accepted worker again after 2 failed poll(s) worker_id=atlas"
@@ -1258,7 +1274,7 @@ def test_worker_replays_only_completion(monkeypatch, tmp_path, responses):
 
     client = RecordingClient()
     monkeypatch.setattr(
-        client, "complete_job", worker_cli.WorkerClient.complete_job.__get__(client)
+        client, "complete_job", worker_client.WorkerClient.complete_job.__get__(client)
     )
     monkeypatch.setattr(client, "heartbeat_worker", Mock(return_value={}))
     monkeypatch.setattr(client, "claim", Mock(return_value=base_claim()))
@@ -1266,7 +1282,7 @@ def test_worker_replays_only_completion(monkeypatch, tmp_path, responses):
     monkeypatch.setattr(client, "fail_job", fail)
     install_fake_download(monkeypatch, tmp_path)
     infer = Mock(return_value=sample_transcription_result())
-    monkeypatch.setattr(worker_cli, "transcribe_claim_audio", infer)
+    monkeypatch.setattr(worker_claim, "transcribe_claim_audio", infer)
     store = get_artifact_store()
     files = Mock(wraps=store.put_file)
     buffers = Mock(wraps=store.put_bytes)
@@ -1274,8 +1290,8 @@ def test_worker_replays_only_completion(monkeypatch, tmp_path, responses):
     monkeypatch.setattr(store, "put_bytes", buffers)
     requests = []
     pause = Mock()
-    monkeypatch.setattr(worker_cli, "sleep", pause)
-    monkeypatch.setattr(worker_cli, "MAX_CONTROL_RESPONSE_BYTES", 16)
+    monkeypatch.setattr(worker_client, "sleep", pause)
+    monkeypatch.setattr(worker_client, "MAX_CONTROL_RESPONSE_BYTES", 16)
 
     def respond(request):
         assert request.url.path.endswith("/complete")
@@ -1297,16 +1313,18 @@ def test_worker_replays_only_completion(monkeypatch, tmp_path, responses):
         httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(respond), **kw)
     )
     if responses[-1] == 200:
-        outcome = worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
-        assert outcome is worker_cli.WorkerOutcome.SUCCEEDED
+        outcome = remote_worker_cli.run_worker_once(
+            config=client.config, client=client, capabilities={}
+        )
+        assert outcome is remote_worker_cli.WorkerOutcome.SUCCEEDED
     else:
         expected = (
-            worker_cli.WorkerLeaseLost
+            worker_client.WorkerLeaseLost
             if responses[-1] == 409
-            else worker_cli.WorkerCompletionUnconfirmed
+            else worker_client.WorkerCompletionUnconfirmed
         )
         with pytest.raises(expected):
-            worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+            remote_worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
 
     # The recording client's HTTP timeout caps the longer pauses.
     limit = client.config.http_timeout_seconds
@@ -1323,7 +1341,7 @@ def test_worker_replays_only_completion(monkeypatch, tmp_path, responses):
 def test_invalid_completion_payload_fails_claim_before_send(monkeypatch, tmp_path):
     client = RecordingClient()
     monkeypatch.setattr(
-        client, "complete_job", worker_cli.WorkerClient.complete_job.__get__(client)
+        client, "complete_job", worker_client.WorkerClient.complete_job.__get__(client)
     )
     monkeypatch.setattr(client, "heartbeat_worker", Mock(return_value={}))
     monkeypatch.setattr(client, "claim", Mock(return_value=base_claim()))
@@ -1331,16 +1349,16 @@ def test_invalid_completion_payload_fails_claim_before_send(monkeypatch, tmp_pat
     monkeypatch.setattr(client, "fail_job", fail)
     install_fake_download(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        worker_cli, "transcribe_claim_audio", Mock(return_value=sample_transcription_result())
+        worker_claim, "transcribe_claim_audio", Mock(return_value=sample_transcription_result())
     )
     monkeypatch.setattr(
-        worker_cli, "build_result_metadata", Mock(return_value={"duration_seconds": float("nan")})
+        worker_claim, "build_result_metadata", Mock(return_value={"duration_seconds": float("nan")})
     )
     transport = Mock(side_effect=AssertionError("invalid payload sent"))
-    monkeypatch.setattr(worker_cli.httpx, "AsyncClient", transport)
+    monkeypatch.setattr(worker_client.httpx, "AsyncClient", transport)
     assert (
-        worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
-        is worker_cli.WorkerOutcome.FAILED
+        remote_worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
+        is remote_worker_cli.WorkerOutcome.FAILED
     )
     transport.assert_not_called()
     fail.assert_called_once()

@@ -2716,7 +2716,7 @@ def test_server_rejects_poll_hint_outside_worker_domain(monkeypatch, value):
 @pytest.mark.django_db
 @pytest.mark.parametrize("value", [1, 3600])
 def test_server_heartbeat_hint_passes_worker_validation(client, settings, value):
-    from jobs.remote_worker_cli import validate_worker_timing
+    from jobs.worker_client import validate_worker_timing
 
     enable_remote_workers(settings)
     settings.VOXHELM_REMOTE_WORKER_POLL_SECONDS = value

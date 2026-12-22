@@ -2,7 +2,7 @@
 
 import pytest
 
-from jobs import remote_worker_cli as worker_cli
+from jobs import worker_claim
 from tests.native_output_fakes import install_native_read_barrier
 from tests.test_remote_worker_cli import (
     RecordingClient,
@@ -94,14 +94,14 @@ def test_remote_native_output_publication(tmp_path, monkeypatch, settings, chang
                 segments=[seg(0, 10, text="before")],
             )[0]
 
-    monkeypatch.setattr(worker_cli, "build_backend_service", lambda **_: NativeBackend())
+    monkeypatch.setattr(worker_claim, "build_backend_service", lambda **_: NativeBackend())
     client = RecordingClient()
     if change == "stable":
-        worker_cli.process_claim(base_claim(), config=client.config, client=client)
+        worker_claim.process_claim(base_claim(), config=client.config, client=client)
         assert client.completed is not None
         assert client.completed["result_text"] == "before"
     else:
         with pytest.raises(RuntimeError, match="transcription produced invalid JSON output"):
-            worker_cli.process_claim(base_claim(), config=client.config, client=client)
+            worker_claim.process_claim(base_claim(), config=client.config, client=client)
         assert client.completed is None
         assert not list(settings.VOXHELM_ARTIFACT_ROOT.rglob("transcript.*"))
