@@ -202,6 +202,15 @@ One new backend, one routing layer, minimal surgery elsewhere:
     with "der" are prefixes for "-en"; "während der" and "seit der" are not,
     because both words are also conjunctions ("seit der 2. Weltkrieg vorbei
     ist"), so "seit der 3. Klasse" keeps "dritte" (accepted limit).
+  - Possessives with an ending are ordinal prefixes too ("zu seinem 50.
+    Geburtstag", "seine 2. Frau"). "sein", "mein", "ihr" and the like say
+    nothing about the gender, so they count only before a noun in "-tag"
+    ("sein 50. Geburtstag"); "mein 1. Auto" stays a cardinal (accepted limit).
+  - "ab", "bis" and "seit" directly before a named date give "-en" ("ab 1.
+    Januar"), also for later dates of a list. A feminine one is "einer" after
+    "ab", "aus", "bei", "mit", "nach", "seit", "von", "vor" and "zu" ("vor 1
+    Std.", "mit 1 Mio. Euro") and after "in" for a time ("in 1 Min.", but "in
+    eine Million Teile").
   - A numbered unit, an EUR amount or a temperature in °C followed by `/` and
     an entry of `PER_UNITS` is read with "pro" (2026-12): `10 m/s`,
     `9,81 m/s²`, `100 kWh/(m²a)`, `5 m³/h`, `0,30 EUR/kWh`, `30 °C/min`. `CO2`

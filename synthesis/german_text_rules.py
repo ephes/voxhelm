@@ -38,6 +38,10 @@
 #   "im 1., 2. und 3. Quartal" take the article or preposition of the first.
 # - "des", "einer", "zur", "beim" and "in der" (or another preposition) are ordinal
 #   prefixes for "-en" ("des 20. Jahrhunderts", "in der 2. Hälfte"), "jedes" for "-e".
+# - Possessives are ordinal prefixes ("zu seinem 50. Geburtstag"); without an ending
+#   only before a noun in "-tag" ("sein 50. Geburtstag").
+# - "ab", "bis" and "seit" before a named date give "-en" ("ab 1. Januar"), and a
+#   feminine one is "einer" after a dative preposition ("vor 1 Std.").
 from __future__ import annotations
 
 import re
@@ -242,21 +246,30 @@ DER_PREPOSITIONS = (
 # Longer prefixes first.
 ORDINAL_PREFIX = (
     rf"(?:(?:{DER_PREPOSITIONS})\s+der|am|im|beim|zum|zur|vom|dem|den|der|des|die|das|"
-    r"einer|einen|einem|eine|jeden|jedem|jedes|jeder|jede)"
+    r"einer|einen|einem|eine|jeden|jedem|jedes|jeder|jede|"
+    r"(?:mein|dein|sein|ihr|unser|eur)e[mnrs]?)"
 )
+# "sein 2. Kind" is "zweites" and "sein 2. Versuch" "zweiter". Only nouns in "-tag"
+# are sure to be masculine.
+BARE_POSSESSIVES = "mein|dein|sein|ihr|unser|euer"
+BARE_POSSESSIVE_PREFIX = rf"(?:{BARE_POSSESSIVES})\s+(?=\d{{1,6}}\.\s+\w*tag\b)"
 # Everything before a later ordinal of "am 5. und 6. Mai", "vom 5. Mai bis 6. Juni" or
-# "im 1., 2. und 3. Quartal", from the prefix of the first.
+# "im 1., 2. und 3. Quartal", from the prefix of the first. "ab" counts before a named
+# date only: "ab 3. und 4. Klasse" is feminine.
 PRECEDING_ORDINALS_RE = re.compile(
-    rf"(?i)\b(?P<prefix>{ORDINAL_PREFIX})\s+"
+    rf"(?i)\b(?P<prefix>{ORDINAL_PREFIX}|"
+    rf"(?:ab|bis|seit)(?=\s+\d{{1,2}}\.\s*(?:{MONTHS})(?!\w)))\s+"
     rf"(?:\d{{1,6}}\.(?:\s*(?:{MONTHS})(?:\s+\d{{4}})?)?(?:,|\s+(?:und|oder|bis))\s+)+$"
 )
 
 
 def _ordinal_with_prefix(number: int, prefix: str) -> str:
     """Inflect an ordinal for the lowercase words before it."""
-    if prefix in {"der", "die", "das", "eine", "jede", "jeder", "jedes"}:
+    if prefix.endswith("e") or prefix in {"der", "das", "jeder", "jedes"}:
         return ordinal_weak(number)
-    return ordinal_dative(number) if prefix else ordinal_to_words(number)
+    if not prefix or prefix in BARE_POSSESSIVES.split("|"):
+        return ordinal_to_words(number)
+    return ordinal_dative(number)
 
 
 def _list_prefix(match: re.Match[str]) -> str:
@@ -448,6 +461,10 @@ PHYSICAL_QUANTITY_RE = re.compile(
 DEGREE_QUANTITY_RE = re.compile(QUANTITY_TOKEN + r"\s*°(?:\s*([Cc])\b" + PER_UNIT + ")?")
 
 
+# "vor 1 Std.", "mit 1 Mio."; "für" and "um" take the accusative "eine". "in" takes the
+# dative only for a time: "in 1 Min.", but "in 1 Mio. Teile".
+DATIVE_PREPOSITION_RE = re.compile(r"(?i)\b(?:ab|aus|bei|mit|nach|seit|von|vor|zu|(in))\s+$")
+
 # One pass over all units, so that a rule sees the original text on both sides.
 NUMBERED_UNIT_RE = re.compile(
     QUANTITY_TOKEN
@@ -472,6 +489,12 @@ def _normalize_numbered_units(text: str) -> str:
             if match.group(f"unit{index}") is not None
         )
         number_word = _number_word_with_gender(raw, gender)
+        if number_word.endswith("eine"):
+            dative = DATIVE_PREPOSITION_RE.search(
+                match.string, max(0, match.start() - 20), match.start()
+            )
+            if dative and (not dative[1] or singular in {"Stunde", "Minute", "Sekunde"}):
+                number_word += "r"
         unit_word = _unit_form(raw, singular, plural)
         return _after_number(match, f"{number_word} {unit_word}{_per_unit_words(match)}")
 
@@ -643,9 +666,10 @@ def normalize_german_text(text: str) -> str:
     text = re.sub(
         r"(?i)(?<!\w)(?<!\d[.:])(?:"
         r"(?P<date_prefix>am\s+|der\s+|des\s+|die\s+|das\s+|den\s+|zum\s+|vom\s+|dem\s+|"
-        r"bis\s+zum\s+|jeden\s+)?"
+        r"bis\s+zum\s+|jeden\s+|ab\s+|bis\s+|seit\s+)?"
         + NAMED_DATE
-        + rf"|(?P<ordinal_prefix>nach\s+der\s+gefühlt\s+|{ORDINAL_PREFIX}\s+)?"
+        + r"|(?P<ordinal_prefix>nach\s+der\s+gefühlt\s+|"
+        + rf"{ORDINAL_PREFIX}\s+|{BARE_POSSESSIVE_PREFIX})?"
         # An ordinal prefix such as "im" can begin before a named date.
         rf"(?!\d{{1,2}}\.\s*(?:{MONTHS})(?!\w))"
         r"(?P<ordinal_number>\d{1,6})\.(?=\s+\w|$|,\s+\d{1,6}\.(?:[\s,]|$)))",

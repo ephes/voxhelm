@@ -357,6 +357,11 @@ In `am 5. und 6. Mai`, `vom 30. Mai bis 2. Juni`, `im 19. und 20. Jahrhundert` o
 `im 1., 2. und 3. Quartal` the later ordinals are inflected like the first. `des`,
 `einer`, `zur`, `beim` and a preposition with `der` (`in der 2. Hälfte`) give the
 ending `-en`, but not `seit der` and `während der`, which can also start a clause.
+Possessives work like articles (`zu seinem 50. Geburtstag`, `seine 2. Frau`). Without
+an ending they do so only before a noun in `-tag` (`sein 50. Geburtstag`); `mein 1.
+Auto` stays a cardinal, because the ending depends on the gender of the noun. `ab`,
+`bis` and `seit` before a named date give `-en` (`ab 1. Januar`), and `vor 1 Std.` is
+`vor einer Stunde`.
 Cardinal labels such as `Kapitel 2.` become `Kapitel zwei.` and keep their
 sentence punctuation without reserving internal marker text; literal input such
 as `__GODE_CARDINAL_DOT__` and its surrounding whitespace survives unchanged.

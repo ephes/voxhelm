@@ -161,6 +161,62 @@ def test_ordinals_take_the_case_of_their_article(text: str, expected: str) -> No
     assert normalize_german_text(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Zu seinem 50. Geburtstag.", "Zu seinem fünfzigsten Geburtstag."),
+        ("Sie feiert ihren 80. Geburtstag.", "Sie feiert ihren achtzigsten Geburtstag."),
+        ("Ende ihres 3. Lebensjahres.", "Ende ihres dritten Lebensjahres."),
+        ("Mit seiner 2. Frau.", "Mit seiner zweiten Frau."),
+        ("Seine 2. Frau.", "Seine zweite Frau."),
+        ("Unsere 3. Folge.", "Unsere dritte Folge."),
+        ("In eurem 1. Jahr.", "In eurem ersten Jahr."),
+        (
+            "Zu seinem 50. und 60. Geburtstag.",
+            "Zu seinem fünfzigsten und sechzigsten Geburtstag.",
+        ),
+        ("Er nahm ihren 2. Danach ging er.", "Er nahm ihren zweiten. Danach ging er."),
+        # Without an ending the noun decides: "-tag" is always masculine.
+        ("Sein 50. Geburtstag war schön.", "Sein fünfzigster Geburtstag war schön."),
+        ("Unser 10. Hochzeitstag.", "Unser zehnter Hochzeitstag."),
+        ("Ihr 3. Tag.", "Ihr dritter Tag."),
+        # Unchanged: "erstes" needs the gender of the noun.
+        ("Mein 1. Auto.", "Mein eins. Auto."),
+        ("Das muss sein 50. Tagsüber geht es.", "Das muss sein fünfzig. Tagsüber geht es."),
+    ],
+)
+def test_ordinals_after_possessives(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Ab 1. Januar gilt das.", "Ab ersten Januar gilt das."),
+        ("Bis 3. Mai 2026.", "Bis dritten Mai zweitausendsechsundzwanzig."),
+        ("Seit 1. Januar.", "Seit ersten Januar."),
+        ("Ab 1. Januar oder 1. Februar.", "Ab ersten Januar oder ersten Februar."),
+        ("Ab 3. und 4. Klasse.", "Ab dritter und vier. Klasse."),
+        ("Vom 5. Mai bis 6. Juni.", "Vom fünften Mai bis sechsten Juni."),
+        ("Bis zum 6. Mai.", "Bis zum sechsten Mai."),
+        ("Bis 31. April.", "Bis 31. April."),
+        ("Vor 1 Std. kam er.", "Vor einer Stunde kam er."),
+        ("In 1 Min. geht es los.", "In einer Minute geht es los."),
+        ("Mit 1 Mio. Euro.", "Mit einer Million Euro."),
+        ("Bei 1 Mio. Euro.", "Bei einer Million Euro."),
+        ("Bis zu 1 Std. lang.", "Bis zu einer Stunde lang."),
+        # Unchanged: accusative, no preposition, not a one.
+        ("Er teilt sie in 1 Mio. Teile.", "Er teilt sie in eine Million Teile."),
+        ("Für 1 Std. weg.", "Für eine Stunde weg."),
+        ("Davor 1 Std. Pause.", "Davor eine Stunde Pause."),
+        ("Vor 21 Std. kam er.", "Vor einundzwanzig Stunden kam er."),
+        ("Mit 1 kg Mehl.", "Mit ein Kilogramm Mehl."),
+    ],
+)
+def test_case_after_prepositions(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected
+
+
 @pytest.mark.parametrize("text", ["Am 3.4.1990.", "Am 3.4.3000."])
 def test_glued_non_20xx_years_are_not_expanded(text: str) -> None:
     # The numeric date rule only accepts a directly attached 20xx year.
