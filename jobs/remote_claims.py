@@ -146,15 +146,14 @@ def claim_remote_work(*, worker_id: str, payload: dict[str, Any]) -> RemoteClaim
                     )
                 )
                 if updated == 1:
-                    if candidate.profile:
-                        # Durable with the lease and before any upload: objects this
-                        # attempt stores stay findable even if no completion lists them.
-                        RemoteAttemptPrefix.objects.create(
-                            job_id=candidate.id,
-                            attempt=next_attempt,
-                            prefix=artifact_prefix,
-                            storage_identity=artifact_store_identity,
-                        )
+                    # Durable with the lease and before any upload: objects this
+                    # attempt stores stay findable even if no completion lists them.
+                    RemoteAttemptPrefix.objects.create(
+                        job_id=candidate.id,
+                        attempt=next_attempt,
+                        prefix=artifact_prefix,
+                        storage_identity=artifact_store_identity,
+                    )
                     job = Job.objects.get(id=candidate.id)
                     return RemoteClaim(job=job, lease_token=lease_token, capabilities=capabilities)
     return None

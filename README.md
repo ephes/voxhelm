@@ -1333,6 +1333,13 @@ uv run python manage.py prune_job_artifacts
   upload the job still holds (a completion whose staged-object deletion failed),
   and the job's Django task result. This backstop is owned by the profile and
   applies even with `VOXHELM_JOB_METADATA_RETENTION_SECONDS=0`.
+- files that remote attempts of any other job stored are deleted once the job has
+  failed for good and finished at least 24 hours ago. Queued, running and succeeded
+  jobs keep theirs: if a later attempt succeeds, the files of the earlier, failed
+  attempts stay too. The rule covers attempts leased since 2026-12-22 (UTC); older
+  versions did not record the prefixes of these jobs, and their files stay in place.
+  On S3 the control plane lists the recorded prefixes, so its credentials need
+  `s3:ListBucket` for them, as they already did for profile jobs.
 
 Deletion is allowlist-based: only an object voxhelm generated for that job is
 ever deleted, i.e. a key ending in exactly `jobs/<job_id>/<artifact name>` or
@@ -1414,8 +1421,8 @@ job's `finished_at`, else its last update; `0` disables job metadata pruning).
 A job is only deleted once it owns nothing anymore: no artifact row of any kind
 (so intermediates must have been pruned first, and a job whose intermediate was
 refused, failed to delete or is not yet past source retention keeps its row),
-no queued `PendingArtifactDeletion`, no recorded remote attempt prefix still to
-clean and no staged upload still claimed by it. Transcript, speaker-sidecar and speech artifacts are kept indefinitely and are
+no queued `PendingArtifactDeletion`, no recorded remote attempt prefix and no
+staged upload still claimed by it. Transcript, speaker-sidecar and speech artifacts are kept indefinitely and are
 served through their job, so a job that still has them keeps its row. A
 profile job past its backstop loses those artifacts in the same run and its row
 then goes regardless of the metadata retention. Queued and running jobs are

@@ -17,7 +17,8 @@ class Command(BaseCommand):
         "audio of finished jobs. Transcript and speech artifacts are never touched, except "
         "that jobs of a transcription profile with a backstop (ad-analysis-v1: 7 days) lose "
         "every artifact, the objects of remote attempts and a staged upload they still hold once "
-        "they finished longer ago than it. Then delete job rows of "
+        "they finished longer ago than it. Files that remote attempts of other failed jobs "
+        "stored are deleted 24 hours after the job failed. Then delete job rows of "
         "terminal jobs finished more than VOXHELM_JOB_METADATA_RETENTION_SECONDS ago (or "
         "past their profile's backstop) that no longer own any artifact, queued deletion "
         "or claimed staged upload. Also drains expired unclaimed/finished-job staged inputs."
@@ -151,7 +152,7 @@ class Command(BaseCommand):
         if result.attempt_prefixes_deleted or result.attempt_prefixes_failed:
             self.stdout.write(
                 f"{verb} {result.attempt_prefixes_deleted} remote attempt prefix(es) of "
-                "profile jobs past their backstop"
+                "failed jobs or profile jobs past their backstop"
                 + (
                     f", {result.attempt_prefixes_failed} still pending"
                     if result.attempt_prefixes_failed

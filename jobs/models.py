@@ -231,12 +231,13 @@ class PendingArtifactDeletion(models.Model):
 
 
 class RemoteAttemptPrefix(models.Model):
-    """The artifact prefix one remote attempt of a profile job was leased (D-26).
+    """The artifact prefix one remote attempt was leased (D-26, D-09).
 
     Written in the claim transaction, before the worker uploads anything, so objects an
     attempt stored without a completion registering them (rejected, failed, retried or
-    abandoned) are still found and deleted by ``DELETE /v1/jobs/{id}`` and the profile
-    backstop of ``manage.py prune_job_artifacts``. Removed once its prefix is empty.
+    abandoned) are still found: for profile jobs by ``DELETE /v1/jobs/{id}`` and the
+    profile backstop, for other failed jobs by ``cleanable_attempt_prefixes``, both in
+    ``manage.py prune_job_artifacts``. Removed once its prefix is empty.
     """
 
     job_id = models.UUIDField(db_index=True)

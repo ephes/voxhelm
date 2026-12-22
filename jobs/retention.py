@@ -21,6 +21,9 @@ remote attempt prefixes (``RemoteAttemptPrefix``: objects no completion register
 delete a staged upload it still holds (allowlisted, reference-checked, under the lock)
 and drop its ``DBTaskResult``.
 
+Jobs without a profile that failed for good lose what their recorded remote attempts
+stored 24 hours after they finished (``cleanable_attempt_prefixes``).
+
 Job metadata (the ``Job`` row) is deleted after
 ``VOXHELM_JOB_METADATA_RETENTION_SECONDS`` (default 90 days), but only for terminal
 jobs that no longer own anything: no artifact row of any kind (intermediates are
@@ -38,7 +41,7 @@ import re
 from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from stat import S_ISREG
 from typing import Any
@@ -71,6 +74,10 @@ PRUNABLE_ARTIFACT_KINDS: frozenset[str] = frozenset(
 TERMINAL_JOB_STATES: frozenset[str] = frozenset(
     {Job.State.SUCCEEDED, Job.State.FAILED, Job.State.CANCELED, Job.State.EXPIRED}
 )
+FAILED_ATTEMPT_RETENTION = timedelta(hours=24)
+# Attempts leased earlier are never cleaned by the failed-job rule. What they left in
+# the store needs a separate decision.
+FAILED_ATTEMPT_CLEANUP_SINCE = datetime(2026, 12, 22, tzinfo=UTC)
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
 ObjectLocation = tuple[Any, ...]
@@ -408,6 +415,24 @@ def expired_profile_jobs(*, now: datetime | None = None) -> QuerySet[Job]:
     )
 
 
+def cleanable_attempt_prefixes(*, now: datetime) -> QuerySet[RemoteAttemptPrefix]:
+    """Recorded attempts whose stored objects may go.
+
+    All attempts of profile jobs past their backstop, and those of other jobs that
+    failed for good at least ``FAILED_ATTEMPT_RETENTION`` ago. Queued, running and
+    succeeded jobs without a profile never qualify, not even with their failed attempts.
+    """
+    failed_jobs = (
+        Job.objects.filter(state=Job.State.FAILED, profile="")
+        .annotate(job_finished_at=Coalesce("finished_at", "updated_at"))
+        .filter(job_finished_at__lte=now - FAILED_ATTEMPT_RETENTION)
+    )
+    return RemoteAttemptPrefix.objects.filter(
+        Q(job_id__in=expired_profile_jobs(now=now).values("id"))
+        | Q(job_id__in=failed_jobs.values("id"), created_at__gte=FAILED_ATTEMPT_CLEANUP_SINCE)
+    )
+
+
 def attempt_prefix_keys(
     record: RemoteAttemptPrefix, *, identity: RetentionIdentity = None
 ) -> list[str]:
@@ -635,12 +660,7 @@ def prune_job_artifacts(
             else:
                 result.pending_refused += 1
         deletable_prefix_pks: list[int] = []
-        for record in batch(
-            RemoteAttemptPrefix.objects.filter(
-                job_id__in=expired_profile_jobs(now=now).values("id")
-            ),
-            "prefixes",
-        ):
+        for record in batch(cleanable_attempt_prefixes(now=now), "prefixes"):
             # The same listing and object checks the real run applies.
             try:
                 attempt_prefix_keys(record)
@@ -710,7 +730,7 @@ def prune_job_artifacts(
     result.pending_deleted = counts["resolved"]
     result.pending_refused = counts["refused"]
     result.pending_failed = counts["failed"]
-    prune_profile_leftovers(result=result, now=now, batch=batch)
+    prune_unregistered_objects(result=result, now=now, batch=batch)
     # Job rows go last, so a job whose intermediates were just pruned is eligible
     # in the same run.
     for candidate in batch(expired_job_metadata(now=now), "jobs"):
@@ -737,16 +757,16 @@ def staged_candidates(
     return StagedMedia.objects.filter(eligible)
 
 
-def prune_profile_leftovers(*, result: PruneResult, now: datetime, batch) -> None:
-    """The profile backstop's cleanup beyond artifact rows, before the job rows go.
+def prune_unregistered_objects(*, result: PruneResult, now: datetime, batch) -> None:
+    """The cleanup beyond artifact rows, before the job rows go.
 
-    Objects attempts stored without a completion registering them, and staged uploads a
-    completion could not delete (``delete_completed_remote_staged_upload`` keeps the row
-    when the object deletion fails), of every profile job past its backstop.
+    Objects attempts stored without a completion registering them
+    (``cleanable_attempt_prefixes``), expired staged uploads, and staged uploads of
+    profile jobs past their backstop that a completion could not delete
+    (``delete_completed_remote_staged_upload`` keeps the row when that fails).
     """
-    expired_jobs = expired_profile_jobs(now=now).values("id")
     outages = StoreOutages()
-    for record in batch(RemoteAttemptPrefix.objects.filter(job_id__in=expired_jobs), "prefixes"):
+    for record in batch(cleanable_attempt_prefixes(now=now), "prefixes"):
         if outages.covers(record.storage_identity):
             result.attempt_prefixes_failed += 1
             continue

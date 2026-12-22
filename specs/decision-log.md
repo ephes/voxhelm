@@ -178,6 +178,8 @@
 
 **Implementation note (2026-10-16, transcription profiles):** Profile jobs (D-26, `ad-analysis-v1`) are the first exception to "transcripts indefinite": their producer deletes them with `DELETE /v1/jobs/{id}` (artifacts, objects, queued deletions, a claimed staged upload, then the row; same allowlist and reference checks as the prune), and `prune_job_artifacts` applies the profile's 7-day backstop, deleting every artifact of any kind and then the row of a terminal profile job that finished more than 7 days ago, also with job metadata retention disabled. The row goes too because it carries the transcript text. Both paths also delete what the job's remote attempts stored below their artifact prefix (recorded at claim time as `RemoteAttemptPrefix`, listed in the store, so objects of a rejected or failed completion are found), a staged upload the job still holds (same allowlist, reference check and write lock as artifacts), and the job's `DBTaskResult`; a profile task returns only its job id and profile.
 
+**Implementation note (2026-12-22, failed attempts):** The claim now records the artifact prefix of every remote attempt, not only for profile jobs. `prune_job_artifacts` deletes what the attempts of a job without a profile stored once the job has failed for good and finished at least 24 hours ago (same allowlist, reference check and write lock). Queued, running and succeeded jobs are never touched, so failed attempts of a job that succeeded later keep their files. Only attempts leased since 2026-12-22 (UTC) are covered; files of older attempts need a separate decision.
+
 ---
 
 ## D-10: What is the service process topology?

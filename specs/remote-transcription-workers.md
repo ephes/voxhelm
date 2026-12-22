@@ -467,7 +467,7 @@ Completion rules:
   diarization metadata override worker values.
 - On success, the server sets `state=succeeded`, `finished_at`, `result_text`, `result_metadata`, and creates `JobArtifact` rows.
 - For staged uploads, after a successful source artifact copy is recorded, `studio` deletes the staged object/row as part of completion cleanup.
-- Losing attempts may leave orphaned attempt-scoped objects; cleanup can be a later retention/sweep task and must not affect the manifest-selected winning attempt.
+- Losing attempts may leave orphaned attempt-scoped objects; `prune_job_artifacts` deletes those of a job without a profile 24 hours after it failed for good (attempts leased since 2026-12-22 UTC, D-09); if such a job succeeds in a later attempt, they stay. Profile jobs lose all their objects with their 7-day backstop.
 
 ### `POST /v1/internal/work/{job_id}/fail`
 

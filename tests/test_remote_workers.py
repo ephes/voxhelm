@@ -17,9 +17,16 @@ from django.utils import timezone
 from jobs import remote_claims, remote_leases, remote_results, remote_settlement
 from jobs import views as job_views
 from jobs.artifacts import StoredArtifact, current_artifact_store_identity, get_artifact_store
-from jobs.models import Job, JobArtifact, PendingArtifactDeletion, StagedMedia, Worker
+from jobs.models import (
+    Job,
+    JobArtifact,
+    PendingArtifactDeletion,
+    RemoteAttemptPrefix,
+    StagedMedia,
+    Worker,
+)
 from jobs.remote_leases import reconcile_remote_job_state
-from jobs.retention import prune_job_artifacts
+from jobs.retention import FAILED_ATTEMPT_CLEANUP_SINCE, prune_job_artifacts
 
 
 def build_job_payload(
@@ -2659,6 +2666,112 @@ def test_remote_completion_retry_still_matches_after_source_was_pruned(client, s
         **worker_headers(),
     )
     assert conflict.status_code == 409
+
+
+def fail_attempt(client, settings, job: Job, *, retryable: bool = True) -> Path:
+    """Claim the job, store a source as the worker does before transcribing, then fail."""
+    claim = claim_one(client).json()["job"]
+    key = f"{claim['artifact_prefix']}source.mp3"
+    store_remote_artifact(settings, key=key, content=b"synthetic")
+    response = client.post(
+        f"/v1/internal/work/{job.id}/fail",
+        data=json.dumps(
+            {
+                "worker_id": "atlas",
+                "lease_token": claim["lease_token"],
+                "retryable": retryable,
+                "error_detail": "synthetic",
+            }
+        ),
+        content_type="application/json",
+        **worker_headers(),
+    )
+    assert response.status_code == 200
+    return settings.VOXHELM_ARTIFACT_ROOT / key
+
+
+@pytest.mark.django_db
+def test_files_of_a_failed_job_are_deleted_a_day_after_it_failed(client, settings):
+    settings.VOXHELM_REMOTE_WORKER_MAX_ATTEMPTS = 3
+    settings.VOXHELM_JOB_METADATA_RETENTION_SECONDS = 90 * 24 * 60 * 60
+    job = submit_remote_job(client, settings)
+    stored = [fail_attempt(client, settings, job) for _ in range(3)]
+    job.refresh_from_db()
+    assert job.state == Job.State.FAILED
+    assert job.finished_at is not None
+
+    early = prune_job_artifacts(now=job.finished_at + timedelta(hours=23, minutes=59))
+    assert early.attempt_prefixes_deleted == 0
+    assert all(path.exists() for path in stored)
+
+    due = job.finished_at + timedelta(hours=24)
+    planned = prune_job_artifacts(now=due, dry_run=True)
+    assert planned.attempt_prefixes_deleted == 3
+    assert all(path.exists() for path in stored)
+
+    assert prune_job_artifacts(now=due).attempt_prefixes_deleted == 3
+    assert not any(path.exists() for path in stored)
+    assert not RemoteAttemptPrefix.objects.filter(job_id=job.id).exists()
+    # The job row keeps its own, longer retention.
+    assert Job.objects.filter(id=job.id).exists()
+
+
+@pytest.mark.django_db
+def test_files_of_waiting_running_and_succeeded_jobs_are_kept(client, settings):
+    settings.VOXHELM_REMOTE_WORKER_MAX_ATTEMPTS = 3
+    job = submit_remote_job(client, settings)
+    first = fail_attempt(client, settings, job)
+    # The row's age alone must not matter.
+    later = timezone.now() + timedelta(days=30)
+
+    job.refresh_from_db()
+    assert job.state == Job.State.QUEUED
+    assert prune_job_artifacts(now=later).attempt_prefixes_deleted == 0
+    assert first.exists()
+
+    claim = claim_one(client).json()["job"]
+    manifest = transcript_manifest(str(job.id), claim["attempt"])
+    store_manifest_artifacts(settings, manifest)
+    assert prune_job_artifacts(now=later).attempt_prefixes_deleted == 0
+    assert first.exists()
+
+    response = client.post(
+        f"/v1/internal/work/{job.id}/complete",
+        data=json.dumps(
+            {
+                "worker_id": "atlas",
+                "lease_token": claim["lease_token"],
+                "result_text": "remote transcript",
+                "artifacts": manifest,
+            }
+        ),
+        content_type="application/json",
+        **worker_headers(),
+    )
+    assert response.status_code == 200
+    assert prune_job_artifacts(now=later).attempt_prefixes_deleted == 0
+    assert first.exists()
+    assert (settings.VOXHELM_ARTIFACT_ROOT / str(manifest[1]["storage_key"])).exists()
+
+
+@pytest.mark.django_db
+def test_failed_attempts_from_before_the_cutoff_are_kept(client, settings):
+    settings.VOXHELM_REMOTE_WORKER_MAX_ATTEMPTS = 2
+    job = submit_remote_job(client, settings)
+    unrecorded = fail_attempt(client, settings, job)
+    # Older versions recorded nothing for ordinary jobs.
+    RemoteAttemptPrefix.objects.filter(job_id=job.id).delete()
+    recorded = fail_attempt(client, settings, job)
+    records = RemoteAttemptPrefix.objects.filter(job_id=job.id)
+    records.update(created_at=FAILED_ATTEMPT_CLEANUP_SINCE - timedelta(seconds=1))
+    later = timezone.now() + timedelta(days=2)
+
+    assert prune_job_artifacts(now=later).attempt_prefixes_deleted == 0
+    assert unrecorded.exists() and recorded.exists()
+
+    records.update(created_at=FAILED_ATTEMPT_CLEANUP_SINCE)
+    assert prune_job_artifacts(now=later).attempt_prefixes_deleted == 1
+    assert unrecorded.exists() and not recorded.exists()
 
 
 NON_ASCII_TOKEN = "té-über"
