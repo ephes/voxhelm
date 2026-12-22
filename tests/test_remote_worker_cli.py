@@ -1000,7 +1000,8 @@ def test_continuous_worker_keeps_polling_after_reported_failure(monkeypatch):
     monkeypatch.setattr(client, "heartbeat_worker", lambda **kwargs: {})
     monkeypatch.setattr(client, "claim", lambda **kwargs: base_claim())
     monkeypatch.setattr(client, "fail_job", lambda **kwargs: {})
-    monkeypatch.setattr(worker_cli, "sleep", lambda seconds: pytest.fail("unexpected idle wait"))
+    pauses: list[float] = []
+    monkeypatch.setattr(worker_cli, "sleep", pauses.append)
 
     def process(*args, **kwargs):
         raise ValueError("synthetic inference error")
@@ -1018,6 +1019,7 @@ def test_continuous_worker_keeps_polling_after_reported_failure(monkeypatch):
         == 130
     )
     assert len(calls) == 2
+    assert pauses == [worker_cli.DEFAULT_POLL_SECONDS]
 
 
 def run_loop_with_scripted_polls(monkeypatch, script, *, poll_seconds=5):
@@ -1077,6 +1079,15 @@ def test_rejected_worker_backs_off_exponentially_up_to_cap(monkeypatch, caplog):
 def test_backoff_cap_never_polls_faster_than_poll_interval(monkeypatch):
     delays = run_loop_with_scripted_polls(monkeypatch, [forbidden(), forbidden()], poll_seconds=90)
     assert delays == [90, 90]
+
+
+def test_failed_jobs_back_off_until_a_job_succeeds(monkeypatch):
+    no_work, succeeded, failed = worker_cli.WorkerOutcome
+    delays = run_loop_with_scripted_polls(
+        monkeypatch, [failed, failed, no_work, failed, succeeded, failed]
+    )
+    # An idle poll (5) does not end the streak 5, 10, 20; a completed job does.
+    assert delays == [5, 10, 5, 20, 5]
 
 
 def test_backoff_resets_after_successful_poll(monkeypatch, caplog):
@@ -1222,10 +1233,13 @@ def test_accepted_again_after_mixed_failure_streak(monkeypatch, caplog):
     "responses",
     [
         (503, 200),
+        (503, "disconnect", 503, 503, 503, 200),
         ("disconnect", 200),
         ("timeout", 200),
         ("proxy", 200),
-        (503, 503),
+        (503,) * 6,
+        (503, 500),
+        (503, 400),
         (503, 409),
         (409,),
         (500,),
@@ -1288,7 +1302,11 @@ def test_worker_replays_only_completion(monkeypatch, tmp_path, responses):
         with pytest.raises(expected):
             worker_cli.run_worker_once(config=client.config, client=client, capabilities={})
 
-    assert pause.call_count == len(responses) - 1
+    # The recording client's HTTP timeout caps the longer pauses.
+    limit = client.config.http_timeout_seconds
+    assert [call.args[0] for call in pause.call_args_list] == [
+        min(delay, limit) for delay in (1, 5, 15, 30, 60)[: len(responses) - 1]
+    ]
     assert requests == [requests[0]] * len(responses)
     infer.assert_called_once()
     assert files.call_count == 1

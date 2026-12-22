@@ -41,7 +41,7 @@ from jobs.staging import (
     materialize_staged_media,
     release_staged_media_claims_for_job,
 )
-from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
+from lane_scheduler import LANE_NON_INTERACTIVE, InferenceCancelled, admit_local_inference
 from synthesis.service import (
     AUDIO_OUTPUT_FORMATS,
     MAX_TTS_SPEED,
@@ -62,7 +62,6 @@ from transcriptions.chapter_windows import (
 )
 from transcriptions.coverage import coverage_metadata
 from transcriptions.diarization import (
-    DiarizationError,
     DiarizationParams,
     SpeakerTurn,
     apply_speaker_labels,
@@ -1502,7 +1501,13 @@ def collect_anonymous_diarization_turns(job: Job, audio_path: Path) -> list[Spea
     """
     try:
         return diarize_audio(audio_path, transcription_diarization_params(job))
-    except DiarizationError:
+    except InferenceCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - pyannote and torch raise plain RuntimeErrors
+        _LOGGER.warning(
+            "Anonymous diarization failed (%s); continuing the known-speaker job without it.",
+            type(exc).__name__,
+        )
         return []
 
 

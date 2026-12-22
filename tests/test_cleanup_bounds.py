@@ -317,3 +317,33 @@ def test_discard_failure_logs_staged_id_without_private_detail(monkeypatch, capl
     action = "operator_recovery" if record_fails else "retry_on_expiry"
     assert f"staged={staged.id} action={action}" in caplog.text
     assert "private" not in caplog.text
+
+
+@pytest.mark.django_db(transaction=True)
+def test_admission_cleanup_tries_an_unreachable_store_once(monkeypatch):
+    def identity(host):
+        return {"backend": "s3", "endpoint_url": f"https://{host}.example.test", "bucket": "b"}
+
+    for minutes, host in ((4, "down"), (3, "down"), (2, "healthy")):
+        staged = StagedMedia(
+            producer="synthetic",
+            original_filename="input.mp3",
+            storage_backend="s3",
+            storage_identity=identity(host),
+            expires_at=timezone.now() - timedelta(minutes=minutes),
+            size_bytes=1,
+            content_type="audio/mpeg",
+        )
+        staged.storage_key = staging.build_staged_media_key(staged=staged)
+        staged.save()
+    tried = []
+
+    def delete(*, identity, key):
+        tried.append(identity["endpoint_url"])
+        if "down" in identity["endpoint_url"]:
+            raise ConnectionError("synthetic outage")
+
+    monkeypatch.setattr(retention, "delete_stored_object", delete)
+    staging.cleanup_expired_staged_media()
+    assert tried == ["https://down.example.test", "https://healthy.example.test"]
+    assert StagedMedia.objects.count() == 2

@@ -15,10 +15,27 @@ from typing import Any, BinaryIO, Protocol
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, HTTPClientError
+from botocore.exceptions import ConnectionError as S3ConnectionError
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
+
+S3_DELETE_CONNECT_TIMEOUT_SECONDS = 2
+S3_DELETE_READ_TIMEOUT_SECONDS = 2.5
+
+
+def is_store_connection_error(exc: BaseException | None) -> bool:
+    """The store could not be reached or did not answer in time."""
+    return isinstance(exc, (ConnectionError, TimeoutError, S3ConnectionError, HTTPClientError))
+
+
+def is_transient_store_error(exc: BaseException) -> bool:
+    """A connection error, or an answer that says "later" (HTTP 429 or 5xx)."""
+    if isinstance(exc, ClientError):
+        status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        return isinstance(status, int) and (status == 429 or status >= 500)
+    return is_store_connection_error(exc)
 
 
 @dataclass(frozen=True)
@@ -266,6 +283,22 @@ class S3ArtifactStore:
                 s3={"addressing_style": "path" if force_path_style else "auto"},
             ),
         )
+        # Cleanup deletes objects while it holds SQLite's write lock, so a store that is
+        # down or hangs must fail fast: one try with short timeouts. The caller's record
+        # of the object survives and a later run retries it.
+        self.delete_client = boto3.client(
+            "s3",
+            endpoint_url=endpoint_url,
+            region_name=region_name,
+            aws_access_key_id=access_key_id,
+            aws_secret_access_key=secret_access_key,
+            config=Config(
+                connect_timeout=S3_DELETE_CONNECT_TIMEOUT_SECONDS,
+                read_timeout=S3_DELETE_READ_TIMEOUT_SECONDS,
+                retries={"total_max_attempts": 1},
+                s3={"addressing_style": "path" if force_path_style else "auto"},
+            ),
+        )
 
     def put_file(self, *, key: str, source_path: Path, content_type: str) -> StoredArtifact:
         self.client.upload_file(
@@ -322,7 +355,7 @@ class S3ArtifactStore:
 
     def delete(self, *, key: str) -> None:
         try:
-            self.client.delete_object(Bucket=self.bucket, Key=key)
+            self.delete_client.delete_object(Bucket=self.bucket, Key=key)
         except ClientError as exc:
             error = exc.response.get("Error")
             if not isinstance(error, Mapping) or error.get("Code") != "NoSuchKey":

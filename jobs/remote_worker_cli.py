@@ -35,7 +35,7 @@ from jobs.media import (
     reserve_temp_media_path,
     validate_allowed_media_url,
 )
-from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
+from lane_scheduler import LANE_NON_INTERACTIVE, InferenceCancelled, admit_local_inference
 from transcriptions import formats as transcript_formats
 from transcriptions.chapter_windows import (
     CHAPTER_WINDOWS_ARTIFACT_FORMAT,
@@ -46,7 +46,6 @@ from transcriptions.chapter_windows import (
 )
 from transcriptions.coverage import coverage_metadata
 from transcriptions.diarization import (
-    DiarizationError,
     DiarizationParams,
     apply_speaker_labels,
     diarize_audio,
@@ -111,6 +110,9 @@ DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 60
 # Failed polls back off exponentially from the poll interval up to this cap (or
 # the poll interval itself when that is longer).
 MAX_POLL_BACKOFF_SECONDS = 60
+# Pauses before the completion is sent again after HTTP 503 or a lost connection
+# (each at most the HTTP timeout). They cover a restart of the server or the store.
+COMPLETION_RETRY_DELAYS_SECONDS = (1, 5, 15, 30, 60)
 
 
 MAX_WORKER_TIMING_SECONDS = 3600
@@ -253,8 +255,9 @@ class WorkerClient:
             "artifacts": artifacts,
         }
         path = f"/v1/internal/work/{job_id}/complete"
-        replay = False
-        while True:
+        for attempt in range(len(COMPLETION_RETRY_DELAYS_SECONDS) + 1):
+            replay = attempt > 0
+            last = attempt == len(COMPLETION_RETRY_DELAYS_SECONDS)
             try:
                 return self._request_json("POST", path, payload)
             except WorkerHttpError as exc:
@@ -262,18 +265,18 @@ class WorkerClient:
                     raise WorkerLeaseLost("Remote completion or lease was refused.") from exc
                 if not replay and 400 <= exc.status < 500:
                     raise
-                if exc.status != 503 or replay:
+                if exc.status != 503 or last:
                     raise WorkerCompletionUnconfirmed("Remote completion unconfirmed.") from exc
             except WorkerTransportError as exc:
-                if replay:
+                if last:
                     raise WorkerCompletionUnconfirmed("Remote completion unconfirmed.") from exc
             except WorkerError as exc:
                 if not replay and not isinstance(exc, WorkerResponseError):
                     raise
                 raise WorkerCompletionUnconfirmed("Remote completion unconfirmed.") from exc
-            replay = True
             LOGGER.warning("Retrying unconfirmed remote completion job_id=%s", job_id)
-            sleep(min(1, self.config.http_timeout_seconds))
+            sleep(min(COMPLETION_RETRY_DELAYS_SECONDS[attempt], self.config.http_timeout_seconds))
+        raise AssertionError("unreachable: the last completion attempt returns or raises")
 
     def fail_job(
         self,
@@ -936,7 +939,14 @@ def collect_anonymous_diarization_turns(
 ) -> list[Any]:
     try:
         return diarize_audio(audio_path, diarization_params(diarization))
-    except DiarizationError:
+    except InferenceCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - pyannote and torch raise plain RuntimeErrors
+        # Only a fallback/debug signal: the known-speaker result does not need it.
+        LOGGER.warning(
+            "Anonymous diarization failed (%s); continuing the known-speaker job without it.",
+            type(exc).__name__,
+        )
         return []
 
 
@@ -1557,7 +1567,7 @@ def log_startup(config: WorkerConfig) -> None:
 
 
 class PollBackoff:
-    """Capped exponential backoff between failed control-plane polls.
+    """Capped exponential backoff between failed control-plane polls or failed jobs.
 
     The first failure waits the normal poll interval (the previous behaviour);
     each further consecutive failure doubles the wait up to
@@ -1625,6 +1635,9 @@ def run_worker_loop(
         return True
 
     backoff = PollBackoff()
+    # Failed jobs back off on their own streak, which only a completed job ends: a
+    # broken worker must not use up every attempt in the queue within seconds.
+    job_backoff = PollBackoff()
     while True:
         try:
             capabilities = with_current_stt_runtimes(capabilities)
@@ -1643,7 +1656,16 @@ def run_worker_loop(
         backoff.record_success(worker_id=config.worker_id)
         if once:
             return 1 if claimed == WorkerOutcome.FAILED else 0
-        if not claimed and not pause(config.poll_seconds):
+        if claimed == WorkerOutcome.SUCCEEDED:
+            job_backoff.record_success(worker_id=config.worker_id)
+            continue
+        delay = config.poll_seconds
+        if claimed == WorkerOutcome.FAILED:
+            delay = job_backoff.next_delay(config.poll_seconds)
+            LOGGER.warning(
+                "remote job failed; next claim in %gs worker_id=%s", delay, config.worker_id
+            )
+        if not pause(delay):
             return 130
 
 

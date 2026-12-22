@@ -304,7 +304,7 @@ def test_slow_store_exhausts_the_cumulative_verification_budget(client, settings
 
     monkeypatch.setattr(remote_workers, "get_artifact_store_for_identity", slow_store)
     response = _complete(client, job, claim, manifest)
-    assert response.status_code == 400
+    assert response.status_code == 503
     assert "budget" in response.json()["error"]["message"]
     assert len(stats) == 1
     job.refresh_from_db()

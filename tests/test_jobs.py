@@ -900,8 +900,8 @@ def test_staged_cleanup_retries_transport_failure_and_accepts_explicit_absence(
     if backend == "s3":
         store = object.__new__(S3ArtifactStore)
         store.bucket = "synthetic"
-        store.client = Mock()
-        store.client.delete_object.side_effect = [
+        store.delete_client = Mock()
+        store.delete_client.delete_object.side_effect = [
             EndpointConnectionError(endpoint_url="https://synthetic-storage.example.test"),
             ClientError({"Error": {"Code": "404"}}, "DeleteObject"),
             ClientError({"Error": {"Code": "NoSuchKey"}}, "DeleteObject"),

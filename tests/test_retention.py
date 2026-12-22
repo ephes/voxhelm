@@ -2,23 +2,35 @@ from __future__ import annotations
 
 import json
 import os
+import socket
+import time
 from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+from botocore.exceptions import EndpointConnectionError, ReadTimeoutError
 from django.core.management import CommandError, call_command
 from django.utils import timezone
 
 from jobs import retention
 from jobs.artifacts import (
     FilesystemArtifactStore,
+    S3ArtifactStore,
     current_artifact_store_identity,
     get_artifact_store,
 )
-from jobs.models import Job, JobArtifact, PendingArtifactDeletion, RetentionProgress, StagedMedia
+from jobs.models import (
+    Job,
+    JobArtifact,
+    PendingArtifactDeletion,
+    RemoteAttemptPrefix,
+    RetentionProgress,
+    StagedMedia,
+)
 from jobs.retention import (
     drain_pending_artifact_deletions,
     expired_job_metadata,
@@ -1066,3 +1078,131 @@ def test_job_metadata_pruning_runs_in_batches(settings):
 
     assert {job.pk for job in deleted} == {job.pk for job in jobs}
     assert not Job.objects.exists()
+
+
+def s3_identity(host):
+    return {
+        "backend": "s3",
+        "endpoint_url": f"https://{host}.example.test",
+        "region": "us-east-1",
+        "bucket": "synthetic",
+        "force_path_style": True,
+    }
+
+
+@pytest.mark.django_db
+def test_prune_tries_an_unreachable_store_once_per_phase(monkeypatch):
+    """Every try holds the database write lock, so an outage must not repeat it."""
+    down, healthy = s3_identity("down"), s3_identity("healthy")
+    jobs = [make_job(state=Job.State.SUCCEEDED, finished_ago=timedelta(days=2)) for _ in range(6)]
+    for index, job in enumerate(jobs):
+        JobArtifact.objects.create(
+            job=job,
+            name="source.mp3",
+            kind=JobArtifact.Kind.SOURCE,
+            storage_backend="s3",
+            storage_key=f"voxhelm/jobs/{job.id}/attempt-1/source.mp3",
+            storage_identity=healthy if index % 2 else down,
+            content_type="audio/mpeg",
+            size_bytes=1,
+            exposed=False,
+        )
+        PendingArtifactDeletion.objects.create(
+            job_id=job.id,
+            kind=JobArtifact.Kind.SOURCE,
+            storage_backend="s3",
+            storage_key=f"voxhelm/jobs/{job.id}/attempt-0/source.mp3",
+            storage_identity=healthy if index % 2 else down,
+        )
+    upload = StagedMedia(
+        producer="archive",
+        original_filename="input.mp3",
+        content_type="audio/mpeg",
+        storage_backend="s3",
+        storage_identity=down,
+        expires_at=timezone.now() - timedelta(days=1),
+    )
+    upload.storage_key = f"voxhelm/staged-inputs/{upload.pk}/input.mp3"
+    upload.save()
+    tried = []
+
+    def delete(*, identity, key):
+        tried.append(identity["endpoint_url"])
+        if identity == down:
+            raise EndpointConnectionError(endpoint_url=down["endpoint_url"])
+
+    monkeypatch.setattr(retention, "delete_stored_object", delete)
+    result = prune_job_artifacts()
+
+    assert tried.count(healthy["endpoint_url"]) == 6
+    assert tried.count(down["endpoint_url"]) == 3  # artifacts, queued, staged
+    assert (len(result.deleted), len(result.failed)) == (3, 3)
+    assert (result.pending_deleted, result.pending_failed) == (3, 3)
+    assert (result.staged_deleted, result.staged_failed) == (0, 1)
+
+    # Nothing is lost: the next run deletes the rest.
+    monkeypatch.setattr(retention, "delete_stored_object", lambda **kwargs: None)
+    result = prune_job_artifacts()
+    assert (len(result.deleted), result.pending_deleted) == (3, 3)
+    assert not JobArtifact.objects.exists()
+
+
+@pytest.mark.django_db
+def test_prune_keeps_going_after_a_failure_that_is_not_an_outage(monkeypatch):
+    jobs = [make_job(state=Job.State.SUCCEEDED, finished_ago=timedelta(days=2)) for _ in range(3)]
+    for job in jobs:
+        PendingArtifactDeletion.objects.create(
+            job_id=job.id,
+            kind=JobArtifact.Kind.SOURCE,
+            storage_backend="s3",
+            storage_key=f"voxhelm/jobs/{job.id}/attempt-0/source.mp3",
+            storage_identity=s3_identity("healthy"),
+        )
+    delete = Mock(side_effect=[RuntimeError("synthetic"), None, None])
+    monkeypatch.setattr(retention, "delete_stored_object", delete)
+    result = prune_job_artifacts()
+    assert (result.pending_deleted, result.pending_failed) == (2, 1)
+
+
+@pytest.mark.django_db
+def test_attempt_prefix_is_listed_before_the_write_lock(monkeypatch):
+    job = make_job(state=Job.State.SUCCEEDED, finished_ago=timedelta(days=8))
+    record = RemoteAttemptPrefix.objects.create(
+        job_id=job.id,
+        attempt=1,
+        prefix=f"voxhelm/jobs/{job.id}/attempt-1/",
+        storage_identity=current_artifact_store_identity(),
+    )
+    steps = Mock()
+    steps.list.side_effect = retention.attempt_prefix_keys
+    steps.lock.side_effect = retention.acquire_sqlite_write_lock
+    monkeypatch.setattr(retention, "attempt_prefix_keys", steps.list)
+    monkeypatch.setattr(retention, "acquire_sqlite_write_lock", steps.lock)
+    retention.clean_attempt_prefix(record_pk=record.pk)
+    assert [step[0] for step in steps.mock_calls] == ["list", "lock"]
+    assert not RemoteAttemptPrefix.objects.exists()
+
+
+def test_s3_deletion_gives_up_before_other_database_writers_do(settings):
+    """A store that accepts connections and never answers: one try, under five seconds."""
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        store = S3ArtifactStore(
+            endpoint_url=f"http://127.0.0.1:{silent.getsockname()[1]}",
+            region_name="us-east-1",
+            access_key_id="synthetic",
+            secret_access_key="synthetic",
+            bucket="synthetic",
+            force_path_style=True,
+        )
+        started = time.monotonic()
+        with pytest.raises(ReadTimeoutError):
+            store.delete(key="voxhelm/jobs/synthetic/source.mp3")
+        assert time.monotonic() - started < 5
+        silent.settimeout(1)
+        silent.accept()[0].close()
+        with pytest.raises(TimeoutError):
+            silent.settimeout(0.1)
+            silent.accept()
+    config = store.delete_client.meta.config
+    assert config.connect_timeout + config.read_timeout < 5
+    assert settings.DATABASES["default"]["OPTIONS"]["timeout"] == 30

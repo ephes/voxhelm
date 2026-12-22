@@ -6,13 +6,16 @@ from pathlib import Path
 from sys import float_info
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import DatabaseError
+from django.db import DatabaseError, OperationalError
 from django.utils import timezone
 
 from jobs import remote_workers, services
+from jobs import views as job_views
 from jobs.artifacts import StoredArtifact, current_artifact_store_identity, get_artifact_store
 from jobs.models import Job, JobArtifact, PendingArtifactDeletion, StagedMedia, Worker
 from jobs.retention import prune_job_artifacts
@@ -1136,6 +1139,71 @@ def test_remote_completion_verifies_artifact_objects_outside_settlement_transact
     assert response.status_code == 200
 
 
+def _client_error(status):
+    return ClientError(
+        {"Error": {"Code": str(status)}, "ResponseMetadata": {"HTTPStatusCode": status}},
+        "HeadObject",
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "error,status",
+    [
+        (EndpointConnectionError(endpoint_url="https://store.example.test"), 503),
+        (ReadTimeoutError(endpoint_url="https://store.example.test"), 503),
+        (ConnectionResetError("reset"), 503),
+        (_client_error(502), 503),
+        (_client_error(404), 400),
+        (_client_error(403), 400),
+        (FileNotFoundError("missing"), 400),
+    ],
+)
+def test_completion_survives_a_store_outage_but_not_a_missing_object(
+    client, monkeypatch, settings, error, status
+):
+    job = submit_remote_job(client, settings)
+    claim = claim_one(client).json()["job"]
+    manifest = transcript_manifest(str(job.id), claim["attempt"])
+    store_manifest_artifacts(settings, manifest)
+    body = {
+        "worker_id": "atlas",
+        "lease_token": claim["lease_token"],
+        "result_text": "remote transcript",
+        "result_metadata": {"backend": "whisper.cpp"},
+        "artifacts": manifest,
+    }
+    url = f"/v1/internal/work/{job.id}/complete"
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            remote_workers,
+            "get_artifact_store_for_identity",
+            lambda identity: Mock(stat=Mock(side_effect=error)),
+        )
+        response = client.post(url, body, content_type="application/json", **worker_headers())
+    assert response.status_code == status
+    job.refresh_from_db()
+    assert job.state == Job.State.RUNNING
+    # The same result is accepted once the store answers again.
+    response = client.post(url, body, content_type="application/json", **worker_headers())
+    assert response.status_code == 200
+
+
+@pytest.mark.django_db
+def test_completion_under_a_locked_database_is_retryable(client, monkeypatch, settings):
+    job = submit_remote_job(client, settings)
+    claim = claim_one(client).json()["job"]
+    body = {"worker_id": "atlas", "lease_token": claim["lease_token"]}
+    url = f"/v1/internal/work/{job.id}/complete"
+    client.raise_request_exception = False
+    for message, status in (("database is locked", 503), ("no such column: synthetic", 500)):
+        monkeypatch.setattr(
+            job_views, "complete_remote_work", Mock(side_effect=OperationalError(message))
+        )
+        response = client.post(url, body, content_type="application/json", **worker_headers())
+        assert response.status_code == status
+
+
 @pytest.mark.django_db
 def test_remote_completion_rejects_a_final_stat_past_the_verification_deadline(
     client, monkeypatch, settings
@@ -1171,7 +1239,7 @@ def test_remote_completion_rejects_a_final_stat_past_the_verification_deadline(
     url = f"/v1/internal/work/{job.id}/complete"
     response = client.post(url, body, content_type="application/json", **worker_headers())
 
-    assert response.status_code == 400
+    assert response.status_code == 503
     assert "Artifact verification exceeded its" in response.json()["error"]["message"]
     job.refresh_from_db()
     assert job.state == Job.State.RUNNING
@@ -2469,6 +2537,20 @@ def test_fairness_disabled_never_defers(settings):
         )
         is False
     )
+
+
+@pytest.mark.django_db
+def test_fairness_does_not_leave_a_failed_job_to_the_worker_that_failed_it(client, settings):
+    job = submit_remote_job(client, settings)
+    _make_worker("atlas")
+    _make_worker("studio")
+    _make_load_job("atlas")  # atlas is ahead and leaves new jobs to studio
+    assert claim_one(client).status_code == 204
+    # studio failed the first attempt; the requeued job is in nobody's load.
+    Job.objects.filter(pk=job.pk).update(attempt_count=1)
+    response = claim_one(client)
+    assert response.status_code == 200
+    assert response.json()["job"]["attempt"] == 2
 
 
 @pytest.mark.django_db

@@ -390,6 +390,9 @@ DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": BASE_DIR / "db.sqlite3",
+        # Seconds a writer waits for SQLite's write lock (default 5). Cleanup holds it
+        # during an object deletion, which can take several seconds when the store hangs.
+        "OPTIONS": {"timeout": 30},
     }
 }
 

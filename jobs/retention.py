@@ -57,6 +57,7 @@ from jobs.artifacts import (
     FilesystemArtifactStore,
     current_artifact_store_identity,
     get_artifact_store_for_identity,
+    is_store_connection_error,
 )
 from jobs.models import (
     Job,
@@ -110,6 +111,29 @@ class PrefixListingFailed(RefusedDeletion):
     A ``RefusedDeletion`` for callers that must not delete (the job delete API), but the
     retention sweep counts it as a retryable failure, not as a refusal.
     """
+
+
+class StoreOutages:
+    """Stores that failed to answer during one drain or cleanup phase.
+
+    Every deletion holds the database write lock while it talks to the store. After the
+    first connection failure the remaining objects of that store are left for the next
+    run, so an outage blocks other writers once instead of once per object. Objects in
+    other stores are still processed.
+    """
+
+    def __init__(self) -> None:
+        self._stores: set[ObjectLocation] = set()
+
+    def add(self, identity: RetentionIdentity) -> None:
+        self._stores.add(object_location(identity=identity, key=""))
+
+    def record(self, identity: RetentionIdentity, error: BaseException | None) -> None:
+        if is_store_connection_error(error):
+            self.add(identity)
+
+    def covers(self, identity: RetentionIdentity) -> bool:
+        return bool(self._stores) and object_location(identity=identity, key="") in self._stores
 
 
 def pin_retention_identity(identity: RetentionIdentity) -> dict[str, Any] | FilesystemArtifactStore:
@@ -432,19 +456,25 @@ def clean_attempt_prefix(*, record_pk: int) -> None:
     """Delete what one finished attempt stored below its prefix, then the record.
 
     Covers objects no completion registered (a rejected or failed completion, a retried
-    or abandoned attempt). Under the write lock like every other deletion; an object an
-    artifact row or staged upload still references is kept. The record of a job that is
-    not terminal is left alone.
+    or abandoned attempt). Deletions run under the write lock like every other one; an
+    object an artifact row or staged upload still references is kept. The record of a job
+    that is not terminal is left alone. The listing runs before the lock is taken: it can
+    be slow, and the lock does not keep a worker from writing to the store anyway.
     """
+    record = RemoteAttemptPrefix.objects.filter(pk=record_pk).first()
+    if record is None:
+        return
+    unfinished = Job.objects.filter(id=record.job_id).exclude(state__in=TERMINAL_JOB_STATES)
+    if unfinished.exists():
+        return
+    identity = pin_retention_identity(record.storage_identity)
+    keys = attempt_prefix_keys(record, identity=identity)
     with transaction.atomic():
         acquire_sqlite_write_lock()
         record = RemoteAttemptPrefix.objects.select_for_update().filter(pk=record_pk).first()
-        if record is None:
+        if record is None or unfinished.all().exists():
             return
-        if Job.objects.filter(id=record.job_id).exclude(state__in=TERMINAL_JOB_STATES).exists():
-            return
-        identity = pin_retention_identity(record.storage_identity)
-        for key in attempt_prefix_keys(record, identity=identity):
+        for key in keys:
             if not object_is_referenced(identity=identity, key=key):
                 delete_stored_object(identity=identity, key=key)
         record.delete()
@@ -567,7 +597,8 @@ def prune_job_artifacts(
     """Delete expired intermediate artifacts: the stored object first, then the row.
 
     A failed object deletion keeps the row so the next run retries it. Pending
-    deletions queued by remote completions are drained as well.
+    deletions queued by remote completions are drained as well. Once a store cannot be
+    reached, its remaining objects of that phase count as failed without another try.
     """
     cursor = cursor if cursor is not None else {}
     validate_prune_options(batch_size=batch_size, cursor=cursor)
@@ -651,7 +682,11 @@ def prune_job_artifacts(
         if not any(result.next_cursor.values()):
             result.next_cursor = {}
         return result
+    outages = StoreOutages()
     for candidate in candidates:
+        if outages.covers(candidate.storage_identity):
+            result.failed.append(candidate)
+            continue
         try:
             pruned = prune_artifact(artifact_pk=candidate.pk, now=now)
         except RefusedDeletion:
@@ -663,7 +698,8 @@ def prune_job_artifacts(
             )
             result.refused.append(candidate)
             continue
-        except Exception:
+        except Exception as exc:
+            outages.record(candidate.storage_identity, exc)
             logger.exception(
                 "Could not delete %s artifact %s of job %s; keeping the row for the next run.",
                 candidate.kind,
@@ -715,10 +751,15 @@ def prune_profile_leftovers(*, result: PruneResult, now: datetime, batch) -> Non
     when the object deletion fails), of every profile job past its backstop.
     """
     expired_jobs = expired_profile_jobs(now=now).values("id")
+    outages = StoreOutages()
     for record in batch(RemoteAttemptPrefix.objects.filter(job_id__in=expired_jobs), "prefixes"):
+        if outages.covers(record.storage_identity):
+            result.attempt_prefixes_failed += 1
+            continue
         try:
             clean_attempt_prefix(record_pk=record.pk)
-        except PrefixListingFailed:
+        except PrefixListingFailed as exc:
+            outages.record(record.storage_identity, exc.__cause__)
             logger.exception(
                 "Could not list attempt prefix %s of job %s; will retry.",
                 record.prefix,
@@ -734,7 +775,8 @@ def prune_profile_leftovers(*, result: PruneResult, now: datetime, batch) -> Non
                 exc,
             )
             result.attempt_prefixes_refused += 1
-        except Exception:
+        except Exception as exc:
+            outages.record(record.storage_identity, exc)
             logger.exception(
                 "Could not clean attempt prefix %s of job %s; will retry.",
                 record.prefix,
@@ -743,7 +785,11 @@ def prune_profile_leftovers(*, result: PruneResult, now: datetime, batch) -> Non
             result.attempt_prefixes_failed += 1
         else:
             result.attempt_prefixes_deleted += 1
+    outages = StoreOutages()
     for staged in batch(staged_candidates(now=now), "staged"):
+        if outages.covers(staged.storage_identity):
+            result.staged_failed += 1
+            continue
         try:
             delete_expired_staged_upload(staged_pk=staged.pk, now=now)
         except RefusedDeletion:
@@ -753,7 +799,8 @@ def prune_profile_leftovers(*, result: PruneResult, now: datetime, batch) -> Non
                 staged.claimed_by_job_id,
             )
             result.staged_refused += 1
-        except Exception:
+        except Exception as exc:
+            outages.record(staged.storage_identity, exc)
             logger.exception(
                 "Could not delete staged upload %s of job %s; will retry.",
                 staged.storage_key,
@@ -832,10 +879,10 @@ def queue_replaced_intermediate_objects(
 
 
 def process_pending_artifact_deletion(pending_pk: int) -> str:
-    """Handle one queued deletion; returns "resolved", "refused" or "failed".
+    """Handle one queued deletion; returns "resolved", "refused", "failed" or "unreachable".
 
     A refused entry (not an allowlisted job key) is kept in the queue and the
-    object is left in place.
+    object is left in place. "unreachable" is a failure to reach the store.
     """
     try:
         with transaction.atomic():
@@ -858,32 +905,38 @@ def process_pending_artifact_deletion(pending_pk: int) -> str:
             if not object_is_referenced(identity=identity, key=pending.storage_key):
                 delete_stored_object(identity=identity, key=pending.storage_key)
             pending.delete()
-    except Exception:
+    except Exception as exc:
         with suppress(Exception):
             logger.exception("Could not delete queued artifact object %s; will retry.", pending_pk)
-        return "failed"
+        return "unreachable" if is_store_connection_error(exc) else "failed"
     return "resolved"
 
 
 def drain_pending_artifact_deletions(
     pending: Iterable[PendingArtifactDeletion] | None = None,
 ) -> dict[str, int]:
-    """Process queued deletions; returns counts per outcome."""
+    """Process queued deletions; returns counts per outcome.
+
+    Once a store cannot be reached, its other entries count as failed without a try.
+    """
     if pending is None:
-        pending_pks = list(
-            PendingArtifactDeletion.objects.order_by("drain_attempts", "pk").values_list(
-                "pk", flat=True
-            )[:100]
-        )
+        items = list(PendingArtifactDeletion.objects.order_by("drain_attempts", "pk")[:100])
     else:
-        pending_pks = [item.pk for item in pending]
+        items = list(pending)
     counts = {"resolved": 0, "refused": 0, "failed": 0}
     unresolved = []
-    for pending_pk in pending_pks:
-        outcome = process_pending_artifact_deletion(pending_pk)
+    outages = StoreOutages()
+    for item in items:
+        if outages.covers(item.storage_identity):
+            outcome = "failed"
+        else:
+            outcome = process_pending_artifact_deletion(item.pk)
+            if outcome == "unreachable":
+                outages.add(item.storage_identity)
+                outcome = "failed"
         counts[outcome] += 1
         if pending is None and outcome != "resolved":
-            unresolved.append(pending_pk)
+            unresolved.append(item.pk)
     if unresolved:
         # The default drain owns its selection order. Explicit callers supply
         # their own selection, including the maintenance command's saved cursor.

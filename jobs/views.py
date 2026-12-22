@@ -4,6 +4,7 @@ import json
 import logging
 from uuid import UUID
 
+from django.db import OperationalError
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.http.response import HttpResponseBase
 from django.shortcuts import get_object_or_404
@@ -138,6 +139,14 @@ def work_complete(request: HttpRequest, job_id: UUID) -> JsonResponse:
         )
     except ApiError as exc:
         return openai_error_response(exc.message, status=exc.status, error_type=exc.error_type)
+    except OperationalError as exc:
+        if "is locked" not in str(exc):
+            raise
+        # The worker retries a 503 with its finished result, but not a 500.
+        LOGGER.warning("Database locked during completion of job %s.", job_id)
+        return openai_error_response(
+            "The database is busy; retry the completion.", status=503, error_type="server_error"
+        )
 
 
 @csrf_exempt

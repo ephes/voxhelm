@@ -1338,6 +1338,11 @@ the database write lock, so overlapping runs are safe. If the cleanup process di
 after object deletion but before commit, the ownership row rolls back; the next
 prune treats the missing object as deleted and removes that row. Independently
 referenced objects remain protected across this retry.
+S3 deletions use one try with a 2-second connect and a 2.5-second read timeout, because
+they hold that lock; other database writers wait up to 30 seconds for it. Once a store
+cannot be reached, a run counts its remaining objects of that phase as failed without
+trying them, and the next run retries them. Attempt prefixes are listed before the lock
+is taken.
 
 Remote success is committed before staged-input cleanup. A store that confirms
 the object is already absent, for example with S3 `NoSuchKey`, lets cleanup remove
@@ -1347,11 +1352,14 @@ from the same worker and lease retries cleanup and preserves the committed
 manifest and finish time. Changed result metadata is refused with a conflict.
 
 After a connection failure, request timeout or HTTP 503, the remote worker sends
-the same completion once more after a pause of up to one second, including the original processing time and artifact
-manifest. Each send has the configured HTTP timeout. Inference and uploads run
+the same completion again, up to five times after pauses of 1, 5, 15, 30 and 60 seconds
+(each at most the HTTP timeout), including the original processing time and artifact
+manifest. Workers up to 0.1.18 send it once more. The server answers 503 when the
+artifact store cannot be reached or returns HTTP 429 or 5xx, when the verification
+budget runs out, and when the database stays locked. Each send has the configured HTTP timeout. Inference and uploads run
 once. Heartbeats continue during completion. A heartbeat conflict can arrive
 after the server has committed, so the completion response decides the outcome.
-If the replay is unconfirmed or the lease is refused, the worker reports an
+If the last replay is unconfirmed or the lease is refused, the worker reports an
 error locally. The server keeps any committed success and recovers an outstanding
 lease through normal expiry. Other HTTP 5xx statuses and unreadable success
 responses also leave settlement to the server, without a replay. Until expiry,
@@ -1727,7 +1735,8 @@ peer that can run a current candidate and has handled strictly fewer recent clai
 so two compatible workers converge on a
 roughly even split. With no eligible peer (the other worker is offline, busy,
 incompatible, or disabled) a worker never defers, so a lone worker still claims everything and the
-fleet self-heals. Tunable via `VOXHELM_REMOTE_WORKER_BALANCE_ENABLED` (default
+fleet self-heals. A worker does not defer either when one of its candidates already
+has an attempt behind it: the peer may be the one that failed it. Tunable via `VOXHELM_REMOTE_WORKER_BALANCE_ENABLED` (default
 `true`), `VOXHELM_REMOTE_WORKER_BALANCE_WINDOW_SECONDS` (recent-claim comparison
 window, default `3600`), and `VOXHELM_REMOTE_WORKER_BALANCE_PEER_FRESH_SECONDS`
 (how recently a peer must have heartbeated to count, default `30`). This is
@@ -1894,8 +1903,9 @@ succeeded. A manifest lists at most 32 artifacts, checked before any store
 access. The per-object store checks share a 30-second cumulative budget,
 enforced before and after each successful stat, including the final one.
 Individual requests use the store client's own timeouts. If verification runs
-out of budget, Voxhelm refuses the completion without settling the job. The
-worker can retry while its lease is active.
+out of budget or the store cannot be reached, Voxhelm answers HTTP 503 without
+settling the job, and the worker sends the completion again. A missing object or
+a wrong size is refused with HTTP 400.
 
 Names, storage keys and content types must fit their columns (255, 512 and
 255 characters, no NUL), `size_bytes` must fit a signed 64-bit integer, and no
@@ -1980,6 +1990,9 @@ or a failed report. Continuous mode keeps polling after reported job failures.
 A failed poll waits before the next attempt. The first wait is the poll
 interval, each further consecutive failure doubles it up to 60 seconds (or the
 poll interval when that is longer), and the first successful poll resets it.
+A failed job waits by the same rule before the next claim, so a broken worker or
+a short storage outage does not use up every queued job's attempts within
+seconds. Only a completed job resets this wait.
 
 An HTTP 403 on the worker heartbeat or claim usually means the worker was
 disabled, for example during a deploy drain. It logs

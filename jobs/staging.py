@@ -160,7 +160,7 @@ def discard_unfinished_staged_media(*, staged: StagedMedia) -> None:
 def cleanup_expired_staged_media(
     *, exclude_upload_id: str | None = None, limit: int = ADMISSION_CLEANUP_LIMIT
 ) -> None:
-    from jobs.retention import delete_expired_staged_upload, staged_candidates
+    from jobs.retention import StoreOutages, delete_expired_staged_upload, staged_candidates
 
     if limit < 1:
         raise ValueError("Cleanup limit must be positive.")
@@ -168,14 +168,17 @@ def cleanup_expired_staged_media(
     expired = staged_candidates(now=now, include_profile_backstop=False)
     if exclude_upload_id:
         expired = expired.exclude(id=exclude_upload_id)
-    for upload_id in list(
-        expired.order_by("expires_at", "pk").values_list("pk", flat=True)[:limit]
+    outages = StoreOutages()
+    for upload_id, identity in list(
+        expired.order_by("expires_at", "pk").values_list("pk", "storage_identity")[:limit]
     ):
+        if outages.covers(identity):
+            continue
         try:
             delete_expired_staged_upload(
                 staged_pk=upload_id, now=now, include_profile_backstop=False
             )
-        except Exception:
+        except Exception as exc:
             # Leave the row for maintenance retry. Log only its public identifier:
             # storage/DB exceptions may contain private keys, URLs or credentials.
             defer_failed_staged_cleanup(upload_id)
@@ -183,6 +186,7 @@ def cleanup_expired_staged_media(
                 logger.warning(
                     "Could not clean expired staged upload %s; maintenance will retry.", upload_id
                 )
+            outages.record(identity, exc)
 
 
 def defer_failed_staged_cleanup(upload_id: uuid.UUID) -> None:

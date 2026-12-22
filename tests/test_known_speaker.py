@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
+from unittest.mock import Mock
 
 import numpy
 import pytest
@@ -1980,3 +1982,30 @@ def test_diarization_options_require_enabled_true() -> None:
         parse_diarization_option(
             {"diarization": {"enabled": False, "strategy": KNOWN_SPEAKER_STRATEGY}}
         )
+
+
+@pytest.mark.parametrize("path", ["remote worker", "local job"])
+def test_known_speaker_jobs_survive_a_torch_error_in_the_extra_diarization(
+    monkeypatch, caplog, path
+):
+    from jobs import remote_worker_cli, services
+    from lane_scheduler import InferenceCancelled
+
+    def collect():
+        if path == "remote worker":
+            return remote_worker_cli.collect_anonymous_diarization_turns(
+                diarization={}, audio_path=Path("synthetic.mp3")
+            )
+        return services.collect_anonymous_diarization_turns(
+            Job(output_data={}), Path("synthetic.mp3")
+        )
+
+    module = remote_worker_cli if path == "remote worker" else services
+    diarize = Mock(side_effect=RuntimeError("MPS backend out of memory"))
+    monkeypatch.setattr(module, "diarize_audio", diarize)
+    assert collect() == []
+    assert "Anonymous diarization failed (RuntimeError)" in caplog.text
+
+    diarize.side_effect = InferenceCancelled("cancelled")
+    with pytest.raises(InferenceCancelled):
+        collect()

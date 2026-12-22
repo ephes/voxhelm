@@ -22,7 +22,11 @@ from django.db.models.functions import Coalesce, Greatest
 from django.http import HttpRequest
 from django.utils import timezone
 
-from jobs.artifacts import current_artifact_store_identity, get_artifact_store_for_identity
+from jobs.artifacts import (
+    current_artifact_store_identity,
+    get_artifact_store_for_identity,
+    is_transient_store_error,
+)
 from jobs.media import validate_allowed_media_url
 from jobs.models import (
     Job,
@@ -943,9 +947,14 @@ def worker_should_defer_for_fairness(
     handled strictly fewer recent claims.
     With no such peer it never defers, so a lone worker keeps claiming everything
     and the fleet self-heals when a peer goes away.
+
+    It does not defer either once a candidate has an attempt behind it: the peer may be
+    the one that failed it, and a requeued job counts in nobody's load.
     """
 
     if not settings.VOXHELM_REMOTE_WORKER_BALANCE_ENABLED:
+        return False
+    if any(job.attempt_count > 0 for job in candidates):
         return False
 
     window_start = now - timedelta(seconds=settings.VOXHELM_REMOTE_WORKER_BALANCE_WINDOW_SECONDS)
@@ -1410,7 +1419,9 @@ def verify_remote_artifact_objects(
         if time.monotonic() >= deadline:
             raise ApiError(
                 "Artifact verification exceeded its "
-                f"{REMOTE_ARTIFACT_VERIFY_BUDGET_SECONDS:g} second budget."
+                f"{REMOTE_ARTIFACT_VERIFY_BUDGET_SECONDS:g} second budget.",
+                status=503,
+                error_type="server_error",
             )
 
     for artifact in artifacts:
@@ -1418,6 +1429,13 @@ def verify_remote_artifact_objects(
         try:
             stored = store.stat(key=artifact["storage_key"])
         except Exception as exc:
+            if is_transient_store_error(exc):
+                # The worker retries a 503 with its finished result; a 400 discards it.
+                raise ApiError(
+                    "The artifact store is temporarily unavailable.",
+                    status=503,
+                    error_type="server_error",
+                ) from exc
             raise ApiError(
                 f"Artifact object '{artifact['name']}' is not available in the artifact store."
             ) from exc

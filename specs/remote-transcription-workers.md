@@ -447,8 +447,9 @@ Completion rules:
   per-object existence and size checks share a 30-second cumulative budget.
   The server checks the deadline before each stat and after every successful
   stat, including the final one. Individual requests use the store client's
-  own timeouts. Exhausting the budget returns HTTP 400 without settling the job
-  or inserting artifacts. A worker with an active lease can retry completion.
+  own timeouts. Exhausting the budget, an unreachable store or a locked database
+  returns HTTP 503 without settling the job or inserting artifacts. A worker with an
+  active lease retries the completion.
 - Artifact names, storage keys and content types must fit their columns without
   NUL characters. The `size_bytes` value must fit a signed 64-bit integer, and
   storage keys must be unique per job after collapsing `//` and `.` path segments.

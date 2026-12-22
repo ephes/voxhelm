@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A failed job no longer drains the queue. The remote worker waits after a failed job (poll interval, doubling up to 60 s until a job completes) instead of claiming the next one at once, and the control plane's fair-share balancing no longer leaves a job that already failed once to a less loaded peer, which may be the worker that failed it.
+- A short storage or database outage no longer throws away a finished remote transcription. The control plane answers a completion with HTTP 503 instead of 400 or 500 when the artifact store cannot be reached, the verification budget runs out or the database is locked, and the worker sends the completion up to five more times over about two minutes. Older workers keep retrying once. Missing objects and wrong sizes stay HTTP 400.
+- Object deletions no longer hold SQLite's write lock for long when the artifact store is down: one try of less than five seconds, no further tries against that store in the same cleanup phase, and attempt prefixes are listed before the lock is taken. Database writers wait up to 30 s for the lock instead of 5 s.
+- Known-speaker jobs no longer fail when the additional anonymous diarization raises a general error such as "MPS backend out of memory"; the job continues without those labels and logs the error class.
 - `GET /v1/models` lists only the ready choices `cohere`, `parakeet` and `whisper-1` in OpenAI format with the transcription bearer token. A fallback alone does not qualify a model. The transcription POST still accepts aliases and explicit Whisper model names.
 
 ## 0.1.18 (2026-12-15)
