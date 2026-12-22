@@ -14,7 +14,7 @@ from transcriptions.replacements import (
     load_replacements,
     parse_rules,
 )
-from transcriptions.service import TranscriptionResult, TranscriptionSegment, TranscriptionWord
+from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
 
 EXAMPLE_RULES = Path(django_settings.BASE_DIR) / "config" / "dictation_replacements.example.txt"
 

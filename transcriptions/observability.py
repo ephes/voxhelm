@@ -6,12 +6,11 @@ import os
 import wave
 from pathlib import Path
 from stat import S_ISREG
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from django.conf import settings
 
-if TYPE_CHECKING:
-    from .service import TranscriptionResult
+from .types import TranscriptionResult
 
 _LOGGER = logging.getLogger("voxhelm.stt")
 

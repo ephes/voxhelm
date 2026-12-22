@@ -25,7 +25,7 @@ from transcriptions.profiles import (
     WORDS_CONTENT_TYPE,
     ProfileTranscription,
 )
-from transcriptions.service import TranscriptionResult
+from transcriptions.types import TranscriptionResult
 
 
 @dataclass(frozen=True)

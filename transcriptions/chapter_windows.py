@@ -48,11 +48,9 @@ from typing import Any
 from django.conf import settings
 
 from transcriptions import windows as window_module
+from transcriptions.cancellation import run_cancellable_process
 from transcriptions.owned_process import process_output_directory
-from transcriptions.service import (
-    BackendUnavailableError,
-    run_cancellable_process,
-)
+from transcriptions.types import BackendUnavailableError
 from transcriptions.windows import raise_if_cancelled, resolve_window_runtime, whispercpp_version
 
 CHAPTER_WINDOWS_RULE = "turbo-window-v1"

@@ -20,7 +20,8 @@ from django_tasks_db.models import DBTaskResult
 from jobs.models import Job, JobArtifact, StagedMedia
 from lane_scheduler import InferenceCancelled
 from transcriptions import windows
-from transcriptions.service import BackendUnavailableError, ChildProcessTimeout
+from transcriptions.cancellation import ChildProcessTimeout
+from transcriptions.types import BackendUnavailableError
 from transcriptions.windows import (
     WINDOW_SETTINGS,
     detected_language,
@@ -203,7 +204,7 @@ def window_runtime(settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def no_other_engine(*, backend_name: str, model_name: str):
         raise AssertionError(f"window transcription built the {backend_name} backend")
 
-    monkeypatch.setattr("transcriptions.service.build_backend_service", no_other_engine)
+    monkeypatch.setattr("transcriptions.routing.build_backend_service", no_other_engine)
 
     source = tmp_path / "episode.mp3"
     source.write_bytes(b"ID3 fake audio")

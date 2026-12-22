@@ -378,7 +378,7 @@ def test_transport_closes_even_if_disconnect_hook_fails() -> None:
 
 
 def test_normal_transcription_still_round_trips(monkeypatch) -> None:
-    from transcriptions.service import TranscriptionResult
+    from transcriptions.types import TranscriptionResult
 
     monkeypatch.setattr(
         wyoming_module,
@@ -684,7 +684,7 @@ def test_recording_preserves_recognition_and_served_provenance(monkeypatch, sett
 
     settings.VOXHELM_WYOMING_STT_RECORD_DIR = str(tmp_path)
     settings.VOXHELM_WYOMING_STT_NORMALIZE_TRANSCRIPT = True
-    from transcriptions.service import TranscriptionResult
+    from transcriptions.types import TranscriptionResult
 
     def transcribe(*args, **kwargs):
         return TranscriptionResult(

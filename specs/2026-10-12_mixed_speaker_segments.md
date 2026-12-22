@@ -54,7 +54,7 @@ segments.
   looks only at duration, top similarity and margin. Whether the raw pyannote
   turns show more than one speaker inside the segment is not considered; only
   the dominant raw label is stored.
-- `transcriptions/service.py`: `MlxWhisperBackend` passes
+- `transcriptions/backends/`: `MlxWhisperBackend` passes
   `word_timestamps=False`; `WhisperCppBackend` writes `-oj` without word-level
   output. Both payload normalizers drop word/token fields, and
   `TranscriptionSegment` has no word representation, so a segment cannot be

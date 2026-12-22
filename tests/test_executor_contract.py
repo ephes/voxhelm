@@ -25,14 +25,10 @@ from tests.test_ad_analysis_profile import (  # noqa: F401  (fixture)
 )
 from tests.test_jobs import configure_task_backend
 from tests.test_remote_workers import enable_remote_workers, producer_headers, stage_upload
+from transcriptions.backends.whispercpp import WhisperCppBackend
 from transcriptions.diarization import PyannoteDiarizationBackend, SpeakerTurn
 from transcriptions.known_speaker import PyannoteEmbeddingBackend
-from transcriptions.service import (
-    TranscriptionResult,
-    TranscriptionSegment,
-    TranscriptionWord,
-    WhisperCppBackend,
-)
+from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
 
 EPISODE_URL = "https://media.example.com/episode.wav"
 ALL_FORMATS = ["podlove", "text", "json", "vtt", "dote"]

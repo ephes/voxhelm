@@ -8,15 +8,11 @@ from typing import Any
 
 import pytest
 
-import transcriptions.service as service
-from transcriptions.service import (
-    BackendUnavailableError,
-    ParakeetInProcessBackend,
-    TranscribeParams,
-    TranscriptionResult,
-    get_backend_services_for_params,
-    transcribe_audio,
-)
+from transcriptions.backends import mlx, parakeet
+from transcriptions.backends.parakeet import ParakeetInProcessBackend
+from transcriptions.routing import get_backend_services_for_params
+from transcriptions.service import transcribe_audio
+from transcriptions.types import BackendUnavailableError, TranscribeParams, TranscriptionResult
 from transcriptions.wyoming import WyomingSttConfig, explicit_backend
 
 
@@ -78,7 +74,7 @@ def fake_parakeet(monkeypatch, tmp_path: Path) -> dict[str, Any]:
     module = types.ModuleType("parakeet_mlx")
     module.from_pretrained = from_pretrained  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "parakeet_mlx", module)
-    monkeypatch.setattr(service, "_PARAKEET_INPROCESS_MODELS", {})
+    parakeet.PARAKEET_MODELS.clear()
     model_dir = tmp_path / "parakeet"
     model_dir.mkdir()
     (model_dir / "config.json").write_text("{}")
@@ -156,7 +152,7 @@ def test_transcribe_audio_uses_mlx_when_parakeet_is_unavailable(
         seen.append("mlx")
         return TranscriptionResult(text="ok", language="de", segments=[])
 
-    monkeypatch.setattr(service.MlxWhisperBackend, "transcribe", fake_mlx)
+    monkeypatch.setattr(mlx.MlxWhisperBackend, "transcribe", fake_mlx)
     result = transcribe_audio(tmp_path / "a.wav", params(backend="parakeet-mlx"))
     assert result.text == "ok"
     assert seen == ["mlx"]

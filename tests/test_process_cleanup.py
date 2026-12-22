@@ -231,13 +231,14 @@ def test_scratch_cleanup_failure_preserves_native_error(monkeypatch, outcome):
 def test_whisper_scratch_survives_uncertain_retirement(monkeypatch, tmp_path):
     from pathlib import Path
 
-    from transcriptions import service
+    from transcriptions import types
+    from transcriptions.backends import whispercpp
 
     monkeypatch.setattr(owned_process.tempfile, "tempdir", str(tmp_path))
-    monkeypatch.setattr(service, "resolve_whispercpp_binary", lambda _: "synthetic")
-    monkeypatch.setattr(service, "resolve_whispercpp_model_path", lambda _: tmp_path / "model")
+    monkeypatch.setattr(whispercpp, "resolve_whispercpp_binary", lambda _: "synthetic")
+    monkeypatch.setattr(whispercpp, "resolve_whispercpp_model_path", lambda _: tmp_path / "model")
     monkeypatch.setattr(
-        service,
+        whispercpp,
         "normalize_audio_to_wav_16k_mono",
         lambda **kw: kw["output_path"].write_bytes(b"wav"),
     )
@@ -251,10 +252,12 @@ def test_whisper_scratch_survives_uncertain_retirement(monkeypatch, tmp_path):
         outputs.append(output)
         raise failure
 
-    monkeypatch.setattr(service, "run_cancellable_process", fail)
-    backend = service.WhisperCppBackend(binary_path="synthetic", model_name="model", processors=1)
+    monkeypatch.setattr(whispercpp, "run_cancellable_process", fail)
+    backend = whispercpp.WhisperCppBackend(
+        binary_path="synthetic", model_name="model", processors=1
+    )
     with pytest.raises(subprocess.TimeoutExpired):
-        backend.transcribe(tmp_path / "input", service.TranscribeParams("auto", None, None))
+        backend.transcribe(tmp_path / "input", types.TranscribeParams("auto", None, None))
     assert outputs[0].exists()
     assert (outputs[0].parent / "input.wav").exists()
 

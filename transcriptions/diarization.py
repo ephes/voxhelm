@@ -17,7 +17,7 @@ from django.conf import settings
 from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
 from transcriptions.audio_decode import AudioDecodeError, run_audio_decode
 from transcriptions.owned_process import process_output_directory
-from transcriptions.service import TranscriptionResult
+from transcriptions.types import TranscriptionResult
 
 # Four hours of 16 kHz PCM; bound the compressed-to-decoded expansion. Covers the
 # longest published episode (Python Podcast PP05, 191 min: 225 s and a 7.9 GB peak

@@ -63,7 +63,7 @@ def test_bundle_uses_production_paths_and_replays_deterministically(tmp_path, mo
         SpeakerTurn,
     )
     from transcriptions.known_speaker import KnownSpeakerConfig
-    from transcriptions.service import TranscriptionResult, TranscriptionSegment, TranscriptionWord
+    from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
 
     result = TranscriptionResult(
         text="Hello",

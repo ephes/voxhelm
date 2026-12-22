@@ -20,10 +20,8 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from transcriptions.service import TranscriptionResult, TranscriptionSegment
+from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 # Minimum number of consecutive segments with identical normalized text before a
 # run is treated as a degenerate loop and collapsed to one instance. Real
@@ -179,9 +177,7 @@ def _is_credit_hallucination(text: str) -> bool:
 
 
 def _with_text(segment: TranscriptionSegment, text: str) -> TranscriptionSegment:
-    from transcriptions.service import TranscriptionSegment as _Segment
-
-    return _Segment(
+    return TranscriptionSegment(
         id=segment.id,
         start=segment.start,
         end=segment.end,
@@ -193,9 +189,7 @@ def _with_text(segment: TranscriptionSegment, text: str) -> TranscriptionSegment
 def _with_timing(
     segment: TranscriptionSegment, *, start: float, end: float
 ) -> TranscriptionSegment:
-    from transcriptions.service import TranscriptionSegment as _Segment
-
-    return _Segment(
+    return TranscriptionSegment(
         id=segment.id,
         start=start,
         end=end,

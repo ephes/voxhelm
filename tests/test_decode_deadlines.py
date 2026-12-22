@@ -8,9 +8,9 @@ from unittest.mock import Mock
 import pytest
 
 from synthesis.service import SynthesisResult, export_audio
+from transcriptions.audio_decode import normalize_audio_to_wav_16k_mono
 from transcriptions.diarization import DiarizationError, load_audio_for_pyannote
 from transcriptions.known_speaker import KnownSpeakerError, decode_mono_16k
-from transcriptions.service import normalize_audio_to_wav_16k_mono
 
 
 @pytest.mark.parametrize(

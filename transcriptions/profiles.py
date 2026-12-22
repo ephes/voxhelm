@@ -42,6 +42,13 @@ from typing import Any
 
 from django.conf import settings
 
+from transcriptions.backends.parakeet import (
+    PARAKEET_BACKEND_NAME,
+    ParakeetBackend,
+    normalize_parakeet_payload,
+    parakeet_child_env,
+    resolve_parakeet_runtime,
+)
 from transcriptions.chapter_windows import (
     ChapterWindows,
     check_marks_within,
@@ -51,23 +58,13 @@ from transcriptions.chapter_windows import (
     run_chapter_windows,
 )
 from transcriptions.drift import DRIFT_RULE, DriftRule, run_drift_check
+from transcriptions.languages import normalize_language_code, parakeet_supports_language
 from transcriptions.owned_process import (
     NativeOutputLimitError,
     process_ownership_uncertain,
     run_native_process,
 )
-from transcriptions.service import (
-    PARAKEET_BACKEND_NAME,
-    BackendUnavailableError,
-    ParakeetBackend,
-    TranscribeParams,
-    TranscriptionResult,
-    normalize_language_code,
-    normalize_parakeet_payload,
-    parakeet_child_env,
-    parakeet_supports_language,
-    resolve_parakeet_runtime,
-)
+from transcriptions.types import BackendUnavailableError, TranscribeParams, TranscriptionResult
 from transcriptions.windows import (
     model_generation,
     open_window_model,

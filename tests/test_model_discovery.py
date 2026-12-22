@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from transcriptions.service import COHERE_MODEL_FILES, PARAKEET_MODEL_FILES
+from transcriptions.backends.cohere import COHERE_MODEL_FILES
+from transcriptions.backends.parakeet import PARAKEET_MODEL_FILES
 from transcriptions.views import sync_backend_for_model, validate_model
 
 AUTH = {"HTTP_AUTHORIZATION": "Bearer test-token"}

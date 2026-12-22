@@ -11,7 +11,7 @@ import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 
 from transcriptions.observability import emit_transcription_debug_log, summarize_audio_file
-from transcriptions.service import TranscriptionResult
+from transcriptions.types import TranscriptionResult
 
 
 @pytest.mark.parametrize("contents", [b"RIFF", b"not a WAV"])

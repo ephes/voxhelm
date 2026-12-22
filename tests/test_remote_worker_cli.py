@@ -14,7 +14,7 @@ from jobs import remote_worker_cli as worker_cli
 from jobs import transcript_outputs
 from jobs.artifacts import current_artifact_store_identity, get_artifact_store
 from jobs.media import DownloadedMedia
-from transcriptions.service import TranscriptionResult, TranscriptionSegment
+from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 
 class RecordingClient(worker_cli.WorkerClient):

@@ -14,19 +14,17 @@ from jobs.models import Job
 from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
 from tests.test_known_speaker import StubEmbeddingBackend, make_reference, two_speaker_audio
 from tests.test_remote_workers import claim_one, known_speaker_capabilities, submit_remote_job
+from transcriptions.backends.mlx import MlxWhisperBackend
+from transcriptions.backends.parakeet import ParakeetBackend, normalize_parakeet_payload
+from transcriptions.backends.whispercpp import WhisperCppBackend
 from transcriptions.known_speaker import KnownSpeakerConfig, run_known_speaker_postprocess
-from transcriptions.service import (
+from transcriptions.routing import build_backend_service, get_backend_services_for_params
+from transcriptions.service import transcribe_audio
+from transcriptions.types import (
     BackendUnavailableError,
-    MlxWhisperBackend,
-    ParakeetBackend,
     TranscribeParams,
     TranscriptionResult,
     TranscriptionSegment,
-    WhisperCppBackend,
-    build_backend_service,
-    get_backend_services_for_params,
-    normalize_parakeet_payload,
-    transcribe_audio,
 )
 
 KNOWN_SPEAKER_DIARIZATION: dict[str, Any] = {
@@ -136,7 +134,7 @@ def test_known_speaker_chain_falls_back_to_whispercpp_before_the_configured_chai
 def install_backends(monkeypatch, errors: dict[str, Exception]) -> list[tuple[str, Any]]:
     calls: list[tuple[str, Any]] = []
     monkeypatch.setattr(
-        "transcriptions.service.service_for_backend_name",
+        "transcriptions.routing.service_for_backend_name",
         lambda name, *, request_model: ScriptedBackend(name, calls, errors.get(name)),
     )
     return calls
@@ -231,7 +229,7 @@ def test_parakeet_model_names_do_not_route_without_the_sync_backend(
 def install_sync_backends(monkeypatch, errors: dict[str, Exception]) -> list[tuple[str, Any]]:
     calls: list[tuple[str, Any]] = []
     monkeypatch.setattr(
-        "transcriptions.service.build_backend_service",
+        "transcriptions.routing.build_backend_service",
         lambda *, backend_name, model_name: ScriptedBackend(
             backend_name, calls, errors.get(backend_name)
         ),
@@ -276,7 +274,7 @@ def test_sync_parakeet_request_with_an_unsupported_language_uses_whisper(
             return real_build(backend_name=backend_name, model_name=model_name)
         return ScriptedBackend(backend_name, whisper_calls)
 
-    monkeypatch.setattr("transcriptions.service.build_backend_service", services)
+    monkeypatch.setattr("transcriptions.routing.build_backend_service", services)
 
     with caplog.at_level("WARNING", logger="transcriptions.service"):
         result = transcribe_audio(

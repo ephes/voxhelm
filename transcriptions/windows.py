@@ -42,14 +42,14 @@ from typing import Any, BinaryIO
 from django.conf import settings
 
 from lane_scheduler import InferenceCancelled
-from transcriptions.native_output import read_native_json
-from transcriptions.owned_process import process_output_directory
-from transcriptions.service import (
-    BackendUnavailableError,
+from transcriptions.backends.whispercpp import (
     resolve_whispercpp_binary,
     resolve_whispercpp_model_path,
-    run_cancellable_process,
 )
+from transcriptions.cancellation import run_cancellable_process
+from transcriptions.native_output import read_native_json
+from transcriptions.owned_process import process_output_directory
+from transcriptions.types import BackendUnavailableError
 
 LOGGER = logging.getLogger(__name__)
 

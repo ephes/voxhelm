@@ -18,8 +18,12 @@ from config.settings import (
     get_sync_accepted_stt_models,
     get_sync_parakeet_model_names,
 )
+from lane_scheduler import InferenceCancelled
 
+from .backends.cohere import COHERE_BACKEND_NAME
+from .backends.parakeet import PARAKEET_BACKEND_NAME
 from .errors import ApiError
+from .formats import render_verbose_json, render_vtt
 from .input_media import (
     detect_suffix,
     download_allowed_url_to_tempfile,
@@ -30,17 +34,9 @@ from .json_input import decode_json_object
 from .model_discovery import sync_backend_available
 from .observability import emit_transcription_debug_log, summarize_audio_file
 from .replacements import Replacements, apply_to_result, load_replacements
-from .service import (
-    COHERE_BACKEND_NAME,
-    PARAKEET_BACKEND_NAME,
-    InferenceCancelled,
-    TranscribeParams,
-    TranscriptionResult,
-    render_verbose_json,
-    render_vtt,
-    resolve_backend_name_for_model,
-    transcribe_audio,
-)
+from .routing import resolve_backend_name_for_model
+from .service import transcribe_audio
+from .types import TranscribeParams, TranscriptionResult
 
 RESPONSE_FORMATS: Final[set[str]] = {"json", "text", "verbose_json", "vtt"}
 

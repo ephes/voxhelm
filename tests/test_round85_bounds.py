@@ -25,6 +25,7 @@ from tests.test_remote_workers import (
     worker_headers,
 )
 from transcriptions import chapter_windows, windows
+from transcriptions.audio_decode import normalize_audio_to_wav_16k_mono
 from transcriptions.diarization import (
     SpeakerTurn,
     SpeakerTurnIndex,
@@ -33,11 +34,7 @@ from transcriptions.diarization import (
     normalize_speaker_turns,
 )
 from transcriptions.known_speaker import raw_turn_overlaps
-from transcriptions.service import (
-    TranscriptionResult,
-    TranscriptionSegment,
-    normalize_audio_to_wav_16k_mono,
-)
+from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 # --- B17: diarization turn finite domain -------------------------------------------------
 

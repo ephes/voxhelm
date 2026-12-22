@@ -6,16 +6,9 @@ from pathlib import Path
 
 from django.conf import settings
 
-from .service import (
-    COHERE_BACKEND_NAME,
-    COHERE_MODEL_FILES,
-    PARAKEET_BACKEND_NAME,
-    PARAKEET_MODEL_FILES,
-    check_cohere_model_dir,
-    resolve_parakeet_runtime,
-    resolve_whispercpp_binary,
-    resolve_whispercpp_model_path,
-)
+from .backends.cohere import COHERE_BACKEND_NAME, COHERE_MODEL_FILES, check_cohere_model_dir
+from .backends.parakeet import PARAKEET_BACKEND_NAME, PARAKEET_MODEL_FILES, resolve_parakeet_runtime
+from .backends.whispercpp import resolve_whispercpp_binary, resolve_whispercpp_model_path
 
 
 def _readable(path: Path) -> bool:

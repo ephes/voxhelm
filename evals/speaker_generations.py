@@ -51,15 +51,26 @@ GENERATION_SETTINGS = (
 # as sample-sealed arrays, so editing it must still replay the same bundles.
 CAPTURE_CODE = (
     "audio_decode.py",
+    "backends/cohere.py",
+    "backends/mlx.py",
+    "backends/parakeet.py",
+    "backends/whisper_json.py",
+    "backends/whispercpp.py",
+    "backends/whisperkit.py",
+    "cancellation.py",
     "coverage.py",
     "diarization.py",
     "errors.py",
     "formats.py",
     "json_input.py",
+    "languages.py",
     "native_output.py",
     "owned_process.py",
+    "resident_models.py",
+    "routing.py",
     "sanitizer.py",
     "service.py",
+    "types.py",
 )
 
 type FingerprintCache = dict[tuple[int, ...], str]

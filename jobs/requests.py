@@ -10,13 +10,9 @@ from urllib.parse import urlparse
 from django.conf import settings
 
 from config.settings import get_batch_job_stt_models
-from jobs.diarization_run import (
-    known_speaker_reference_audio,
-)
+from jobs.diarization_run import known_speaker_reference_audio
 from jobs.fingerprints import job_request_fingerprint_from_fields
-from jobs.media import (
-    validate_allowed_media_url,
-)
+from jobs.media import validate_allowed_media_url
 from jobs.models import Job
 from jobs.payloads import (
     ensure_choice,
@@ -26,15 +22,8 @@ from jobs.payloads import (
     optional_string,
     require_non_negative_number,
 )
-from jobs.transcript_outputs import (
-    DEFAULT_TRANSCRIPT_FORMATS,
-    TRANSCRIPT_FORMATS,
-)
-from synthesis.service import (
-    AUDIO_OUTPUT_FORMATS,
-    MAX_TTS_SPEED,
-    MIN_TTS_SPEED,
-)
+from jobs.transcript_outputs import DEFAULT_TRANSCRIPT_FORMATS, TRANSCRIPT_FORMATS
+from synthesis.service import AUDIO_OUTPUT_FORMATS, MAX_TTS_SPEED, MIN_TTS_SPEED
 from transcriptions.chapter_windows import ChapterMarkError, parse_chapter_marks
 from transcriptions.errors import ApiError
 from transcriptions.known_speaker import (
@@ -48,11 +37,7 @@ from transcriptions.known_speaker import (
     known_speaker_config_from_mapping,
     normalized_speaker_name,
 )
-from transcriptions.profiles import (
-    ProfileError,
-    get_transcription_profile,
-    normalize_language_hint,
-)
+from transcriptions.profiles import ProfileError, get_transcription_profile, normalize_language_hint
 
 DEFAULT_SPEECH_OUTPUT_FORMATS = ("wav",)
 

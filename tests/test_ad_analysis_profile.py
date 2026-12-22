@@ -51,7 +51,7 @@ from transcriptions.profiles import (
     model_revision,
     parakeet_payload_words,
 )
-from transcriptions.service import BackendUnavailableError
+from transcriptions.types import BackendUnavailableError
 
 FIXTURE = Path(__file__).parent / "fixtures" / "parakeet_excerpt.json"
 FAKE_CLI = """#!{python}
@@ -94,7 +94,9 @@ def parakeet_cli(settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         del input_path
         output_path.write_bytes(b"RIFFfakewav")
 
-    monkeypatch.setattr("transcriptions.service.normalize_audio_to_wav_16k_mono", fake_normalize)
+    monkeypatch.setattr(
+        "transcriptions.backends.parakeet.normalize_audio_to_wav_16k_mono", fake_normalize
+    )
     # The deployment's known-speaker settings must not leak into the profile.
     settings.VOXHELM_PARAKEET_BIN = str(cli)
     settings.VOXHELM_PARAKEET_MODEL_DIR = str(model_dir)
@@ -114,7 +116,7 @@ def parakeet_cli(settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         calls.append(backend_name)
         raise AssertionError(f"profile job built the {backend_name} backend")
 
-    monkeypatch.setattr("transcriptions.service.build_backend_service", no_other_engine)
+    monkeypatch.setattr("transcriptions.routing.build_backend_service", no_other_engine)
     monkeypatch.setattr(worker_cli, "build_backend_service", no_other_engine)
     # The drift check's turbo runtime; the fixture's audio is English, so every retried
     # window is detected as English and Parakeet's words stay.

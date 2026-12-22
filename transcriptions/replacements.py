@@ -33,10 +33,8 @@ import unicodedata
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from transcriptions.service import TranscriptionResult
+from transcriptions.types import TranscriptionResult
 
 RULE_SEPARATOR = "=>"
 MAX_RULES_FILE_BYTES = 256 * 1024

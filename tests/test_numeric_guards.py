@@ -15,7 +15,7 @@ from transcriptions.known_speaker import (
     run_known_speaker_postprocess,
 )
 from transcriptions.sanitizer import sanitize_result
-from transcriptions.service import TranscriptionResult, TranscriptionSegment
+from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 
 @pytest.mark.parametrize(

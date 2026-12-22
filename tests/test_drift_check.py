@@ -32,6 +32,7 @@ from tests.test_ad_analysis_profile import (  # noqa: F401  (fixture)
 )
 from tests.test_remote_workers import producer_headers
 from transcriptions import drift, windows
+from transcriptions.backends.parakeet import ParakeetBackend
 from transcriptions.drift import (
     DRIFT_RULE,
     ENGLISH_FUNCTION_WORDS,
@@ -44,7 +45,7 @@ from transcriptions.drift import (
     splice_words,
 )
 from transcriptions.profiles import AD_ANALYSIS_V1, parakeet_payload_words
-from transcriptions.service import BackendUnavailableError, ParakeetBackend
+from transcriptions.types import BackendUnavailableError
 from transcriptions.windows import WindowTranscription
 
 AUDIO = Path("/nonexistent/episode.mp3")

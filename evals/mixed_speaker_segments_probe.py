@@ -350,12 +350,9 @@ def run_stt(args: argparse.Namespace) -> None:
 
     from django.conf import settings
 
+    from transcriptions.routing import build_backend_service, resolve_model_name_for_backend
     from transcriptions.sanitizer import sanitize_result
-    from transcriptions.service import (
-        TranscribeParams,
-        build_backend_service,
-        resolve_model_name_for_backend,
-    )
+    from transcriptions.types import TranscribeParams
 
     report: dict[str, Any] = {
         "audio": args.audio.name,

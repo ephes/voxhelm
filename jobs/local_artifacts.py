@@ -13,25 +13,13 @@ from django.db import transaction
 
 from jobs.artifacts import current_artifact_store_identity, get_artifact_store
 from jobs.job_state import acquire_sqlite_write_lock
-from jobs.media import (
-    DownloadedMedia,
-)
+from jobs.media import DownloadedMedia
 from jobs.models import Job, JobArtifact, PendingArtifactDeletion
 from jobs.retention import process_pending_artifact_deletion
-from jobs.transcript_outputs import (
-    DEFAULT_TRANSCRIPT_FORMATS,
-    TRANSCRIPT_FORMATS,
-    render_outputs,
-)
-from synthesis.service import (
-    ExportedAudio,
-)
-from transcriptions.profiles import (
-    ProfileTranscription,
-)
-from transcriptions.service import (
-    TranscriptionResult,
-)
+from jobs.transcript_outputs import DEFAULT_TRANSCRIPT_FORMATS, TRANSCRIPT_FORMATS, render_outputs
+from synthesis.service import ExportedAudio
+from transcriptions.profiles import ProfileTranscription
+from transcriptions.types import TranscriptionResult
 
 
 def publish_transcript_outputs(

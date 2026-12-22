@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 
-import transcriptions.service as service
 from jobs import remote_worker_cli as worker_cli
 from jobs.models import Job
 from tests import test_cohere
@@ -27,16 +26,18 @@ from tests.test_remote_workers import (
     producer_headers,
     submit_remote_job,
 )
-from transcriptions.service import (
+from transcriptions.backends import cohere
+from transcriptions.backends.cohere import (
     COHERE_MAX_SEGMENT_SECONDS,
-    BackendUnavailableError,
     CohereBackend,
-    TranscribeParams,
+    normalize_cohere_output,
+)
+from transcriptions.routing import (
     get_backend_services_for_params,
     job_backend_for_model,
-    normalize_cohere_output,
     resolve_model_name_for_backend,
 )
+from transcriptions.types import BackendUnavailableError, TranscribeParams
 
 # The fixtures of the sync Cohere tests, under their own names.
 fake_cohere = test_cohere.fake_cohere
@@ -373,7 +374,7 @@ def test_automatic_jobs_never_go_to_cohere(client, stt_settings) -> None:
 def cohere_runtime(settings, monkeypatch, tmp_path: Path) -> Path:
     model_dir = tmp_path / "cohere"
     model_dir.mkdir()
-    for name in service.COHERE_MODEL_FILES:
+    for name in cohere.COHERE_MODEL_FILES:
         (model_dir / name).write_text("{}")
     settings.VOXHELM_STT_BACKEND = "mlx"
     settings.VOXHELM_STT_FALLBACK_BACKEND = ""
@@ -550,8 +551,8 @@ def test_releasing_drops_the_resident_model_and_the_mlx_cache(fake_cohere, monke
     backend = backend_for(fake_cohere["dir"])
     backend.transcribe(fake_cohere["audio"], params())
 
-    assert service.release_cohere_models() is True
-    assert service._COHERE_MODELS == {}
+    assert cohere.release_cohere_models() is True
+    assert not cohere.COHERE_MODELS
     assert cleared == [True]
 
     backend.transcribe(fake_cohere["audio"], params())
@@ -562,9 +563,9 @@ def test_releasing_empties_the_mlx_cache_without_a_resident_model(monkeypatch) -
     # A load rejected after it allocated (model changed while loading) leaves
     # freed buffers in the cache but no registry entry.
     cleared = fake_mlx_core(monkeypatch)
-    monkeypatch.setattr(service, "_COHERE_MODELS", {})
+    cohere.COHERE_MODELS.clear()
 
-    assert service.release_cohere_models() is False
+    assert cohere.release_cohere_models() is False
     assert cleared == [True]
 
 
@@ -572,8 +573,8 @@ def test_releasing_without_mlx_loaded_never_imports_it(fake_cohere, monkeypatch)
     monkeypatch.delitem(sys.modules, "mlx.core", raising=False)
     backend_for(fake_cohere["dir"]).transcribe(fake_cohere["audio"], params())
 
-    assert service.release_cohere_models() is True
-    assert service._COHERE_MODELS == {}
+    assert cohere.release_cohere_models() is True
+    assert not cohere.COHERE_MODELS
     assert "mlx.core" not in sys.modules
 
 

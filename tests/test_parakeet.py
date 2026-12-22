@@ -11,17 +11,10 @@ from pathlib import Path
 import pytest
 
 from lane_scheduler import InferenceCancelled
-from transcriptions.service import (
-    BackendUnavailableError,
-    ChildProcessTimeout,
-    ParakeetBackend,
-    TranscribeParams,
-    TranscriptionWord,
-    build_backend_service,
-    normalize_parakeet_payload,
-    resolve_model_name_for_backend,
-    run_cancellable_process,
-)
+from transcriptions.backends.parakeet import ParakeetBackend, normalize_parakeet_payload
+from transcriptions.cancellation import ChildProcessTimeout, run_cancellable_process
+from transcriptions.routing import build_backend_service, resolve_model_name_for_backend
+from transcriptions.types import BackendUnavailableError, TranscribeParams, TranscriptionWord
 
 FIXTURE = Path(__file__).parent / "fixtures" / "parakeet_excerpt.json"
 PARAMS = TranscribeParams(request_model="auto", prompt=None, language="en", word_timestamps=True)
@@ -217,7 +210,9 @@ def parakeet_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         normalized.append((input_path, output_path))
         output_path.write_bytes(b"RIFFfakewav")
 
-    monkeypatch.setattr("transcriptions.service.normalize_audio_to_wav_16k_mono", fake_normalize)
+    monkeypatch.setattr(
+        "transcriptions.backends.parakeet.normalize_audio_to_wav_16k_mono", fake_normalize
+    )
 
     def make(mode: str = "ok", **overrides: object) -> ParakeetBackend:
         cli = tmp_path / f"parakeet-mlx-{mode}"

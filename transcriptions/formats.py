@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import Any, Protocol
 
 from transcriptions.errors import TranscriptionError
-
-if TYPE_CHECKING:
-    from transcriptions.service import TranscriptionResult
+from transcriptions.types import TranscriptionResult
 
 
 class SegmentLike(Protocol):

@@ -18,7 +18,7 @@ from wyoming.info import Describe, Info
 from wyoming.tts import Synthesize, SynthesizeVoice
 
 from synthesis.service import SynthesizeParams
-from transcriptions.service import TranscribeParams, TranscriptionResult
+from transcriptions.types import TranscribeParams, TranscriptionResult
 from transcriptions.wyoming import (
     WyomingSttConfig,
     WyomingSttEventHandler,

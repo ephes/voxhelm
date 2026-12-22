@@ -53,16 +53,13 @@ from synthesis.service import (
     synthesize_text,
 )
 
+from .backends.parakeet import PARAKEET_INPROCESS_BACKEND_NAME
 from .errors import ApiError
+from .languages import normalize_language_code
 from .observability import emit_transcription_debug_log
-from .service import (
-    PARAKEET_INPROCESS_BACKEND_NAME,
-    BackendUnavailableError,
-    TranscribeParams,
-    normalize_interactive_transcript,
-    resolve_model_name_for_backend,
-    transcribe_audio,
-)
+from .routing import resolve_model_name_for_backend
+from .service import transcribe_audio
+from .types import BackendUnavailableError, TranscribeParams
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,6 +67,47 @@ _LOGGER = logging.getLogger(__name__)
 def _best_effort_warning(message: str) -> None:
     with suppress(Exception):
         _LOGGER.warning(message)
+
+
+LEADING_FILLER_WORDS = {
+    "de": ("okay", "ok", "und", "also", "äh", "ah", "hm", "hmm"),
+    "en": ("okay", "ok", "and", "so", "well"),
+}
+LEADING_FILLER_PATTERNS = {
+    language: re.compile(
+        r"^(?:" + "|".join(re.escape(word) for word in words) + r")(?:[\s,.;:!?\-…]+|$)",
+        re.IGNORECASE,
+    )
+    for language, words in LEADING_FILLER_WORDS.items()
+}
+GERMAN_DISCOURSE_PARTICLE_PATTERN = re.compile(
+    r"^(?P<prefix>(?:wie|was)\s+ist)\s+(?P<particle>denn|eigentlich|mal)\s+",
+    re.IGNORECASE,
+)
+
+
+def normalize_interactive_transcript(text: str, *, language: str | None) -> str:
+    normalized = " ".join(text.split()).strip()
+    if not normalized:
+        return normalized
+
+    language_key = normalize_language_code(language)
+    pattern = LEADING_FILLER_PATTERNS.get(language_key)
+    if pattern is None:
+        return normalized
+
+    candidate = normalized
+    while True:
+        stripped = pattern.sub("", candidate, count=1).lstrip(" ,.;:!?-…")
+        if not stripped or stripped == candidate:
+            candidate = normalized if not stripped else candidate
+            break
+        candidate = stripped
+
+    if language_key == "de":
+        candidate = GERMAN_DISCOURSE_PARTICLE_PATTERN.sub(r"\g<prefix> ", candidate)
+
+    return candidate
 
 
 # Audio is buffered after conversion to 16 kHz, 16-bit, mono PCM.

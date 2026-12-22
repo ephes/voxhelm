@@ -16,7 +16,7 @@ from transcriptions.known_speaker import (
     known_speaker_config_from_mapping,
     run_known_speaker_postprocess,
 )
-from transcriptions.service import TranscriptionResult
+from transcriptions.types import TranscriptionResult
 
 
 class Backend:
@@ -128,7 +128,7 @@ def test_cancellation_stops_between_embedding_units(phase, stop_at):
     from threading import Event
 
     from lane_scheduler import InferenceCancelled
-    from transcriptions.service import TranscriptionSegment, TranscriptionWord
+    from transcriptions.types import TranscriptionSegment, TranscriptionWord
 
     event = Event()
 
@@ -209,7 +209,7 @@ def test_track_budget_exact_boundary(monkeypatch):
 
 def test_postprocess_records_widened_track_hop(monkeypatch):
     import transcriptions.known_speaker as module
-    from transcriptions.service import TranscriptionSegment, TranscriptionWord
+    from transcriptions.types import TranscriptionSegment, TranscriptionWord
 
     monkeypatch.setattr(module, "MAX_TRACK_FRAMES", 4, raising=False)
     words = (
@@ -259,7 +259,7 @@ def _count_algorithm_lines(function):
 def test_piece_fold_linear_work_and_word_identity():
     from transcriptions.diarization import SpeakerTurn
     from transcriptions.known_speaker import split_segment_at_turns
-    from transcriptions.service import TranscriptionSegment, TranscriptionWord
+    from transcriptions.types import TranscriptionSegment, TranscriptionWord
 
     count = 2000
     words = tuple(TranscriptionWord(start=i, end=i + 0.5, text=str(i)) for i in range(count))
@@ -338,7 +338,7 @@ def test_piece_fold_matches_small_range_oracle():
 
     from transcriptions.diarization import SpeakerTurn
     from transcriptions.known_speaker import split_segment_at_turns
-    from transcriptions.service import TranscriptionSegment, TranscriptionWord
+    from transcriptions.types import TranscriptionSegment, TranscriptionWord
 
     rng = random.Random(89)
     for _ in range(200):

@@ -47,36 +47,29 @@ from jobs.transcript_outputs import (
     transcript_metadata,
 )
 from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
-from transcriptions.chapter_windows import (
-    ChapterMarkError,
-    parse_chapter_marks,
+from transcriptions.backends.cohere import (
+    COHERE_BACKEND_NAME,
+    check_cohere_model_dir,
+    clear_exception_frames,
+    release_cohere_models,
 )
-from transcriptions.known_speaker import (
-    KNOWN_SPEAKER_STRATEGY,
-    KnownSpeakerConfig,
+from transcriptions.backends.parakeet import PARAKEET_BACKEND_NAME, resolve_parakeet_runtime
+from transcriptions.backends.whispercpp import (
+    resolve_whispercpp_binary,
+    resolve_whispercpp_model_path,
 )
+from transcriptions.cancellation import run_cancellable_request
+from transcriptions.chapter_windows import ChapterMarkError, parse_chapter_marks
+from transcriptions.known_speaker import KNOWN_SPEAKER_STRATEGY, KnownSpeakerConfig
 from transcriptions.profiles import (
     ProfileTranscription,
     available_profile_names,
     get_transcription_profile,
     run_profile_transcription,
 )
+from transcriptions.routing import build_backend_service, resolve_model_name_for_backend
 from transcriptions.sanitizer import sanitize_result
-from transcriptions.service import (
-    COHERE_BACKEND_NAME,
-    PARAKEET_BACKEND_NAME,
-    BackendUnavailableError,
-    TranscribeParams,
-    TranscriptionResult,
-    build_backend_service,
-    check_cohere_model_dir,
-    clear_exception_frames,
-    release_cohere_models,
-    resolve_model_name_for_backend,
-    resolve_parakeet_runtime,
-    resolve_whispercpp_binary,
-    resolve_whispercpp_model_path,
-)
+from transcriptions.types import BackendUnavailableError, TranscribeParams, TranscriptionResult
 
 LOGGER = logging.getLogger("voxhelm.remote_worker")
 
@@ -285,30 +278,9 @@ class WorkerClient:
         *,
         stop_event: threading.Event | None = None,
     ) -> tuple[int, Any]:
-        loop = asyncio.new_event_loop()
-        task = loop.create_task(self._request_async(method, path, payload))
-
-        async def cancel_on_stop() -> None:
-            assert stop_event is not None
-            while not stop_event.is_set():
-                await asyncio.sleep(0.05)
-            task.cancel()
-
-        watcher = loop.create_task(cancel_on_stop()) if stop_event is not None else None
-        try:
-            return loop.run_until_complete(task)
-        finally:
-            if watcher is not None:
-                watcher.cancel()
-                loop.run_until_complete(asyncio.gather(watcher, return_exceptions=True))
-            if not task.done():
-                task.cancel()
-                loop.run_until_complete(asyncio.gather(task, return_exceptions=True))
-            # asyncio.run waits for executor DNS lookups during shutdown, which
-            # can outlive the request deadline. All HTTP streams close above;
-            # closing the loop lets a cancelled OS lookup finish independently.
-            loop.run_until_complete(loop.shutdown_asyncgens())
-            loop.close()
+        return run_cancellable_request(
+            self._request_async(method, path, payload), cancel_event=stop_event
+        )
 
     async def _request_async(
         self, method: str, path: str, payload: dict[str, Any]

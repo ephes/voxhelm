@@ -39,7 +39,7 @@ from transcriptions.known_speaker import (
     run_known_speaker_postprocess,
     speaker_models_released,
 )
-from transcriptions.service import TranscriptionResult
+from transcriptions.types import TranscriptionResult
 
 LOGGER = logging.getLogger(__name__)
 

@@ -53,6 +53,7 @@ from typing import Any, Mapping, Protocol, Sequence
 from django.conf import settings
 
 from lane_scheduler import LANE_NON_INTERACTIVE, InferenceCancelled, admit_local_inference
+from transcriptions.backends.cohere import clear_exception_frames
 from transcriptions.diarization import (
     SpeakerTurn,
     SpeakerTurnIndex,
@@ -62,11 +63,7 @@ from transcriptions.diarization import (
     release_pyannote_pipelines,
     resolve_pyannote_device,
 )
-from transcriptions.service import (
-    TranscriptionResult,
-    TranscriptionSegment,
-    clear_exception_frames,
-)
+from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 LOGGER = logging.getLogger(__name__)
 

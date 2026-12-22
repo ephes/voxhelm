@@ -5,14 +5,14 @@ from unittest.mock import Mock
 import pytest
 
 from transcriptions import formats
+from transcriptions.routing import BackendInvocation
 from transcriptions.sanitizer import sanitize_result
-from transcriptions.service import (
-    BackendInvocation,
+from transcriptions.service import transcribe_audio
+from transcriptions.types import (
     TranscribeParams,
     TranscriptionResult,
     TranscriptionSegment,
     TranscriptionWord,
-    transcribe_audio,
 )
 
 

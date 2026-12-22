@@ -23,6 +23,7 @@ from tests.test_remote_worker_cli import (
     install_fake_download,
 )
 from tests.test_service import owned_process_from
+from transcriptions.backends.whispercpp import WhisperCppBackend
 from transcriptions.coverage import (
     IncompleteTranscriptError,
     TranscriptCoverage,
@@ -31,16 +32,10 @@ from transcriptions.coverage import (
     measure_transcript_coverage,
     wav_duration_seconds,
 )
+from transcriptions.routing import BackendInvocation, build_backend_service
 from transcriptions.sanitizer import sanitize_result
-from transcriptions.service import (
-    BackendInvocation,
-    TranscribeParams,
-    TranscriptionResult,
-    TranscriptionSegment,
-    WhisperCppBackend,
-    build_backend_service,
-    transcribe_audio,
-)
+from transcriptions.service import transcribe_audio
+from transcriptions.types import TranscribeParams, TranscriptionResult, TranscriptionSegment
 
 # Archive item 408: 3:09:03 of audio; with ``-p 4`` parts 2-4 each stopped
 # about 700 s after their start, and whisper-cli still exited 0.
@@ -257,10 +252,11 @@ def run_backend(
     settings.VOXHELM_FFMPEG_BIN = "/tmp/fake-ffmpeg"
     whisper_args: list[str] = []
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_binary", lambda _path: "/tmp/whisper-cli"
+        "transcriptions.backends.whispercpp.resolve_whispercpp_binary",
+        lambda _path: "/tmp/whisper-cli",
     )
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_model_path", lambda _name: model_path
+        "transcriptions.backends.whispercpp.resolve_whispercpp_model_path", lambda _name: model_path
     )
 
     def fake_ffmpeg(args, **kwargs):
@@ -278,8 +274,12 @@ def run_backend(
         )
         return subprocess.CompletedProcess(call, returncode, stdout, stderr)
 
-    monkeypatch.setattr("transcriptions.service.run_owned_process", owned_process_from(fake_ffmpeg))
-    monkeypatch.setattr("transcriptions.service.run_cancellable_process", fake_whisper_cli)
+    monkeypatch.setattr(
+        "transcriptions.audio_decode.run_owned_process", owned_process_from(fake_ffmpeg)
+    )
+    monkeypatch.setattr(
+        "transcriptions.backends.whispercpp.run_cancellable_process", fake_whisper_cli
+    )
     backend = WhisperCppBackend(
         binary_path="/tmp/whisper-cli",
         model_name="ggml-large-v3.bin",
@@ -426,7 +426,7 @@ class MustNotRunBackend:
 
 def test_local_and_sync_path_fail_closed_without_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [
             BackendInvocation("whispercpp", IncompleteBackend()),
             BackendInvocation("mlx", MustNotRunBackend()),
@@ -444,7 +444,7 @@ def test_sync_endpoint_returns_a_server_error_for_an_incomplete_transcript(
 ) -> None:
     del settings
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [BackendInvocation("whispercpp", IncompleteBackend())],
     )
     upload = SimpleUploadedFile("episode.mp3", b"mp3-bytes", content_type="audio/mpeg")

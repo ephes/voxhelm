@@ -296,7 +296,8 @@ def _capture_bundle(manifest_path: Path, destination: Path) -> None:
         decode_mono_16k,
         extract_reference_windows,
     )
-    from transcriptions.service import TranscribeParams, transcribe_audio
+    from transcriptions.service import transcribe_audio
+    from transcriptions.types import TranscribeParams
 
     manifest = read_json(manifest_path)
     validate_manifest(manifest)
@@ -376,7 +377,7 @@ def run_bundle(
         known_speaker_config_from_mapping,
         run_known_speaker_postprocess,
     )
-    from transcriptions.service import TranscriptionResult, TranscriptionSegment, TranscriptionWord
+    from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
 
     bundle = read_json(bundle_path / "bundle.json")
     members = validate_bundle(bundle)

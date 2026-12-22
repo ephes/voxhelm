@@ -68,7 +68,7 @@ from transcriptions.known_speaker import (
     track_speaker_for_segment,
     track_turns,
 )
-from transcriptions.service import TranscriptionResult, TranscriptionSegment, TranscriptionWord
+from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
 
 # --------------------------------------------------------------------------- #
 # Pure embedding math

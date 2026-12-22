@@ -13,19 +13,18 @@ from typing import Any
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 
-import transcriptions.service as service
 import transcriptions.views as views
 from config.settings import get_cohere_model_names
-from transcriptions.service import (
+from transcriptions.backends import cohere, whispercpp
+from transcriptions.backends.cohere import CohereBackend, normalize_cohere_output
+from transcriptions.backends.whispercpp import whispercpp_processors_for
+from transcriptions.routing import get_backend_services_for_params
+from transcriptions.service import transcribe_audio
+from transcriptions.types import (
     BackendUnavailableError,
-    CohereBackend,
     TranscribeParams,
     TranscriptionResult,
     TranscriptionSegment,
-    get_backend_services_for_params,
-    normalize_cohere_output,
-    transcribe_audio,
-    whispercpp_processors_for,
 )
 
 
@@ -61,12 +60,12 @@ def fake_cohere(monkeypatch, tmp_path: Path) -> dict[str, Any]:
     stt.load = load  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "mlx_audio", package)
     monkeypatch.setitem(sys.modules, "mlx_audio.stt", stt)
-    monkeypatch.setattr(service, "_COHERE_MODELS", {})
+    cohere.COHERE_MODELS.clear()
 
     def fake_normalize(*, input_path: Path, output_path: Path) -> None:
         shutil.copyfile(input_path, output_path)
 
-    monkeypatch.setattr(service, "normalize_audio_to_wav_16k_mono", fake_normalize)
+    monkeypatch.setattr(cohere, "normalize_audio_to_wav_16k_mono", fake_normalize)
     model_dir = tmp_path / "cohere"
     model_dir.mkdir()
     (model_dir / "config.json").write_text("{}")
@@ -150,7 +149,7 @@ def test_cohere_without_its_tokenizer_or_with_a_broken_model_is_unavailable(
     monkeypatch.setattr(sys.modules["mlx_audio.stt"], "load", broken)
     with pytest.raises(BackendUnavailableError, match="could not be loaded: KeyError"):
         backend_for(fake_cohere["dir"]).transcribe(fake_cohere["audio"], params())
-    assert service._COHERE_MODELS == {}
+    assert not cohere.COHERE_MODELS
 
 
 def test_cohere_is_unavailable_without_the_package(monkeypatch, tmp_path) -> None:
@@ -212,7 +211,7 @@ def test_transcribe_audio_answers_with_whisper_when_cohere_is_missing(
     def fake_whispercpp(self, audio_path, p) -> TranscriptionResult:
         return TranscriptionResult(text="ok", language="de", segments=[], backend_name="w")
 
-    monkeypatch.setattr(service.WhisperCppBackend, "transcribe", fake_whispercpp)
+    monkeypatch.setattr(whispercpp.WhisperCppBackend, "transcribe", fake_whispercpp)
     assert transcribe_audio(tmp_path / "a.wav", params(backend="cohere")).backend_name == "w"
 
 
@@ -356,7 +355,7 @@ def test_the_unknown_model_error_lists_the_cohere_names(client, settings) -> Non
 def test_whispercpp_gives_each_processor_at_least_a_minute(
     monkeypatch, tmp_path, seconds, configured, expected
 ) -> None:
-    monkeypatch.setattr(service, "wav_duration_seconds", lambda path: seconds)
+    monkeypatch.setattr(whispercpp, "wav_duration_seconds", lambda path: seconds)
     assert whispercpp_processors_for(tmp_path / "input.wav", configured) == expected
 
 

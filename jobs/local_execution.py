@@ -31,18 +31,10 @@ from jobs.media import (
     is_video_path,
 )
 from jobs.models import Job, StagedMedia
-from jobs.payloads import (
-    optional_string,
-)
+from jobs.payloads import optional_string
 from jobs.requests import DEFAULT_SPEECH_OUTPUT_FORMATS
-from jobs.staging import (
-    delete_staged_media,
-    materialize_staged_media,
-)
-from jobs.transcript_outputs import (
-    TRANSCRIPT_FORMATS,
-    transcript_metadata,
-)
+from jobs.staging import delete_staged_media, materialize_staged_media
+from jobs.transcript_outputs import TRANSCRIPT_FORMATS, transcript_metadata
 from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
 from synthesis.service import (
     ExportedAudio,
@@ -58,12 +50,9 @@ from transcriptions.profiles import (
     get_transcription_profile,
     run_profile_transcription,
 )
-from transcriptions.service import (
-    TranscribeParams,
-    TranscriptionResult,
-    job_backend_for_model,
-    transcribe_audio,
-)
+from transcriptions.routing import job_backend_for_model
+from transcriptions.service import transcribe_audio
+from transcriptions.types import TranscribeParams, TranscriptionResult
 
 _LOGGER = logging.getLogger(__name__)
 

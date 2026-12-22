@@ -12,32 +12,36 @@ from pathlib import Path
 
 import pytest
 
-from transcriptions.service import (
+from lane_scheduler import InferenceCancelled
+from transcriptions.audio_decode import normalize_audio_to_wav_16k_mono
+from transcriptions.backends.mlx import MlxWhisperBackend
+from transcriptions.backends.whisper_json import normalize_transcription_payload
+from transcriptions.backends.whispercpp import (
+    WhisperCppBackend,
+    normalize_whispercpp_payload,
+    resolve_whispercpp_binary,
+    resolve_whispercpp_model_path,
+    timestamp_to_seconds,
+    whispercpp_segment_words,
+)
+from transcriptions.backends.whisperkit import WhisperKitBackend
+from transcriptions.cancellation import run_cancellable_process
+from transcriptions.routing import (
     BackendInvocation,
+    build_backend_service,
+    get_backend_services_for_model,
+    resolve_backend_name_for_model,
+    resolve_model_name_for_backend,
+)
+from transcriptions.service import transcribe_audio
+from transcriptions.types import (
     BackendUnavailableError,
-    InferenceCancelled,
-    MlxWhisperBackend,
     TranscribeParams,
     TranscriptionResult,
     TranscriptionSegment,
     TranscriptionWord,
-    WhisperCppBackend,
-    WhisperKitBackend,
-    build_backend_service,
-    get_backend_services_for_model,
-    normalize_audio_to_wav_16k_mono,
-    normalize_interactive_transcript,
-    normalize_transcription_payload,
-    normalize_whispercpp_payload,
-    resolve_backend_name_for_model,
-    resolve_model_name_for_backend,
-    resolve_whispercpp_binary,
-    resolve_whispercpp_model_path,
-    run_cancellable_process,
-    timestamp_to_seconds,
-    transcribe_audio,
-    whispercpp_segment_words,
 )
+from transcriptions.wyoming import normalize_interactive_transcript
 
 
 class OverlappingBackend:
@@ -93,7 +97,7 @@ def _run_in_threads(target, count: int = 2) -> list[BaseException]:
 def test_transcribe_audio_allows_subprocess_backends_to_overlap(monkeypatch) -> None:
     backend = OverlappingBackend()
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [BackendInvocation("stub", backend)],
     )
     params = TranscribeParams(request_model="whisper-1", prompt=None, language=None)
@@ -163,7 +167,7 @@ def test_normalize_transcription_payload_drops_backend_speaker_labels() -> None:
 
 def test_transcribe_audio_uses_fallback_backend(monkeypatch) -> None:
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [
             BackendInvocation("whispercpp", UnavailableBackend()),
             BackendInvocation("mlx", WorkingBackend()),
@@ -196,7 +200,7 @@ def test_transcribe_audio_sanitizes_repeated_loop_segments(monkeypatch) -> None:
             )
 
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [BackendInvocation("stub", LoopBackend())],
     )
 
@@ -225,7 +229,7 @@ def test_transcribe_audio_respects_disabled_sanitizer(monkeypatch, settings) -> 
             return TranscriptionResult(text="", language="de", segments=list(loop))
 
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [BackendInvocation("stub", LoopBackend())],
     )
 
@@ -239,7 +243,7 @@ def test_transcribe_audio_respects_disabled_sanitizer(monkeypatch, settings) -> 
 
 def test_transcribe_audio_raises_when_all_backends_unavailable(monkeypatch) -> None:
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [
             BackendInvocation("whispercpp", UnavailableBackend()),
             BackendInvocation("mlx", UnavailableBackend()),
@@ -302,7 +306,7 @@ def test_get_backend_services_for_model_only_adds_fallback_for_auto_requests(
         return f"{backend_name}:{request_model}"
 
     monkeypatch.setattr(
-        "transcriptions.service.service_for_backend_name",
+        "transcriptions.routing.service_for_backend_name",
         fake_service_for_backend_name,
     )
     settings.VOXHELM_STT_BACKEND = "whispercpp"
@@ -360,7 +364,7 @@ def test_whisperkit_backend_normalizes_verbose_json_payload(monkeypatch) -> None
             ],
         }
 
-    monkeypatch.setattr("transcriptions.service.call_whisperkit_server", fake_call)
+    monkeypatch.setattr("transcriptions.backends.whisperkit.call_whisperkit_server", fake_call)
 
     result = backend.transcribe(
         Path("/tmp/sample.wav"),
@@ -390,7 +394,7 @@ def test_whisperkit_backend_reports_unreachable_server_as_unavailable(monkeypatc
         timeout_seconds=900,
     )
     monkeypatch.setattr(
-        "transcriptions.service.call_whisperkit_server",
+        "transcriptions.backends.whisperkit.call_whisperkit_server",
         lambda **kwargs: (_ for _ in ()).throw(OSError("connection refused")),
     )
 
@@ -575,7 +579,8 @@ def test_whispercpp_backend_keeps_processors_without_word_timestamps(
     )
     # Long audio: every part gets its minute (test_cohere covers the policy).
     monkeypatch.setattr(
-        "transcriptions.service.whispercpp_processors_for", lambda path, configured: configured
+        "transcriptions.backends.whispercpp.whispercpp_processors_for",
+        lambda path, configured: configured,
     )
     args = _capture_whispercpp_args(
         backend, monkeypatch=monkeypatch, tmp_path=tmp_path, settings=settings
@@ -616,11 +621,11 @@ def test_whispercpp_backend_normalizes_input_audio_before_transcribing(
     calls: list[list[str]] = []
 
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_binary",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_binary",
         lambda _path: "/tmp/fake-whisper-cli",
     )
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_model_path",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_model_path",
         lambda _name: model_path,
     )
 
@@ -653,8 +658,12 @@ def test_whispercpp_backend_normalizes_input_audio_before_transcribing(
         )
         return subprocess.CompletedProcess(call, 0, "", "")
 
-    monkeypatch.setattr("transcriptions.service.run_owned_process", owned_process_from(fake_run))
-    monkeypatch.setattr("transcriptions.service.run_cancellable_process", fake_whisper_cli)
+    monkeypatch.setattr(
+        "transcriptions.audio_decode.run_owned_process", owned_process_from(fake_run)
+    )
+    monkeypatch.setattr(
+        "transcriptions.backends.whispercpp.run_cancellable_process", fake_whisper_cli
+    )
 
     result = backend.transcribe(
         input_path,
@@ -698,11 +707,11 @@ def _capture_whispercpp_args(
     calls: list[list[str]] = []
 
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_binary",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_binary",
         lambda _path: "/tmp/fake-whisper-cli",
     )
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_model_path",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_model_path",
         lambda _name: model_path,
     )
 
@@ -734,8 +743,12 @@ def _capture_whispercpp_args(
         )
         return subprocess.CompletedProcess(call, 0, "", "")
 
-    monkeypatch.setattr("transcriptions.service.run_owned_process", owned_process_from(fake_run))
-    monkeypatch.setattr("transcriptions.service.run_cancellable_process", fake_whisper_cli)
+    monkeypatch.setattr(
+        "transcriptions.audio_decode.run_owned_process", owned_process_from(fake_run)
+    )
+    monkeypatch.setattr(
+        "transcriptions.backends.whispercpp.run_cancellable_process", fake_whisper_cli
+    )
     backend.transcribe(
         input_path,
         params or TranscribeParams(request_model="whisper-1", prompt=None, language="de"),
@@ -833,11 +846,11 @@ def test_whispercpp_backend_surfaces_ffmpeg_normalization_failure(
     settings.VOXHELM_FFMPEG_BIN = "/tmp/fake-ffmpeg"
 
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_binary",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_binary",
         lambda _path: "/tmp/fake-whisper-cli",
     )
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_model_path",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_model_path",
         lambda _name: model_path,
     )
 
@@ -901,11 +914,11 @@ def test_whispercpp_backend_raises_when_transcript_json_is_missing(
     settings.VOXHELM_FFMPEG_BIN = "/tmp/fake-ffmpeg"
 
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_binary",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_binary",
         lambda _path: "/tmp/fake-whisper-cli",
     )
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_model_path",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_model_path",
         lambda _name: model_path,
     )
 
@@ -916,9 +929,11 @@ def test_whispercpp_backend_raises_when_transcript_json_is_missing(
         write_wav(Path(call[-1]))
         return type("Completed", (), {"returncode": 0, "stderr": "", "stdout": ""})()
 
-    monkeypatch.setattr("transcriptions.service.run_owned_process", owned_process_from(fake_run))
     monkeypatch.setattr(
-        "transcriptions.service.run_cancellable_process",
+        "transcriptions.audio_decode.run_owned_process", owned_process_from(fake_run)
+    )
+    monkeypatch.setattr(
+        "transcriptions.backends.whispercpp.run_cancellable_process",
         lambda args, **kwargs: subprocess.CompletedProcess([str(part) for part in args], 0, "", ""),
     )
 
@@ -970,7 +985,7 @@ def test_resolve_whispercpp_binary_supports_absolute_paths(tmp_path: Path) -> No
 
 
 def test_resolve_whispercpp_binary_raises_for_missing_binary(monkeypatch) -> None:
-    monkeypatch.setattr("transcriptions.service.shutil.which", lambda _name: None)
+    monkeypatch.setattr("transcriptions.backends.whispercpp.shutil.which", lambda _name: None)
 
     try:
         resolve_whispercpp_binary("whisper-cli")
@@ -1018,7 +1033,7 @@ def _record_popen(monkeypatch) -> list[subprocess.Popen[str]]:
         created.append(process)
         return process
 
-    monkeypatch.setattr("transcriptions.service.subprocess.Popen", factory)
+    monkeypatch.setattr("transcriptions.cancellation.subprocess.Popen", factory)
     return created
 
 
@@ -1120,7 +1135,7 @@ def test_run_cancellable_process_reaps_and_closes_pipes_when_read_fails(
         created.append(process)
         return process
 
-    monkeypatch.setattr("transcriptions.service.subprocess.Popen", factory)
+    monkeypatch.setattr("transcriptions.cancellation.subprocess.Popen", factory)
 
     def failing_read(*args):
         raise OSError("read exploded")
@@ -1197,7 +1212,7 @@ def test_transcribe_audio_skips_all_backends_when_cancelled_before_start(monkeyp
     primary = CountingUnavailableBackend()
     fallback = CountingWorkingBackend()
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [
             BackendInvocation("whispercpp", primary),
             BackendInvocation("mlx", fallback),
@@ -1226,7 +1241,7 @@ def test_transcribe_audio_does_not_fall_back_after_cancel_during_primary(monkeyp
     primary = CancellingBackend(cancel_event)
     fallback = CountingWorkingBackend()
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [
             BackendInvocation("whispercpp", primary),
             BackendInvocation("mlx", fallback),
@@ -1259,7 +1274,7 @@ def test_transcribe_audio_releases_scheduler_slot_when_cancelled(
     cancel_event = threading.Event()
     primary = CancellingBackend(cancel_event)
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [BackendInvocation("whispercpp", primary)],
     )
 
@@ -1346,11 +1361,11 @@ def test_whispercpp_backend_raises_before_starting_whisper_cli_when_cancelled(
     whisper_cli_calls: list[list[str]] = []
 
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_binary",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_binary",
         lambda _path: "/tmp/fake-whisper-cli",
     )
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_model_path",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_model_path",
         lambda _name: model_path,
     )
 
@@ -1367,8 +1382,12 @@ def test_whispercpp_backend_raises_before_starting_whisper_cli_when_cancelled(
         whisper_cli_calls.append([str(part) for part in args])
         raise AssertionError("whisper-cli must not start after cancellation.")
 
-    monkeypatch.setattr("transcriptions.service.run_owned_process", owned_process_from(fake_run))
-    monkeypatch.setattr("transcriptions.service.run_cancellable_process", fake_whisper_cli)
+    monkeypatch.setattr(
+        "transcriptions.audio_decode.run_owned_process", owned_process_from(fake_run)
+    )
+    monkeypatch.setattr(
+        "transcriptions.backends.whispercpp.run_cancellable_process", fake_whisper_cli
+    )
 
     with pytest.raises(InferenceCancelled):
         backend.transcribe(
@@ -1425,11 +1444,11 @@ def test_transcribe_audio_kills_real_whisper_cli_and_releases_the_slot(
     input_path.write_bytes(b"not-really-audio")
 
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_binary",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_binary",
         lambda _path: str(fake_cli),
     )
     monkeypatch.setattr(
-        "transcriptions.service.resolve_whispercpp_model_path",
+        "transcriptions.backends.whispercpp.resolve_whispercpp_model_path",
         lambda _name: model_path,
     )
 
@@ -1440,7 +1459,7 @@ def test_transcribe_audio_kills_real_whisper_cli_and_releases_the_slot(
         return type("Completed", (), {"returncode": 0, "stderr": "", "stdout": ""})()
 
     monkeypatch.setattr(
-        "transcriptions.service.run_owned_process", owned_process_from(fake_ffmpeg_run)
+        "transcriptions.audio_decode.run_owned_process", owned_process_from(fake_ffmpeg_run)
     )
     backend = WhisperCppBackend(
         binary_path=str(fake_cli),
@@ -1448,7 +1467,7 @@ def test_transcribe_audio_kills_real_whisper_cli_and_releases_the_slot(
         processors=1,
     )
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [BackendInvocation("whispercpp", backend)],
     )
 

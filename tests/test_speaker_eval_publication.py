@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from evals import speaker_naming_eval as ev
-from transcriptions.service import TranscriptionResult, TranscriptionSegment
+from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 
 @pytest.fixture
@@ -166,7 +166,8 @@ def test_capture_code_identity_excludes_postprocess_and_covers_capture_imports(c
                     modules = [base]
             for module in modules:
                 if module.startswith("transcriptions."):
-                    pending.append(module.removeprefix("transcriptions.").split(".")[0] + ".py")
+                    path = module.removeprefix("transcriptions.").replace(".", "/")
+                    pending.append(f"{path}.py")
     assert seen <= set(CAPTURE_CODE)
 
 

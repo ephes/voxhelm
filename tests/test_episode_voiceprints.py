@@ -20,7 +20,7 @@ from transcriptions.known_speaker import (
     run_known_speaker_postprocess,
     tile_to_min_duration,
 )
-from transcriptions.service import TranscriptionResult, TranscriptionSegment
+from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 
 class EpisodeBackend:

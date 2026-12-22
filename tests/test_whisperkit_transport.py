@@ -7,7 +7,8 @@ from typing import Any
 
 import pytest
 
-from transcriptions import service
+from transcriptions import routing, service, types
+from transcriptions.backends import whisperkit
 
 
 @pytest.fixture
@@ -67,7 +68,7 @@ def sidecar():
 def call(sidecar, tmp_path, **kwargs):
     path = tmp_path / "synthetic.wav"
     path.write_bytes(b"x" * kwargs.pop("audio_bytes", 16))
-    return service.call_whisperkit_server(
+    return whisperkit.call_whisperkit_server(
         base_url=sidecar[0],
         audio_path=path,
         model_name="synthetic",
@@ -80,8 +81,8 @@ def call(sidecar, tmp_path, **kwargs):
 
 @pytest.mark.parametrize("mode", ["ok", "error"])
 def test_whisperkit_bounds_success_and_error_body(monkeypatch, sidecar, tmp_path, mode):
-    monkeypatch.setattr(service, "WHISPERKIT_RESPONSE_MAX_BYTES", 1024, raising=False)
-    monkeypatch.setattr(service, "WHISPERKIT_ERROR_MAX_BYTES", 128, raising=False)
+    monkeypatch.setattr(whisperkit, "WHISPERKIT_RESPONSE_MAX_BYTES", 1024, raising=False)
+    monkeypatch.setattr(whisperkit, "WHISPERKIT_ERROR_MAX_BYTES", 128, raising=False)
     sidecar[1].update(name=mode, body=b"x" * 4096)
     with pytest.raises(RuntimeError, match="response byte limit"):
         call(sidecar, tmp_path)
@@ -136,7 +137,7 @@ def test_whisperkit_backend_cancels_owned_exchange(sidecar, tmp_path, phase, mon
 
     watcher = threading.Thread(target=cancel, daemon=True)
     watcher.start()
-    backend = service.WhisperKitBackend(
+    backend = whisperkit.WhisperKitBackend(
         enabled=True,
         base_url=sidecar[0],
         model_name="synthetic",
@@ -145,7 +146,7 @@ def test_whisperkit_backend_cancels_owned_exchange(sidecar, tmp_path, phase, mon
     started = time.monotonic()
     with pytest.raises(InferenceCancelled):
         backend.transcribe(
-            path, service.TranscribeParams("whisperkit", None, None, cancel_event=event)
+            path, types.TranscribeParams("whisperkit", None, None, cancel_event=event)
         )
     watcher.join(2)
     assert time.monotonic() - started < 1.2
@@ -161,14 +162,14 @@ def test_whisperkit_cancelled_before_start_never_calls_transport(monkeypatch, tm
     def unexpected(**kwargs):
         pytest.fail("cancelled inference started HTTP work")
 
-    monkeypatch.setattr(service, "call_whisperkit_server", unexpected)
-    backend = service.WhisperKitBackend(
+    monkeypatch.setattr(whisperkit, "call_whisperkit_server", unexpected)
+    backend = whisperkit.WhisperKitBackend(
         enabled=True, base_url="http://localhost", model_name="x", timeout_seconds=1
     )
     with pytest.raises(InferenceCancelled):
         backend.transcribe(
             tmp_path / "absent.wav",
-            service.TranscribeParams("auto", None, None, cancel_event=event),
+            types.TranscribeParams("auto", None, None, cancel_event=event),
         )
 
 
@@ -183,12 +184,12 @@ def test_whisperkit_http_error_omits_private_context(sidecar, tmp_path, caplog):
     )
     path = tmp_path / "PRIVATE_PATH_SENTINEL.wav"
     path.write_bytes(b"synthetic")
-    backend = service.WhisperKitBackend(
+    backend = whisperkit.WhisperKitBackend(
         enabled=True, base_url=url, model_name="x", timeout_seconds=2
     )
     with pytest.raises(RuntimeError) as caught:
         backend.transcribe(
-            path, service.TranscribeParams("whisperkit", "PRIVATE_PROMPT_SENTINEL", None)
+            path, types.TranscribeParams("whisperkit", "PRIVATE_PROMPT_SENTINEL", None)
         )
     assert "HTTP 503" in str(caught.value)
     public = str(caught.value) + caplog.text
@@ -199,15 +200,15 @@ def test_whisperkit_unreachable_omits_url_and_exception(monkeypatch, tmp_path, c
     def unreachable(**kwargs):
         raise OSError("PRIVATE_PATH_SENTINEL")
 
-    monkeypatch.setattr(service, "call_whisperkit_server", unreachable)
-    backend = service.WhisperKitBackend(
+    monkeypatch.setattr(whisperkit, "call_whisperkit_server", unreachable)
+    backend = whisperkit.WhisperKitBackend(
         enabled=True,
         base_url="http://user:PRIVATE_PASSWORD_SENTINEL@localhost?key=PRIVATE_QUERY_SENTINEL",
         model_name="x",
         timeout_seconds=1,
     )
-    with pytest.raises(service.BackendUnavailableError) as caught:
-        backend.transcribe(tmp_path / "input", service.TranscribeParams("whisperkit", None, None))
+    with pytest.raises(types.BackendUnavailableError) as caught:
+        backend.transcribe(tmp_path / "input", types.TranscribeParams("whisperkit", None, None))
     assert "not reachable" in str(caught.value)
     assert "PRIVATE_" not in str(caught.value) + caplog.text
 
@@ -216,16 +217,16 @@ def test_whisperkit_api_error_is_private(client, monkeypatch, sidecar, caplog):
     from django.core.files.uploadedfile import SimpleUploadedFile
 
     sidecar[1].update(name="error", body=b"PRIVATE_PROMPT_SENTINEL")
-    backend = service.WhisperKitBackend(
+    backend = whisperkit.WhisperKitBackend(
         enabled=True,
         base_url=sidecar[0] + "?key=PRIVATE_QUERY_SENTINEL",
         model_name="x",
         timeout_seconds=2,
     )
     monkeypatch.setattr(
-        service,
+        routing,
         "get_backend_services_for_model",
-        lambda _: [service.BackendInvocation("whisperkit", backend)],
+        lambda _: [routing.BackendInvocation("whisperkit", backend)],
     )
     response = client.post(
         "/v1/audio/transcriptions",
@@ -265,22 +266,22 @@ def test_whisperkit_late_success_after_cancellation_is_discarded(monkeypatch, tm
         def transcribe(self, *args):
             pytest.fail("cancellation ran a fallback backend")
 
-    backend = service.WhisperKitBackend(
+    backend = whisperkit.WhisperKitBackend(
         enabled=True, base_url="http://localhost", model_name="x", timeout_seconds=1
     )
-    monkeypatch.setattr(service, "call_whisperkit_server", late_success)
+    monkeypatch.setattr(whisperkit, "call_whisperkit_server", late_success)
     monkeypatch.setattr(service, "admit_local_inference", admit)
     monkeypatch.setattr(
         service,
         "get_backend_services_for_params",
         lambda _: [
-            service.BackendInvocation("whisperkit", backend),
-            service.BackendInvocation("fallback", ForbiddenFallback()),
+            routing.BackendInvocation("whisperkit", backend),
+            routing.BackendInvocation("fallback", ForbiddenFallback()),
         ],
     )
     with pytest.raises(InferenceCancelled):
         service.transcribe_audio(
-            tmp_path / "input.wav", service.TranscribeParams("auto", None, None, cancel_event=event)
+            tmp_path / "input.wav", types.TranscribeParams("auto", None, None, cancel_event=event)
         )
     assert ownership == ["admitted", "released"]
 
@@ -289,19 +290,19 @@ def test_whisperkit_cancellation_during_normalization_is_discarded(monkeypatch, 
     from lane_scheduler import InferenceCancelled
 
     event = threading.Event()
-    monkeypatch.setattr(service, "call_whisperkit_server", lambda **_: {"text": "synthetic"})
+    monkeypatch.setattr(whisperkit, "call_whisperkit_server", lambda **_: {"text": "synthetic"})
 
     def normalize(*args, **kwargs):
         event.set()
-        return service.TranscriptionResult("synthetic", "de", [])
+        return types.TranscriptionResult("synthetic", "de", [])
 
-    monkeypatch.setattr(service, "normalize_transcription_payload", normalize)
-    backend = service.WhisperKitBackend(
+    monkeypatch.setattr(whisperkit, "normalize_transcription_payload", normalize)
+    backend = whisperkit.WhisperKitBackend(
         enabled=True, base_url="http://localhost", model_name="x", timeout_seconds=1
     )
     with pytest.raises(InferenceCancelled):
         backend.transcribe(
-            tmp_path / "input", service.TranscribeParams("auto", None, None, cancel_event=event)
+            tmp_path / "input", types.TranscribeParams("auto", None, None, cancel_event=event)
         )
 
 
@@ -330,11 +331,13 @@ def test_whisperkit_stops_at_limit_plus_one_closes_and_never_falls_back(
     async def respond(request):
         return httpx.Response(status, stream=Stream())
 
-    monkeypatch.setattr(service.httpx, "AsyncHTTPTransport", lambda: httpx.MockTransport(respond))
-    monkeypatch.setattr(service, "WHISPERKIT_RESPONSE_MAX_BYTES", 1024)
-    monkeypatch.setattr(service, "WHISPERKIT_ERROR_MAX_BYTES", 128)
+    monkeypatch.setattr(
+        whisperkit.httpx, "AsyncHTTPTransport", lambda: httpx.MockTransport(respond)
+    )
+    monkeypatch.setattr(whisperkit, "WHISPERKIT_RESPONSE_MAX_BYTES", 1024)
+    monkeypatch.setattr(whisperkit, "WHISPERKIT_ERROR_MAX_BYTES", 128)
     monkeypatch.setattr(service, "admit_local_inference", lambda *args, **kwargs: nullcontext())
-    backend = service.WhisperKitBackend(
+    backend = whisperkit.WhisperKitBackend(
         enabled=True, base_url="http://synthetic", model_name="x", timeout_seconds=1
     )
 
@@ -346,32 +349,32 @@ def test_whisperkit_stops_at_limit_plus_one_closes_and_never_falls_back(
         service,
         "get_backend_services_for_params",
         lambda _: [
-            service.BackendInvocation("whisperkit", backend),
-            service.BackendInvocation("fallback", ForbiddenFallback()),
+            routing.BackendInvocation("whisperkit", backend),
+            routing.BackendInvocation("fallback", ForbiddenFallback()),
         ],
     )
     path = tmp_path / "input.wav"
     path.write_bytes(b"synthetic")
     with pytest.raises(RuntimeError, match="response byte limit"):
-        service.transcribe_audio(path, service.TranscribeParams("auto", None, None))
+        service.transcribe_audio(path, types.TranscribeParams("auto", None, None))
     assert sum(consumed) == limit + 1
     assert closed == [True]
 
 
 def test_whisperkit_malformed_transcript_does_not_echo_values(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(
-        service,
+        whisperkit,
         "call_whisperkit_server",
         lambda **_: {
             "segments": [{"text": "synthetic", "id": "PRIVATE_RESPONSE_SENTINEL"}],
         },
     )
-    backend = service.WhisperKitBackend(
+    backend = whisperkit.WhisperKitBackend(
         enabled=True,
         base_url="http://localhost",
         model_name="x",
         timeout_seconds=1,
     )
     with pytest.raises(RuntimeError, match="invalid transcript") as caught:
-        backend.transcribe(tmp_path / "input", service.TranscribeParams("auto", None, None))
+        backend.transcribe(tmp_path / "input", types.TranscribeParams("auto", None, None))
     assert "PRIVATE_" not in str(caught.value) + caplog.text

@@ -28,17 +28,13 @@ from config.settings import (
     validate_remote_pull_worker_tokens,
     validate_transcription_execution_mode,
 )
+from lane_scheduler import InferenceCancelled
 from synthesis.service import SynthesizeParams
 from transcriptions.errors import ApiError
 from transcriptions.input_media import write_upload_to_tempfile
-from transcriptions.service import (
-    BackendInvocation,
-    InferenceCancelled,
-    TranscribeParams,
-    TranscriptionResult,
-    TranscriptionSegment,
-    transcribe_audio,
-)
+from transcriptions.routing import BackendInvocation
+from transcriptions.service import transcribe_audio
+from transcriptions.types import TranscribeParams, TranscriptionResult, TranscriptionSegment
 from transcriptions.views import parse_transcription_request
 
 
@@ -99,7 +95,7 @@ def test_transcription_requires_bearer_token(client):
 
 def test_upload_transcription_returns_json(client, monkeypatch):
     backend = DummyBackend()
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: backend)
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: backend)
     upload = SimpleUploadedFile("sample.mp3", b"mp3-bytes", content_type="audio/mpeg")
 
     response = client.post(
@@ -123,7 +119,7 @@ def test_upload_transcription_uses_non_interactive_scheduler_lane(client, monkey
         yield object()
 
     monkeypatch.setattr("transcriptions.service.admit_local_inference", fake_admit)
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     upload = SimpleUploadedFile("sample.mp3", b"mp3-bytes", content_type="audio/mpeg")
 
     response = client.post(
@@ -139,7 +135,7 @@ def test_upload_transcription_uses_non_interactive_scheduler_lane(client, monkey
 def test_upload_transcription_emits_debug_log(client, monkeypatch, settings):
     settings.VOXHELM_STT_DEBUG_LOGGING = True
     debug_calls: list[dict[str, object]] = []
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     monkeypatch.setattr(
         "transcriptions.views.emit_transcription_debug_log",
         lambda **kwargs: debug_calls.append(kwargs),
@@ -167,7 +163,7 @@ def test_upload_transcription_emits_debug_log(client, monkeypatch, settings):
 
 
 def test_text_response_format(client, monkeypatch):
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     upload = SimpleUploadedFile("sample.mp3", b"mp3-bytes", content_type="audio/mpeg")
 
     response = client.post(
@@ -182,7 +178,7 @@ def test_text_response_format(client, monkeypatch):
 
 
 def test_verbose_json_response_format(client, monkeypatch):
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     upload = SimpleUploadedFile("sample.mp3", b"mp3-bytes", content_type="audio/mpeg")
 
     response = client.post(
@@ -199,7 +195,7 @@ def test_verbose_json_response_format(client, monkeypatch):
 
 
 def test_vtt_response_format(client, monkeypatch):
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     upload = SimpleUploadedFile("sample.mp3", b"mp3-bytes", content_type="audio/mpeg")
 
     response = client.post(
@@ -351,7 +347,7 @@ def test_remote_pull_s3_configuration_allows_non_remote_modes():
 
 def test_url_mode_uses_allowlist(client, monkeypatch, settings):
     backend = DummyBackend()
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: backend)
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: backend)
     settings.VOXHELM_ALLOWED_URL_HOSTS = {"media.example.com"}
 
     def fake_download(*, source_url: str):
@@ -548,7 +544,7 @@ def test_transcription_headers_name_the_fallback_backend(
 
 
 def test_transcription_without_backend_metadata_sends_no_voxhelm_headers(client, monkeypatch):
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     upload = SimpleUploadedFile("sample.mp3", b"mp3-bytes", content_type="audio/mpeg")
 
     response = client.post(
@@ -1197,7 +1193,7 @@ def test_asgi_disconnect_with_saturated_executor_cancels_before_the_backend(monk
     monkeypatch.setattr("transcriptions.views.write_upload_to_tempfile", parse_then_saturate)
     monkeypatch.setattr("transcriptions.views.transcribe_audio", recording_transcribe)
     monkeypatch.setattr(
-        "transcriptions.service.get_backend_services_for_model",
+        "transcriptions.routing.get_backend_services_for_model",
         lambda _request_model: [BackendInvocation("stub", NeverCalledBackend())],
     )
     body, content_type = _multipart_upload_body()

@@ -37,16 +37,16 @@ from jobs.remote_workers import ensure_worker_enabled
 from jobs.requests import validate_known_speaker_reference_urls
 from jobs.staging import release_staged_media_claims_for_job
 from jobs.transcript_outputs import DEFAULT_TRANSCRIPT_FORMATS
+from transcriptions.backends.cohere import COHERE_BACKEND_NAME
 from transcriptions.errors import ApiError
 from transcriptions.known_speaker import (
     ANONYMOUS_STRATEGY,
     KNOWN_SPEAKER_STRATEGY,
     KnownSpeakerConfig,
 )
+from transcriptions.languages import cohere_supports_language
 from transcriptions.profiles import get_transcription_profile
-from transcriptions.service import (
-    COHERE_BACKEND_NAME,
-    cohere_supports_language,
+from transcriptions.routing import (
     is_cohere_model_request,
     known_speaker_backend_chain,
     resolve_backend_name_for_model,

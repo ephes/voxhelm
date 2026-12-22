@@ -25,7 +25,7 @@ from jobs.artifacts import get_artifact_store
 from jobs.media import DownloadedMedia
 from jobs.models import Job, JobArtifact
 from transcriptions.errors import TranscriptionError
-from transcriptions.service import TranscribeParams, TranscriptionResult, TranscriptionSegment
+from transcriptions.types import TranscribeParams, TranscriptionResult, TranscriptionSegment
 
 
 class DummyBackend:
@@ -104,7 +104,7 @@ def test_login_succeeds_behind_https_proxy_with_csrf_checks(settings):
 def test_uploaded_audio_submission_runs_sync_path(client, monkeypatch):
     user = get_user_model().objects.create_user(username="jochen", password="secret", is_staff=True)
     client.force_login(user)
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     upload = SimpleUploadedFile("operator.mp3", b"mp3-bytes", content_type="audio/mpeg")
 
     response = client.post("/", data={"audio_file": upload, "video_url": " \t"}, follow=True)
@@ -124,7 +124,7 @@ def test_uploaded_audio_submission_runs_sync_path(client, monkeypatch):
 def test_operator_submission_redirects_without_reading_back_succeeded_job(client, monkeypatch):
     operator = get_user_model().objects.create_user(username="synthetic-operator", is_staff=True)
     client.force_login(operator)
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
 
     def fail_readback(self, *args, **kwargs):
         raise RuntimeError("Synthetic job readback failed.")
@@ -145,7 +145,7 @@ def test_operator_submission_redirects_without_reading_back_succeeded_job(client
 def test_audio_url_submission_runs_sync_path(client, monkeypatch):
     user = get_user_model().objects.create_user(username="jochen", password="secret", is_staff=True)
     client.force_login(user)
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     temp_file = Path(tempfile.NamedTemporaryFile(delete=False, suffix=".mp3").name)
     temp_file.write_bytes(b"mp3-bytes")
 
@@ -243,7 +243,7 @@ def test_video_url_submission_runs_batch_path(client, settings, monkeypatch, tmp
         "jobs.local_execution.extract_audio_from_video",
         lambda *, source_path: extracted_path,
     )
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
 
     response = client.post(
         "/",

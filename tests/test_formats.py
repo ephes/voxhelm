@@ -8,7 +8,7 @@ import pytest
 from transcriptions import formats
 from transcriptions.errors import TranscriptionError
 from transcriptions.formats import escape_vtt_cue_text, render_vtt
-from transcriptions.service import TranscriptionResult, TranscriptionSegment
+from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 
 def _result(*segments: TranscriptionSegment, text: str = "") -> TranscriptionResult:

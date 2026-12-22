@@ -20,7 +20,7 @@ from transcriptions.diarization import (
     resolve_pyannote_device,
 )
 from transcriptions.formats import render_dote, render_podlove, render_verbose_json, render_vtt
-from transcriptions.service import TranscriptionResult, TranscriptionSegment
+from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 
 class FakeAnnotation:

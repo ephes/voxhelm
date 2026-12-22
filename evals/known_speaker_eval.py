@@ -42,7 +42,7 @@ from transcriptions.known_speaker import (  # noqa: E402
     extract_reference_windows,
     run_known_speaker_postprocess,
 )
-from transcriptions.service import TranscriptionResult, TranscriptionSegment  # noqa: E402
+from transcriptions.types import TranscriptionResult, TranscriptionSegment  # noqa: E402
 
 REAPER = Path.home() / "Documents/REAPER Media/pp_64"
 DEFAULT_PRODUCTION_AUDIO = Path("/tmp/voxhelm-diarization-spike/pp_64.m4a")

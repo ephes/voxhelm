@@ -65,6 +65,18 @@ real worker API, and compares every published file and the metadata.
 One function-level import remains on purpose: `jobs.staging` calls the expiry cleanup of
 `jobs.retention`, which in turn needs the staged-upload claims through `job_state`.
 
+## The transcription code after step 5
+
+| Module in `transcriptions/` | Responsibility |
+|---|---|
+| `types` | what every backend takes and returns |
+| `backends/` | one module per engine; `whisper_json` is the payload mlx-whisper and WhisperKit share |
+| `routing` | which backends a request runs on, in order, and with which model |
+| `service` | `transcribe_audio`: admission, fallback, sanitizing |
+| `resident_models` | models kept loaded, reloaded when their files change |
+| `cancellation` | interrupts a child process or an HTTP exchange when the caller goes away; also used by the worker's API client |
+| `languages` | which languages Parakeet and Cohere support |
+
 ## Rules for the code
 
 - Modules imported by the remote worker before `django.setup()` must not import

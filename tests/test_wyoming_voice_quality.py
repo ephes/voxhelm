@@ -10,7 +10,7 @@ import pytest
 
 import transcriptions.wyoming as wyoming_module
 from synthesis.service import RoutingDetection
-from transcriptions.service import TranscribeParams, TranscriptionResult
+from transcriptions.types import TranscribeParams, TranscriptionResult
 from transcriptions.wyoming import (
     WyomingSttConfig,
     needs_language_retry,
@@ -404,11 +404,9 @@ def test_parakeet_retry_only_recovers_backend_unavailability(
     monkeypatch, settings, caplog, failure
 ):
     from lane_scheduler import InferenceCancelled
-    from transcriptions.service import (
-        BackendUnavailableError,
-        MlxWhisperBackend,
-        ParakeetInProcessBackend,
-    )
+    from transcriptions.backends.mlx import MlxWhisperBackend
+    from transcriptions.backends.parakeet import ParakeetInProcessBackend
+    from transcriptions.types import BackendUnavailableError
 
     settings.VOXHELM_LANE_SCHEDULER_ENABLED = False
     first = TranscriptionResult(
@@ -448,11 +446,9 @@ def test_parakeet_warm_up_attempts_fallback_once_after_primary_failure(
 ):
     import logging
 
-    from transcriptions.service import (
-        BackendUnavailableError,
-        MlxWhisperBackend,
-        ParakeetInProcessBackend,
-    )
+    from transcriptions.backends.mlx import MlxWhisperBackend
+    from transcriptions.backends.parakeet import ParakeetInProcessBackend
+    from transcriptions.types import BackendUnavailableError
 
     settings.VOXHELM_LANE_SCHEDULER_ENABLED = False
     calls: list[str] = []

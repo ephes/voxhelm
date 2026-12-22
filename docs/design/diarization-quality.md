@@ -58,7 +58,7 @@ Non-goals:
 
 ### Pipeline
 
-1. **ASR.** Four local backends in `transcriptions/service.py`, three of
+1. **ASR.** Four local backends in `transcriptions/backends/`, three of
    which matter here (`WhisperKitBackend`, line 562, is an experimental
    opt-in without word timings and is not used for these jobs):
    `MlxWhisperBackend` (line 165, `word_timestamps=False` at line 185),
@@ -67,9 +67,9 @@ Non-goals:
    chunks, local attention, optional 30 s line cap, lines 391-398).
    Known-speaker jobs take Parakeet when
    `VOXHELM_KNOWN_SPEAKER_STT_BACKEND=parakeet` (`config/settings.py:408`,
-   routing at `transcriptions/service.py:1024-1056`), with whisper.cpp as the
+   routing in `transcriptions/routing.py`), with whisper.cpp as the
    fallback. The two Django Chat jobs measured below ran on Parakeet (job
-   metadata). Only Parakeet and whisper.cpp return word timings (`TranscriptionWord`, `transcriptions/service.py:82`).
+   metadata). Only Parakeet and whisper.cpp return word timings (`TranscriptionWord`, `transcriptions/types.py`).
 2. **Sanitizer.** `sanitize_result` (`transcriptions/sanitizer.py:69`) drops
    punctuation-only cues and collapses repetition loops before diarization.
 3. **Anonymous diarization.** `PyannoteDiarizationBackend`

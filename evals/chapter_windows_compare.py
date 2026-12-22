@@ -57,7 +57,7 @@ from transcriptions.chapter_windows import (  # noqa: E402
     resolve_ffprobe_binary,
     run_chapter_windows,
 )
-from transcriptions.service import BackendUnavailableError  # noqa: E402
+from transcriptions.types import BackendUnavailableError  # noqa: E402
 from transcriptions.windows import WINDOW_MODEL_SHA256, resolve_window_runtime  # noqa: E402
 
 WORKSPACE = Path("/Users/jochen/workspaces/ws-podcast-ad-reassess-20261012")

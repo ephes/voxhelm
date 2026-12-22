@@ -11,7 +11,8 @@ import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 
 from tests.test_service import write_wav
-from transcriptions import service
+from transcriptions import cancellation, routing, types
+from transcriptions.backends import whispercpp
 from transcriptions.errors import TranscriptionError
 from transcriptions.owned_process import OWNED_PROCESS_DIAGNOSTIC_MAX_BYTES
 
@@ -27,7 +28,7 @@ def test_native_output_flood_keeps_bounded_head_and_tail_and_reaps(monkeypatch, 
         return child
 
     monkeypatch.setattr(subprocess, "Popen", record)
-    completed = service.run_cancellable_process(
+    completed = cancellation.run_cancellable_process(
         [
             sys.executable,
             "-c",
@@ -50,7 +51,7 @@ def test_long_successful_native_output_is_not_refused():
     # whisper-cli prints each segment to stdout; a long episode writes far more
     # than the retained 64 KiB and must still succeed.
     segment = "[00:00:00.000 --> 00:00:02.000]  some transcript text\n"
-    completed = service.run_cancellable_process(
+    completed = cancellation.run_cancellable_process(
         [
             sys.executable,
             "-c",
@@ -68,7 +69,7 @@ def test_long_successful_native_output_is_not_refused():
 def test_language_evidence_after_a_long_model_load_log_is_kept():
     # Window runs parse "auto-detected language:" from stderr; it follows the
     # model-load log, which some builds make long, while stdout floods.
-    completed = service.run_cancellable_process(
+    completed = cancellation.run_cancellable_process(
         [
             sys.executable,
             "-c",
@@ -90,9 +91,9 @@ def test_language_evidence_after_a_long_model_load_log_is_kept():
     "kind", ["duplicate", "deep", "nonfinite", "array", "oversize", "link", "fifo"]
 )
 def test_whispercpp_refuses_untrusted_transcript(monkeypatch, tmp_path, kind):
-    monkeypatch.setattr(service, "resolve_whispercpp_binary", lambda _: "synthetic-cli")
-    monkeypatch.setattr(service, "resolve_whispercpp_model_path", lambda _: tmp_path / "model")
-    monkeypatch.setattr(service, "normalize_audio_to_wav_16k_mono", lambda **_: None)
+    monkeypatch.setattr(whispercpp, "resolve_whispercpp_binary", lambda _: "synthetic-cli")
+    monkeypatch.setattr(whispercpp, "resolve_whispercpp_model_path", lambda _: tmp_path / "model")
+    monkeypatch.setattr(whispercpp, "normalize_audio_to_wav_16k_mono", lambda **_: None)
 
     def produce(args, **kwargs):
         path = Path(args[args.index("-of") + 1]).with_suffix(".json")
@@ -116,12 +117,12 @@ def test_whispercpp_refuses_untrusted_transcript(monkeypatch, tmp_path, kind):
             )
         return subprocess.CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr(service, "run_cancellable_process", produce)
-    backend = service.WhisperCppBackend(binary_path="cli", model_name="model", processors=1)
+    monkeypatch.setattr(whispercpp, "run_cancellable_process", produce)
+    backend = whispercpp.WhisperCppBackend(binary_path="cli", model_name="model", processors=1)
     with pytest.raises(
         RuntimeError, match="whisper.cpp transcription produced invalid JSON output"
     ):
-        backend.transcribe(tmp_path / "input.wav", service.TranscribeParams("auto", None, None))
+        backend.transcribe(tmp_path / "input.wav", types.TranscribeParams("auto", None, None))
 
 
 @pytest.mark.parametrize(
@@ -138,10 +139,10 @@ def test_whispercpp_refuses_untrusted_transcript(monkeypatch, tmp_path, kind):
     ],
 )
 def test_whispercpp_rejects_invalid_segment_before_coverage(client, monkeypatch, tmp_path, record):
-    monkeypatch.setattr(service, "resolve_whispercpp_binary", lambda _: "synthetic-cli")
-    monkeypatch.setattr(service, "resolve_whispercpp_model_path", lambda _: tmp_path / "model")
+    monkeypatch.setattr(whispercpp, "resolve_whispercpp_binary", lambda _: "synthetic-cli")
+    monkeypatch.setattr(whispercpp, "resolve_whispercpp_model_path", lambda _: tmp_path / "model")
     monkeypatch.setattr(
-        service,
+        whispercpp,
         "normalize_audio_to_wav_16k_mono",
         lambda **kwargs: write_wav(kwargs["output_path"]),
     )
@@ -153,20 +154,20 @@ def test_whispercpp_rejects_invalid_segment_before_coverage(client, monkeypatch,
         path.write_text(json.dumps({"transcription": records}))
         return subprocess.CompletedProcess(args, 0, "", "")
 
-    monkeypatch.setattr(service, "run_cancellable_process", produce)
-    coverage = Mock(wraps=service.check_transcript_coverage)
-    monkeypatch.setattr(service, "check_transcript_coverage", coverage)
-    backend = service.WhisperCppBackend(binary_path="cli", model_name="model", processors=1)
-    params = service.TranscribeParams("auto", None, None)
+    monkeypatch.setattr(whispercpp, "run_cancellable_process", produce)
+    coverage = Mock(wraps=whispercpp.check_transcript_coverage)
+    monkeypatch.setattr(whispercpp, "check_transcript_coverage", coverage)
+    backend = whispercpp.WhisperCppBackend(binary_path="cli", model_name="model", processors=1)
+    params = types.TranscribeParams("auto", None, None)
 
     with pytest.raises(
         TranscriptionError, match="whisper.cpp transcription produced invalid segment"
     ):
         backend.transcribe(tmp_path / "input.wav", params)
     monkeypatch.setattr(
-        service,
+        routing,
         "get_backend_services_for_model",
-        lambda _model: [service.BackendInvocation("whispercpp", backend)],
+        lambda _model: [routing.BackendInvocation("whispercpp", backend)],
     )
     response = client.post(
         "/v1/audio/transcriptions",
@@ -183,14 +184,14 @@ def test_whispercpp_rejects_invalid_segment_before_coverage(client, monkeypatch,
 
     records[1] = {"text": " \n "}
     result = backend.transcribe(tmp_path / "input.wav", params)
-    assert result.segments == [service.TranscriptionSegment(id=0, start=0, end=1, text="Valid")]
+    assert result.segments == [types.TranscriptionSegment(id=0, start=0, end=1, text="Valid")]
     coverage.assert_called_once()
 
 
 def test_native_output_keeps_admitted_language_evidence():
     from transcriptions.windows import detected_language
 
-    completed = service.run_cancellable_process(
+    completed = cancellation.run_cancellable_process(
         [
             sys.executable,
             "-c",
@@ -213,7 +214,9 @@ def test_exited_child_with_pipe_holding_descendant_returns_and_retires_it(tmp_pa
         "print('done', flush=True)"
     )
     started = time.monotonic()
-    completed = service.run_cancellable_process([sys.executable, "-c", script], cancel_event=None)
+    completed = cancellation.run_cancellable_process(
+        [sys.executable, "-c", script], cancel_event=None
+    )
     assert time.monotonic() - started < 15
     assert completed.returncode == 0
     assert completed.stdout.startswith("done")

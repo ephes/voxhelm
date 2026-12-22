@@ -36,7 +36,7 @@ from jobs.media import DownloadedMedia
 from jobs.models import Job, JobArtifact, StagedMedia
 from transcriptions.diarization import DiarizationParams, SpeakerTurn
 from transcriptions.errors import ApiError
-from transcriptions.service import TranscribeParams, TranscriptionResult, TranscriptionSegment
+from transcriptions.types import TranscribeParams, TranscriptionResult, TranscriptionSegment
 
 
 class DummyBackend:
@@ -1123,7 +1123,7 @@ def test_expired_staged_uploads_are_cleaned_on_next_stage_request(client, settin
 def test_staged_audio_job_executes_and_serves_artifacts(client, settings, monkeypatch):
     configure_task_backend(settings, "django_tasks.backends.immediate.ImmediateBackend")
     settings.VOXHELM_BATCH_MAX_STAGED_UPLOAD_BYTES = 1024
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     staged_response = stage_upload(
         client,
         name="private-episode.mp3",
@@ -1239,7 +1239,7 @@ def test_staged_audio_submission_accepts_pre_migration_upload_without_identity(c
 def test_staged_audio_submission_is_idempotent_with_task_ref(client, settings, monkeypatch):
     configure_task_backend(settings, "django_tasks.backends.immediate.ImmediateBackend")
     settings.VOXHELM_BATCH_MAX_STAGED_UPLOAD_BYTES = 1024
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     staged_response = stage_upload(
         client,
         name="repeatable.mp3",
@@ -1306,7 +1306,7 @@ def test_staged_audio_job_refuses_truncated_input(
 ):
     configure_task_backend(settings, "django_tasks.backends.immediate.ImmediateBackend")
     backend = Mock(wraps=DummyBackend())
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: backend)
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: backend)
     monkeypatch.setattr(jobs_staging, "reserve_temp_media_path", jobs_media.reserve_temp_media_path)
     staged_response = stage_upload(client, content_type="audio/mpeg")
     assert staged_response.status_code == 201
@@ -1356,7 +1356,7 @@ def test_immediate_backend_executes_job_and_serves_artifacts(
             source_url=source_url,
         ),
     )
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
 
     response = client.post(
         "/v1/jobs",
@@ -1428,7 +1428,7 @@ def test_known_speaker_job_emits_speaker_suggestions(
 
     monkeypatch.setattr("jobs.local_execution.download_allowed_media", download)
     monkeypatch.setattr("jobs.diarization_run.download_allowed_media", download)
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     # Both job audio and reference decode to constant 0.1 -> stub tag 1 (Johannes).
     monkeypatch.setattr(
         "jobs.diarization_run.decode_mono_16k",
@@ -1568,7 +1568,7 @@ def test_transcription_job_accepts_dote_and_podlove_outputs(
             source_url=source_url,
         ),
     )
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     payload = build_job_payload()
     payload["output"] = {"formats": ["text", "json", "vtt", "dote", "podlove"]}
 
@@ -1620,7 +1620,7 @@ def test_diarized_transcription_job_labels_server_owned_artifacts(
             source_url=source_url,
         ),
     )
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
 
     def fake_diarize(
         audio_path: Path,
@@ -1732,7 +1732,7 @@ def test_diarized_transcription_job_passes_speaker_count_hint_to_backend(
             source_url=source_url,
         ),
     )
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
 
     def fake_diarize(
         audio_path: Path,
@@ -1782,7 +1782,7 @@ def test_requested_diarization_fails_when_backend_is_unavailable(
             source_url=source_url,
         ),
     )
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     payload = build_job_payload(task_ref="archive-item-diarization-unavailable")
     payload["diarization"] = {"enabled": True}
 
@@ -1817,7 +1817,7 @@ def test_requested_diarization_fails_when_backend_returns_no_usable_turns(
             source_url=source_url,
         ),
     )
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
     monkeypatch.setattr("jobs.diarization_run.diarize_audio", lambda audio_path, params=None: [])
     releases: list[bool] = []
     monkeypatch.setattr(
@@ -1866,7 +1866,7 @@ def test_transcription_job_uses_non_interactive_scheduler_lane(
             source_url=source_url,
         ),
     )
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
 
     response = client.post(
         "/v1/jobs",
@@ -1903,7 +1903,7 @@ def test_video_job_extracts_audio_before_transcription(client, settings, monkeyp
         return extracted_path
 
     monkeypatch.setattr("jobs.local_execution.extract_audio_from_video", fake_extract)
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
 
     response = client.post(
         "/v1/jobs",
@@ -1974,7 +1974,7 @@ def test_failed_job_records_error(client, settings, monkeypatch, tmp_path):
             del audio_path, params
             raise RuntimeError("backend exploded")
 
-    monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: FailingBackend())
+    monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: FailingBackend())
 
     response = client.post(
         "/v1/jobs",
