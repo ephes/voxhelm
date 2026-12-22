@@ -407,9 +407,11 @@ whisper.cpp run (see `2026-10-12_mixed_speaker_segments.md`).
   classification, accept policy, mixed-segment veto, sidecar artifact, pyannote
   embedding backend
   (lazy, behind `KnownSpeakerEmbeddingBackendProtocol`).
-- `jobs/services.py`: request parsing/validation, reference fetching, job
-  orchestration, `speakers` artifact persistence, dedup by full diarization
-  payload.
+- `jobs/diarization_run.py`: reference fetching and the run itself, for the
+  local executor and the remote worker.
+- `jobs/transcript_outputs.py`: the `speakers` artifact next to the transcripts.
+- `jobs/services.py`: request parsing/validation, job orchestration, dedup by
+  full diarization payload.
 - `jobs/models.py`: `JobArtifact.Kind.TRANSCRIPT_SPEAKERS`
   (migration `0006_alter_jobartifact_kind`).
 

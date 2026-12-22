@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from django.conf import settings
 from django.db import models
@@ -115,6 +116,12 @@ class Job(models.Model):
                 name="jobs_job_active_task_ref_fingerprint_unique",
             )
         ]
+
+    @property
+    def diarization_option(self) -> dict[str, Any]:
+        """The requested diarization; read it with ``jobs.diarization_run``."""
+        option = self.output_data.get("diarization")
+        return option if isinstance(option, dict) else {"enabled": False}
 
 
 class Worker(models.Model):

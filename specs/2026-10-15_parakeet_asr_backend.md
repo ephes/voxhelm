@@ -139,8 +139,8 @@ does not pick Parakeet. A job without a language is passed through.
 
 ### Routing
 
-Only known-speaker jobs with the re-cut enabled (`job_wants_word_timestamps`
-/ `claim_wants_word_timestamps`) and an automatic model (`auto`,
+Only known-speaker jobs with the re-cut enabled
+(`jobs.diarization_run.wants_word_timestamps`) and an automatic model (`auto`,
 `whisper-1`, `gpt-4o-mini-transcribe`) are routed, and only when
 `VOXHELM_KNOWN_SPEAKER_STT_BACKEND=parakeet`:
 

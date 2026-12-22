@@ -1427,17 +1427,18 @@ def test_known_speaker_job_emits_speaker_suggestions(
         )
 
     monkeypatch.setattr("jobs.services.download_allowed_media", download)
+    monkeypatch.setattr("jobs.diarization_run.download_allowed_media", download)
     monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
     # Both job audio and reference decode to constant 0.1 -> stub tag 1 (Johannes).
     monkeypatch.setattr(
-        "jobs.services.decode_mono_16k",
+        "jobs.diarization_run.decode_mono_16k",
         lambda path, **interval: numpy.full(2 * 16000, 0.1, dtype="float32"),
     )
     monkeypatch.setattr(
-        "jobs.services.get_known_speaker_backend", lambda model: StubEmbeddingBackend()
+        "jobs.diarization_run.get_known_speaker_backend", lambda model: StubEmbeddingBackend()
     )
     monkeypatch.setattr(
-        "jobs.services.diarize_audio",
+        "jobs.diarization_run.diarize_audio",
         lambda audio_path, params: [SpeakerTurn(start=0.0, end=2.0, speaker="SPEAKER_00")],
     )
 
@@ -1632,7 +1633,7 @@ def test_diarized_transcription_job_labels_server_owned_artifacts(
             SpeakerTurn(start=1.0, end=2.0, speaker="SPEAKER_01"),
         ]
 
-    monkeypatch.setattr("jobs.services.diarize_audio", fake_diarize)
+    monkeypatch.setattr("jobs.diarization_run.diarize_audio", fake_diarize)
     releases: list[bool] = []
     monkeypatch.setattr(
         "transcriptions.known_speaker.release_speaker_models", lambda: releases.append(True)
@@ -1741,7 +1742,7 @@ def test_diarized_transcription_job_passes_speaker_count_hint_to_backend(
         diarization_params.append(params)
         return [SpeakerTurn(start=0.0, end=2.0, speaker="SPEAKER_00")]
 
-    monkeypatch.setattr("jobs.services.diarize_audio", fake_diarize)
+    monkeypatch.setattr("jobs.diarization_run.diarize_audio", fake_diarize)
     payload = build_job_payload(task_ref="archive-item-diarized-speaker-hint")
     payload["diarization"] = {"enabled": True, "num_speakers": 4}
 
@@ -1817,7 +1818,7 @@ def test_requested_diarization_fails_when_backend_returns_no_usable_turns(
         ),
     )
     monkeypatch.setattr("transcriptions.service.get_backend_service", lambda: DummyBackend())
-    monkeypatch.setattr("jobs.services.diarize_audio", lambda audio_path, params=None: [])
+    monkeypatch.setattr("jobs.diarization_run.diarize_audio", lambda audio_path, params=None: [])
     releases: list[bool] = []
     monkeypatch.setattr(
         "transcriptions.known_speaker.release_speaker_models", lambda: releases.append(True)

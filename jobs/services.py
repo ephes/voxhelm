@@ -5,10 +5,9 @@ import logging
 import math
 import uuid
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from threading import Event
 from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
@@ -23,6 +22,12 @@ from django_tasks.exceptions import TaskResultDoesNotExist
 
 from config.settings import get_batch_job_stt_models
 from jobs.artifacts import current_artifact_store_identity, get_artifact_store
+from jobs.diarization_run import (
+    diarization_enabled,
+    public_diarization_payload,
+    run_diarization,
+    wants_word_timestamps,
+)
 from jobs.fingerprints import job_request_fingerprint_from_fields
 from jobs.media import (
     DownloadedMedia,
@@ -41,7 +46,13 @@ from jobs.staging import (
     materialize_staged_media,
     release_staged_media_claims_for_job,
 )
-from lane_scheduler import LANE_NON_INTERACTIVE, InferenceCancelled, admit_local_inference
+from jobs.transcript_outputs import (
+    DEFAULT_TRANSCRIPT_FORMATS,
+    TRANSCRIPT_FORMATS,
+    render_outputs,
+    transcript_metadata,
+)
+from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
 from synthesis.service import (
     AUDIO_OUTPUT_FORMATS,
     MAX_TTS_SPEED,
@@ -54,21 +65,10 @@ from synthesis.service import (
     synthesize_text,
 )
 from transcriptions.chapter_windows import (
-    CHAPTER_WINDOWS_ARTIFACT_FORMAT,
-    CHAPTER_WINDOWS_ARTIFACT_NAME,
-    CHAPTER_WINDOWS_CONTENT_TYPE,
     ChapterMarkError,
     parse_chapter_marks,
 )
-from transcriptions.coverage import coverage_metadata
-from transcriptions.diarization import (
-    DiarizationParams,
-    SpeakerTurn,
-    apply_speaker_labels,
-    diarize_audio,
-)
 from transcriptions.errors import ApiError
-from transcriptions.formats import render_dote, render_podlove, render_text, validate_timestamps
 from transcriptions.known_speaker import (
     ANONYMOUS_STRATEGY,
     DIARIZATION_STRATEGIES,
@@ -76,24 +76,11 @@ from transcriptions.known_speaker import (
     KNOWN_SPEAKER_STRATEGY,
     MIN_MIXED_WINDOW_DURATION,
     MIN_MIXED_WINDOW_HOP,
-    REFERENCE_MAX_FRAMES,
-    KnownSpeakerConfig,
     KnownSpeakerConfigurationError,
-    ReferenceAudio,
-    build_speakers_artifact,
-    decode_mono_16k,
-    extract_reference_windows,
-    get_known_speaker_backend,
     known_speaker_config_from_mapping,
     normalized_speaker_name,
-    resegmentation_enabled,
-    run_known_speaker_postprocess,
-    speaker_models_released,
 )
 from transcriptions.profiles import (
-    WORDS_ARTIFACT_FORMAT,
-    WORDS_ARTIFACT_NAME,
-    WORDS_CONTENT_TYPE,
     ProfileError,
     ProfileTranscription,
     get_transcription_profile,
@@ -104,8 +91,6 @@ from transcriptions.service import (
     TranscribeParams,
     TranscriptionResult,
     job_backend_for_model,
-    render_verbose_json,
-    render_vtt,
     transcribe_audio,
 )
 
@@ -116,9 +101,6 @@ PRIORITY_TO_TASK_PRIORITY = {
     Job.Priority.NORMAL: 0,
     Job.Priority.HIGH: 10,
 }
-TRANSCRIPTION_OUTPUT_FORMATS = {"json", "text", "vtt", "webvtt", "dote", "podlove"}
-DEFAULT_TRANSCRIPTION_OUTPUT_FORMATS = ("text", "json")
-OPERATOR_TRANSCRIPTION_OUTPUT_FORMATS = ("text", "json", "vtt", "dote", "podlove")
 DEFAULT_SPEECH_OUTPUT_FORMATS = ("wav",)
 # Attempts to insert a task_ref job when a concurrent identical submission races us. One retry
 # covers the case where the winning job failed between our insert and the follow-up lookup.
@@ -381,7 +363,7 @@ def create_operator_sync_transcription(
         model=request_model,
         language=language or "",
         input_data=input_data,
-        output_data={"formats": list(OPERATOR_TRANSCRIPTION_OUTPUT_FORMATS)},
+        output_data={"formats": list(TRANSCRIPT_FORMATS)},
         context_data={"source_name": source_name},
         state=Job.State.RUNNING,
         started_at=timezone.now(),
@@ -398,17 +380,18 @@ def create_operator_sync_transcription(
                 backend=job_backend_for_model(request_model),
             ),
         )
-        metadata = build_transcription_metadata(
+        metadata = local_transcript_metadata(
+            result,
             requested_model=request_model,
             requested_language=language,
-            result=result,
             processing_seconds=round(monotonic() - started, 3),
-            source_kind=str(input_data.get("kind") or ""),
-            source_name=source_name,
-            source_url=str(input_data.get("url") or ""),
-            source_content_type=str(input_data.get("content_type") or ""),
-        )
-        persist_transcription_output_artifacts(job=job, result=result)
+        ) | {
+            "source_kind": str(input_data.get("kind") or ""),
+            "source_name": source_name,
+            "source_url": str(input_data.get("url") or ""),
+            "source_content_type": str(input_data.get("content_type") or ""),
+        }
+        publish_transcript_outputs(job=job, result=result)
         succeeded = mark_job_succeeded(job=job, metadata=metadata, result_text=result.text)
     except Exception as exc:
         mark_job_failed(job=job, exc=exc)
@@ -630,7 +613,7 @@ def parse_common_job_fields(payload: dict[str, Any]) -> tuple[str, str, str]:
 
 
 def validate_transcription_output_formats(output: dict[str, Any]) -> list[str]:
-    raw_formats = output.get("formats", list(DEFAULT_TRANSCRIPTION_OUTPUT_FORMATS))
+    raw_formats = output.get("formats", list(DEFAULT_TRANSCRIPT_FORMATS))
     if not isinstance(raw_formats, list) or not raw_formats:
         raise ApiError("output.formats must be a non-empty list.")
     output_formats: list[str] = []
@@ -638,10 +621,10 @@ def validate_transcription_output_formats(output: dict[str, Any]) -> list[str]:
         if not isinstance(raw, str):
             raise ApiError("output.formats entries must be strings.")
         normalized = raw.strip().lower()
-        if normalized not in TRANSCRIPTION_OUTPUT_FORMATS:
-            raise ApiError("Unsupported output format. Use text, json, vtt, dote, or podlove.")
         if normalized == "webvtt":
             normalized = "vtt"
+        if normalized not in TRANSCRIPT_FORMATS:
+            raise ApiError("Unsupported output format. Use text, json, vtt, dote, or podlove.")
         if normalized not in output_formats:
             output_formats.append(normalized)
     return output_formats
@@ -1001,6 +984,7 @@ def execute_transcription_job(*, job_id: str, task_result_id: str) -> dict[str, 
             store_extracted_audio_artifact(job=job, audio_path=extracted_audio_path)
             audio_path = extracted_audio_path
 
+        diarization = job.diarization_option
         profile_run: ProfileTranscription | None = None
         if job.profile:
             profile_run = run_profile_for_job(job=job, audio_path=audio_path)
@@ -1012,47 +996,40 @@ def execute_transcription_job(*, job_id: str, task_result_id: str) -> dict[str, 
                     request_model=job.model or "auto",
                     prompt=None,
                     language=job.language or None,
-                    word_timestamps=job_wants_word_timestamps(job),
+                    word_timestamps=wants_word_timestamps(diarization),
                     segment_timings=True,
                     backend=job_backend_for_model(job.model or "auto"),
                 ),
             )
-        speakers_artifact: dict[str, Any] | None = None
-        if transcription_diarization_enabled(job):
-            # Not resident between jobs, as in the remote worker.
-            with speaker_models_released():
-                if transcription_diarization_strategy(job) == KNOWN_SPEAKER_STRATEGY:
-                    result, speakers_artifact = run_known_speaker_for_job(
-                        job=job,
-                        audio_path=audio_path,
-                        result=result,
-                        source_media=replace(
-                            media, source_url=str(job.input_data.get("url") or media.source_url)
-                        ),
-                    )
-                else:
-                    result = apply_speaker_labels(
-                        result,
-                        diarize_audio(audio_path, transcription_diarization_params(job)),
-                    )
-        processing_seconds = round(monotonic() - started, 3)
-        metadata = build_transcription_result_metadata(
-            job=job,
-            media=media,
-            result=result,
-            processing_seconds=processing_seconds,
-            speakers_artifact=speakers_artifact,
+        speakers: dict[str, Any] | None = None
+        if diarization_enabled(diarization):
+            result, speakers = run_diarization(
+                diarization,
+                audio_path=audio_path,
+                result=result,
+                fetched=(
+                    {str(job.input_data["url"]): media.path} if media.source_kind == "url" else {}
+                ),
+            )
+        metadata = local_transcript_metadata(
+            result,
+            requested_model=job.model,
+            requested_language=job.language or None,
+            processing_seconds=round(monotonic() - started, 3),
+            profile_run=profile_run,
+        ) | {
+            "source_kind": media.source_kind,
+            "source_name": media.source_name,
+            "source_url": media.source_url,
+            "source_content_type": media.content_type,
+        }
+        if diarization_enabled(diarization):
+            metadata["diarization"] = public_diarization_payload(diarization)
+            if speakers is not None:
+                metadata["diarization"]["known_speaker_summary"] = speakers["summary"]
+        publish_transcript_outputs(
+            job=job, result=result, speakers=speakers, profile_run=profile_run
         )
-        if profile_run is not None:
-            metadata["profile"] = profile_run.identity
-            if profile_run.chapter_windows is not None:
-                metadata["chapter_windows"] = profile_run.chapter_windows.metadata_record()
-        persist_transcription_output_artifacts(
-            job=job, result=result, speakers_artifact=speakers_artifact
-        )
-        if profile_run is not None:
-            persist_profile_words_artifact(job=job, profile_run=profile_run)
-            persist_profile_chapter_windows_artifact(job=job, profile_run=profile_run)
         if not mark_job_succeeded(job=job, metadata=metadata, result_text=result.text):
             return {"job_id": job_id, "execution": "not_claimed"}
         if job.profile:
@@ -1111,37 +1088,6 @@ def job_chapter_marks(job: Job) -> list[int] | None:
         return parse_chapter_marks((job.output_data or {}).get("chapter_marks_ms"))
     except ChapterMarkError as exc:
         raise RuntimeError(f"Stored chapter marks are invalid: {exc}") from exc
-
-
-def persist_profile_words_artifact(*, job: Job, profile_run: ProfileTranscription) -> None:
-    payload = json.dumps(profile_run.words_document(), ensure_ascii=False, separators=(",", ":"))
-    create_or_replace_artifact(
-        job=job,
-        name=WORDS_ARTIFACT_NAME,
-        kind=JobArtifact.Kind.WORDS,
-        format_name=WORDS_ARTIFACT_FORMAT,
-        content_type=WORDS_CONTENT_TYPE,
-        payload=payload.encode("utf-8"),
-        exposed=True,
-    )
-
-
-def persist_profile_chapter_windows_artifact(
-    *, job: Job, profile_run: ProfileTranscription
-) -> None:
-    document = profile_run.chapter_windows_document()
-    if document is None:
-        return
-    payload = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
-    create_or_replace_artifact(
-        job=job,
-        name=CHAPTER_WINDOWS_ARTIFACT_NAME,
-        kind=JobArtifact.Kind.CHAPTER_WINDOWS,
-        format_name=CHAPTER_WINDOWS_ARTIFACT_FORMAT,
-        content_type=CHAPTER_WINDOWS_CONTENT_TYPE,
-        payload=payload.encode("utf-8"),
-        exposed=True,
-    )
 
 
 def prepare_transcription_input_media(*, job: Job) -> tuple[DownloadedMedia, StagedMedia | None]:
@@ -1260,257 +1206,6 @@ def mark_job_failed(*, job: Job, exc: Exception) -> None:
     job.refresh_from_db()
 
 
-def build_transcription_result_metadata(
-    *,
-    job: Job,
-    media: DownloadedMedia,
-    result: TranscriptionResult,
-    processing_seconds: float,
-    speakers_artifact: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    metadata = build_transcription_metadata(
-        requested_model=job.model or "auto",
-        requested_language=job.language or None,
-        result=result,
-        processing_seconds=processing_seconds,
-        source_kind=media.source_kind,
-        source_name=media.source_name,
-        source_url=media.source_url,
-        source_content_type=media.content_type,
-    )
-    if transcription_diarization_enabled(job):
-        metadata["diarization"] = transcription_diarization_payload(job)
-        if speakers_artifact is not None:
-            metadata["diarization"]["known_speaker_summary"] = speakers_artifact["summary"]
-    return metadata
-
-
-def build_transcription_metadata(
-    *,
-    requested_model: str,
-    requested_language: str | None,
-    result: TranscriptionResult,
-    processing_seconds: float,
-    source_kind: str,
-    source_name: str,
-    source_url: str,
-    source_content_type: str,
-) -> dict[str, Any]:
-    duration_seconds = 0.0
-    if result.segments:
-        duration_seconds = max(segment.end for segment in result.segments)
-    return {
-        "backend": result.backend_name or settings.VOXHELM_STT_BACKEND,
-        "requested_model": requested_model or "auto",
-        "model": result.model_name or requested_model or "auto",
-        "language": result.language or requested_language or "",
-        "duration_seconds": duration_seconds,
-        "processing_seconds": processing_seconds,
-        "source_kind": source_kind,
-        "source_name": source_name,
-        "source_url": source_url,
-        "source_content_type": source_content_type,
-        **coverage_metadata(result.coverage),
-    }
-
-
-def transcription_diarization_enabled(job: Job) -> bool:
-    raw_diarization = job.output_data.get("diarization")
-    return isinstance(raw_diarization, dict) and raw_diarization.get("enabled") is True
-
-
-def transcription_diarization_payload(job: Job) -> dict[str, Any]:
-    raw_diarization = job.output_data.get("diarization")
-    if not isinstance(raw_diarization, dict):
-        return {"enabled": False}
-    payload: dict[str, Any] = {"enabled": raw_diarization.get("enabled") is True}
-    for key in ("num_speakers", "min_speakers", "max_speakers"):
-        value = raw_diarization.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            payload[key] = value
-    strategy = raw_diarization.get("strategy")
-    if strategy == KNOWN_SPEAKER_STRATEGY:
-        payload["strategy"] = KNOWN_SPEAKER_STRATEGY
-        # Surface only non-sensitive reference shape in result metadata, never the
-        # private reference URLs/ranges django-cast sent.
-        known_speakers = raw_diarization.get("known_speakers")
-        if isinstance(known_speakers, list):
-            payload["known_speakers"] = [
-                {
-                    "id": speaker.get("id"),
-                    "name": speaker.get("name"),
-                    "reference_count": len(speaker.get("references", [])),
-                }
-                for speaker in known_speakers
-                if isinstance(speaker, dict)
-            ]
-        known_speaker_config = raw_diarization.get("known_speaker")
-        if isinstance(known_speaker_config, dict):
-            payload["known_speaker"] = dict(known_speaker_config)
-    return payload
-
-
-def transcription_diarization_strategy(job: Job) -> str:
-    raw_diarization = job.output_data.get("diarization")
-    if (
-        isinstance(raw_diarization, dict)
-        and raw_diarization.get("strategy") == KNOWN_SPEAKER_STRATEGY
-    ):
-        return KNOWN_SPEAKER_STRATEGY
-    return ANONYMOUS_STRATEGY
-
-
-def transcription_diarization_params(job: Job) -> DiarizationParams:
-    raw_diarization = job.output_data.get("diarization")
-    counts: dict[str, Any] = raw_diarization if isinstance(raw_diarization, dict) else {}
-    return DiarizationParams(
-        num_speakers=_positive_int_or_none(counts.get("num_speakers")),
-        min_speakers=_positive_int_or_none(counts.get("min_speakers")),
-        max_speakers=_positive_int_or_none(counts.get("max_speakers")),
-    )
-
-
-def _positive_int_or_none(value: object) -> int | None:
-    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-        return value
-    return None
-
-
-def job_wants_word_timestamps(job: Job) -> bool:
-    """Known-speaker jobs re-cut segments at speaker changes, which needs words."""
-    return (
-        transcription_diarization_enabled(job)
-        and transcription_diarization_strategy(job) == KNOWN_SPEAKER_STRATEGY
-        and resegmentation_enabled(known_speaker_config_for_job(job))
-    )
-
-
-def known_speaker_config_for_job(job: Job) -> KnownSpeakerConfig:
-    raw_diarization = job.output_data.get("diarization")
-    config_data: dict[str, Any] = {}
-    if isinstance(raw_diarization, dict):
-        raw_config = raw_diarization.get("known_speaker")
-        if isinstance(raw_config, dict):
-            config_data = raw_config
-    return known_speaker_config_from_mapping(config_data)
-
-
-def build_known_speaker_references(
-    job: Job, *, source_media: DownloadedMedia | None = None
-) -> list[ReferenceAudio]:
-    raw_diarization = job.output_data.get("diarization")
-    known_speakers = None
-    if isinstance(raw_diarization, dict):
-        known_speakers = raw_diarization.get("known_speakers")
-    if not isinstance(known_speakers, list):
-        return []
-    references: list[ReferenceAudio] = []
-    sources: dict[str, Path] = {}
-    if source_media is not None and source_media.source_kind == "url":
-        sources[source_media.source_url] = source_media.path
-    borrowed = set(sources.values())
-    try:
-        for speaker in known_speakers:
-            if not isinstance(speaker, dict):
-                continue
-            for raw_reference in speaker.get("references", []):
-                windows = load_reference_windows(raw_reference, sources=sources)
-                if windows:
-                    references.append(
-                        ReferenceAudio(
-                            speaker_id=str(speaker.get("id")),
-                            name=str(speaker.get("name")),
-                            windows=windows,
-                        )
-                    )
-
-        return references
-    finally:
-        for path in set(sources.values()) - borrowed:
-            path.unlink(missing_ok=True)
-
-
-def load_reference_windows(
-    reference: dict[str, Any], *, sources: dict[str, Path] | None = None
-) -> list[Any]:
-    from transcriptions.known_speaker import SAMPLE_RATE
-
-    audio = reference.get("audio", {})
-    audio_kind = audio.get("kind")
-    if audio_kind != "url":
-        # Submission rejects non-url reference audio; this guards jobs stored before
-        # that check existed.
-        raise ApiError(
-            "Only url-based known-speaker reference audio is supported for execution; "
-            "deliver reference clips as source ranges into allowlisted audio."
-        )
-    source_url = str(audio.get("url"))
-    # Apply the public URL policy even when reusing the already fetched input.
-    validate_allowed_media_url(source_url)
-    shared = sources is not None
-    sources = sources if sources is not None else {}
-    if source_url not in sources:
-        sources[source_url] = download_allowed_media(source_url=source_url).path
-    try:
-        if reference.get("kind") == "source_range":
-            samples = decode_mono_16k(
-                sources[source_url],
-                start=float(reference["start"]),
-                end=float(reference["end"]),
-                max_frames=REFERENCE_MAX_FRAMES,
-            )
-        else:
-            samples = decode_mono_16k(sources[source_url], max_frames=REFERENCE_MAX_FRAMES)
-        return extract_reference_windows(samples, SAMPLE_RATE)
-    finally:
-        if not shared:
-            sources[source_url].unlink(missing_ok=True)
-
-
-def run_known_speaker_for_job(
-    *,
-    job: Job,
-    audio_path: Path,
-    result: TranscriptionResult,
-    source_media: DownloadedMedia | None = None,
-    cancel_event: Event | None = None,
-) -> tuple[TranscriptionResult, dict[str, Any]]:
-    config = known_speaker_config_for_job(job)
-    references = build_known_speaker_references(job, source_media=source_media)
-    backend = get_known_speaker_backend(config.embedding_model)
-    job_audio_samples = decode_mono_16k(audio_path)
-    raw_turns = collect_anonymous_diarization_turns(job, audio_path)
-    outcome = run_known_speaker_postprocess(
-        result,
-        references=references,
-        job_audio_samples=job_audio_samples,
-        raw_turns=raw_turns,
-        config=config,
-        backend=backend,
-        cancel_event=cancel_event,
-    )
-    return outcome.result, build_speakers_artifact(outcome)
-
-
-def collect_anonymous_diarization_turns(job: Job, audio_path: Path) -> list[SpeakerTurn]:
-    """Run anonymous pyannote as a fallback/debug signal; tolerate its failure.
-
-    Known-speaker classification does not depend on these turns, so a diarization
-    backend failure must not fail the known-speaker job. The raw labels are kept
-    per segment for audit when available.
-    """
-    try:
-        return diarize_audio(audio_path, transcription_diarization_params(job))
-    except InferenceCancelled:
-        raise
-    except Exception as exc:  # noqa: BLE001 - pyannote and torch raise plain RuntimeErrors
-        _LOGGER.warning(
-            "Anonymous diarization failed (%s); continuing the known-speaker job without it.",
-            type(exc).__name__,
-        )
-        return []
-
-
 def build_synthesis_result_metadata(
     *,
     job: Job,
@@ -1528,78 +1223,48 @@ def build_synthesis_result_metadata(
     }
 
 
-def persist_transcription_output_artifacts(
+def local_transcript_metadata(
+    result: TranscriptionResult,
+    *,
+    requested_model: str,
+    requested_language: str | None,
+    processing_seconds: float,
+    profile_run: ProfileTranscription | None = None,
+) -> dict[str, Any]:
+    return transcript_metadata(
+        result,
+        requested_model=requested_model or "auto",
+        backend=settings.VOXHELM_STT_BACKEND,
+        model=requested_model or "auto",
+        language=requested_language or "",
+        processing_seconds=processing_seconds,
+        profile_run=profile_run,
+    )
+
+
+def publish_transcript_outputs(
     *,
     job: Job,
     result: TranscriptionResult,
-    speakers_artifact: dict[str, Any] | None = None,
+    speakers: dict[str, Any] | None = None,
+    profile_run: ProfileTranscription | None = None,
 ) -> None:
-    validate_timestamps(result)
-    requested_formats = set(
-        job.output_data.get("formats", list(DEFAULT_TRANSCRIPTION_OUTPUT_FORMATS))
+    requested = job.output_data.get("formats", list(DEFAULT_TRANSCRIPT_FORMATS))
+    outputs = render_outputs(
+        result,
+        output_formats=[name for name in TRANSCRIPT_FORMATS if name in requested],
+        encode_json=lambda document: json.dumps(document, ensure_ascii=True, indent=2).encode(),
+        speakers=speakers,
+        profile_run=profile_run,
     )
-    if "text" in requested_formats:
-        create_or_replace_artifact(
+    for artifact, payload in outputs:
+        replace_artifact(
             job=job,
-            name="transcript.txt",
-            kind=JobArtifact.Kind.TRANSCRIPT_TEXT,
-            format_name="text",
-            content_type="text/plain; charset=utf-8",
-            payload=render_text(result).encode("utf-8"),
-            exposed=True,
-        )
-    if "json" in requested_formats:
-        json_payload = json.dumps(render_verbose_json(result), ensure_ascii=True, indent=2)
-        create_or_replace_artifact(
-            job=job,
-            name="transcript.json",
-            kind=JobArtifact.Kind.TRANSCRIPT_JSON,
-            format_name="json",
-            content_type="application/json",
-            payload=json_payload.encode("utf-8"),
-            exposed=True,
-        )
-    if "vtt" in requested_formats:
-        create_or_replace_artifact(
-            job=job,
-            name="transcript.vtt",
-            kind=JobArtifact.Kind.TRANSCRIPT_VTT,
-            format_name="vtt",
-            content_type="text/vtt; charset=utf-8",
-            payload=render_vtt(result).encode("utf-8"),
-            exposed=True,
-        )
-    if "dote" in requested_formats:
-        dote_payload = json.dumps(render_dote(result), ensure_ascii=True, indent=2)
-        create_or_replace_artifact(
-            job=job,
-            name="transcript.dote.json",
-            kind=JobArtifact.Kind.TRANSCRIPT_DOTE,
-            format_name="dote",
-            content_type="application/json",
-            payload=dote_payload.encode("utf-8"),
-            exposed=True,
-        )
-    if "podlove" in requested_formats:
-        podlove_payload = json.dumps(render_podlove(result), ensure_ascii=True, indent=2)
-        create_or_replace_artifact(
-            job=job,
-            name="transcript.podlove.json",
-            kind=JobArtifact.Kind.TRANSCRIPT_PODLOVE,
-            format_name="podlove",
-            content_type="application/json",
-            payload=podlove_payload.encode("utf-8"),
-            exposed=True,
-        )
-    if speakers_artifact is not None:
-        speakers_payload = json.dumps(speakers_artifact, ensure_ascii=True, indent=2)
-        create_or_replace_artifact(
-            job=job,
-            name="transcript.speakers.json",
-            kind=JobArtifact.Kind.TRANSCRIPT_SPEAKERS,
-            format_name="speakers",
-            content_type="application/json",
-            payload=speakers_payload.encode("utf-8"),
+            name=artifact.name,
+            kind=artifact.kind,
+            format_name=artifact.format,
+            content_type=artifact.content_type,
+            payload=payload,
             exposed=True,
         )
 
@@ -1611,7 +1276,7 @@ def persist_synthesis_output_artifacts(*, job: Job, exports: list[ExportedAudio]
         "ogg": JobArtifact.Kind.SPEECH_OGG,
     }
     for exported in exports:
-        create_or_replace_artifact_from_file(
+        replace_artifact(
             job=job,
             name=f"speech.{exported.format_name}",
             kind=kind_map[exported.format_name],
@@ -1623,7 +1288,7 @@ def persist_synthesis_output_artifacts(*, job: Job, exports: list[ExportedAudio]
 
 
 def store_job_input_artifact(*, job: Job, media: DownloadedMedia) -> None:
-    create_or_replace_artifact_from_file(
+    replace_artifact(
         job=job,
         name=media.source_name or "input",
         kind=JobArtifact.Kind.SOURCE,
@@ -1635,7 +1300,7 @@ def store_job_input_artifact(*, job: Job, media: DownloadedMedia) -> None:
 
 
 def store_extracted_audio_artifact(*, job: Job, audio_path: Path) -> None:
-    create_or_replace_artifact_from_file(
+    replace_artifact(
         job=job,
         name="extracted-audio.wav",
         kind=JobArtifact.Kind.EXTRACTED_AUDIO,
@@ -1643,48 +1308,6 @@ def store_extracted_audio_artifact(*, job: Job, audio_path: Path) -> None:
         content_type="audio/wav",
         source_path=audio_path,
         exposed=False,
-    )
-
-
-def create_or_replace_artifact(
-    *,
-    job: Job,
-    name: str,
-    kind: str,
-    format_name: str,
-    content_type: str,
-    payload: bytes,
-    exposed: bool,
-) -> JobArtifact:
-    return replace_artifact(
-        job=job,
-        name=name,
-        kind=kind,
-        format_name=format_name,
-        content_type=content_type,
-        payload=payload,
-        exposed=exposed,
-    )
-
-
-def create_or_replace_artifact_from_file(
-    *,
-    job: Job,
-    name: str,
-    kind: str,
-    format_name: str,
-    content_type: str,
-    source_path: Path,
-    exposed: bool,
-) -> JobArtifact:
-    return replace_artifact(
-        job=job,
-        name=name,
-        kind=kind,
-        format_name=format_name,
-        content_type=content_type,
-        source_path=source_path,
-        exposed=exposed,
     )
 
 

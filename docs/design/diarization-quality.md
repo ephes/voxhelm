@@ -645,7 +645,7 @@ in slice 2 with the unchanged code.
    segments and all summary keys that exist today equal B, and the new
    summary keys report zero counts.
 4. **Contract and plumbing.** `jobs/services.py` (`parse_known_speaker_config`,
-   `known_speaker_config_for_job`), `jobs/remote_worker_cli.py` (claimed
+   validation), `jobs/diarization_run.py` (stored and claimed
    configuration), `jobs/remote_workers.py` (summary allowlist),
    `jobs/fingerprints.py` if the option is part of the fingerprint,
    `specs/known-speaker-diarization.md`, `README.md`, `CHANGELOG.md`, tests.

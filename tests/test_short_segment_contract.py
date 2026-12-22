@@ -2,10 +2,10 @@
 
 import pytest
 
+from jobs.diarization_run import known_speaker_config
 from jobs.models import Job
-from jobs.remote_worker_cli import known_speaker_config_from_claim
 from jobs.remote_workers import sanitize_known_speaker_summary, serialize_claim_diarization
-from jobs.services import known_speaker_config_for_job, parse_known_speaker_config
+from jobs.services import parse_known_speaker_config
 from tests.test_known_speaker import known_speaker_payload
 from tests.test_remote_workers import claim_one, known_speaker_capabilities, submit_remote_job
 from transcriptions.errors import ApiError
@@ -16,8 +16,8 @@ from transcriptions.known_speaker import KnownSpeakerConfig, known_speaker_confi
 def test_threshold_api_storage_and_claim_share_the_same_config(margin):
     parsed = parse_known_speaker_config({"short_segment_margin": margin})
     job = Job(output_data={"diarization": {"known_speaker": parsed}})
-    local = known_speaker_config_for_job(job)
-    remote = known_speaker_config_from_claim(serialize_claim_diarization(job))
+    local = known_speaker_config(job.diarization_option)
+    remote = known_speaker_config(serialize_claim_diarization(job))
     assert local == remote == KnownSpeakerConfig(short_segment_margin=margin)
     assert parsed == {"short_segment_margin": float(margin)}
 
@@ -76,4 +76,4 @@ def test_submission_persists_claims_and_fingerprints_threshold(client, settings)
     claim = claim_one(client, capabilities=known_speaker_capabilities()).json()["job"]
     stored = Job.objects.get(id=claim["id"])
     claimed = claim["output"]["diarization"]
-    assert known_speaker_config_from_claim(claimed) == known_speaker_config_for_job(stored)
+    assert known_speaker_config(claimed) == known_speaker_config(stored.diarization_option)

@@ -15,7 +15,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 
 from jobs import remote_worker_cli as worker_cli
 from jobs.remote_workers import sanitize_remote_result_metadata
-from jobs.services import build_transcription_metadata
+from jobs.services import local_transcript_metadata
 from tests.test_remote_worker_cli import (
     RecordingClient,
     base_claim,
@@ -517,15 +517,11 @@ def test_coverage_metadata_is_empty_without_coverage() -> None:
 
 
 def test_local_job_metadata_records_coverage() -> None:
-    metadata = build_transcription_metadata(
+    metadata = local_transcript_metadata(
         requested_model="auto",
         requested_language="de",
         result=covered_result(),
         processing_seconds=1.0,
-        source_kind="upload",
-        source_name="episode.mp3",
-        source_url="",
-        source_content_type="audio/mpeg",
     )
     assert metadata["media_duration_seconds"] == 12.346
     assert metadata["covered_seconds"] == 10.0

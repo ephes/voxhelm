@@ -1,4 +1,3 @@
-import importlib
 import shutil
 import subprocess
 import wave
@@ -7,8 +6,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from jobs import diarization_run
+from jobs.diarization_run import decode_reference_windows, load_known_speaker_references
 from jobs.media import DownloadedMedia
-from jobs.models import Job
 from transcriptions import known_speaker
 
 
@@ -88,29 +88,14 @@ def test_interval_failure_cleans_tempfiles(tmp_path, monkeypatch, failure):
     assert not outputs[0].parent.exists()
 
 
-def collect(module, diarization, source_media=None):
-    if module.__name__ == "jobs.services":
-        job = Job(output_data={"diarization": diarization})
-        if source_media is None:
-            return module.build_known_speaker_references(job)
-        return module.build_known_speaker_references(job, source_media=source_media)
-    if source_media is None:
-        return module.known_speaker_references_from_claim(diarization)
-    return module.known_speaker_references_from_claim(diarization, source_media=source_media)
-
-
-@pytest.mark.parametrize("module_name", ["jobs.services", "jobs.remote_worker_cli"])
 @pytest.mark.parametrize("reuse_main", [False, True])
-def test_reference_sources_are_job_scoped_snapshots(
-    tmp_path, monkeypatch, settings, module_name, reuse_main
-):
+def test_reference_sources_are_job_scoped_snapshots(tmp_path, monkeypatch, settings, reuse_main):
     settings.VOXHELM_ALLOWED_URL_HOSTS = ["media.example.com"]
-    module = importlib.import_module(module_name)
     url = "https://media.example.com/input.wav"
     other = "https://media.example.com/other.wav"
     caller = tmp_path / "caller.wav"
     caller.write_bytes(b"caller")
-    media = DownloadedMedia(caller, "audio/wav", url) if reuse_main else None
+    fetched = {url: caller} if reuse_main else {}
     downloaded: list[tuple[str, Path]] = []
     decoded = []
 
@@ -124,8 +109,8 @@ def test_reference_sources_are_job_scoped_snapshots(
         decoded.append((path, path.read_bytes(), kwargs))
         return np.zeros(32000, dtype="float32")
 
-    monkeypatch.setattr(module, "download_allowed_media", download)
-    monkeypatch.setattr(module, "decode_mono_16k", decode)
+    monkeypatch.setattr(diarization_run, "download_allowed_media", download)
+    monkeypatch.setattr(diarization_run, "decode_mono_16k", decode)
     diarization = {
         "known_speakers": [
             {
@@ -143,7 +128,7 @@ def test_reference_sources_are_job_scoped_snapshots(
             for n, source in enumerate([url, url, other])
         ]
     }
-    references = collect(module, diarization, media)
+    references = load_known_speaker_references(diarization, fetched=fetched)
     assert len(references) == 3
     assert [entry[0] for entry in downloaded] == ([other] if reuse_main else [url, other])
     assert decoded[0][0] == decoded[1][0]
@@ -156,29 +141,25 @@ def test_reference_sources_are_job_scoped_snapshots(
     assert all(not path.exists() for _, path in downloaded)
     assert caller.read_bytes() == b"caller"
     # A second collection creates a new snapshot, never a global URL cache.
-    collect(module, diarization, media)
+    load_known_speaker_references(diarization, fetched=fetched)
     assert len(downloaded) == (2 if reuse_main else 4)
 
 
-@pytest.mark.parametrize("module_name", ["jobs.services", "jobs.remote_worker_cli"])
-def test_reference_partial_failure_cleans_owned_sources(
-    tmp_path, monkeypatch, settings, module_name
-):
+def test_reference_partial_failure_cleans_owned_sources(tmp_path, monkeypatch, settings):
     settings.VOXHELM_ALLOWED_URL_HOSTS = ["media.example.com"]
-    module = importlib.import_module(module_name)
     path = tmp_path / "owned.wav"
     path.write_bytes(b"media")
     caller = tmp_path / "caller.wav"
     caller.write_bytes(b"caller")
-    borrowed = DownloadedMedia(caller, "audio/wav", "https://media.example.com/caller.wav")
+    fetched = {"https://media.example.com/caller.wav": caller}
     monkeypatch.setattr(
-        module, "download_allowed_media", lambda **kw: DownloadedMedia(path, "audio/wav")
+        diarization_run, "download_allowed_media", lambda **kw: DownloadedMedia(path, "audio/wav")
     )
 
     def decode(*args, **kwargs):
         raise RuntimeError("synthetic decode failure")
 
-    monkeypatch.setattr(module, "decode_mono_16k", decode)
+    monkeypatch.setattr(diarization_run, "decode_mono_16k", decode)
     diarization = {
         "known_speakers": [
             {
@@ -194,21 +175,18 @@ def test_reference_partial_failure_cleans_owned_sources(
         ]
     }
     with pytest.raises(RuntimeError, match="synthetic decode"):
-        collect(module, diarization, borrowed)
+        load_known_speaker_references(diarization, fetched=fetched)
     assert not path.exists()
     assert caller.exists()
 
 
-@pytest.mark.parametrize("module_name", ["jobs.services", "jobs.remote_worker_cli"])
-def test_reused_source_still_checks_allowlist(tmp_path, settings, module_name):
+def test_reused_source_still_checks_allowlist(tmp_path, settings):
     from transcriptions.errors import ApiError
 
     settings.VOXHELM_ALLOWED_URL_HOSTS = []
-    module = importlib.import_module(module_name)
     caller = tmp_path / "caller.wav"
     caller.write_bytes(b"caller")
     url = "https://denied.example/input.wav"
-    media = DownloadedMedia(caller, "audio/wav", url)
     diarization = {
         "known_speakers": [
             {
@@ -219,17 +197,12 @@ def test_reused_source_still_checks_allowlist(tmp_path, settings, module_name):
         ]
     }
     with pytest.raises(ApiError):
-        collect(module, diarization, media)
+        load_known_speaker_references(diarization, fetched={url: caller})
     assert caller.read_bytes() == b"caller"
 
 
-@pytest.mark.parametrize("module_name", ["jobs.services", "jobs.remote_worker_cli"])
 @pytest.mark.parametrize("kind", ["clip_artifact", "source_range"])
-def test_reference_callers_request_frame_ceiling(
-    tmp_path, monkeypatch, settings, module_name, kind
-):
-    module = importlib.import_module(module_name)
-    settings.VOXHELM_ALLOWED_URL_HOSTS = ["media.example.com"]
+def test_reference_callers_request_frame_ceiling(tmp_path, monkeypatch, kind):
     source = tmp_path / "reference.wav"
     source.write_bytes(b"synthetic")
     seen = []
@@ -238,16 +211,8 @@ def test_reference_callers_request_frame_ceiling(
         seen.append(kwargs)
         return np.zeros(16000, dtype="float32")
 
-    monkeypatch.setattr(module, "decode_mono_16k", decode)
-    module.load_reference_windows(
-        {
-            "kind": kind,
-            "audio": {"kind": "url", "url": "https://media.example.com/ref.wav"},
-            "start": 0,
-            "end": 1,
-        },
-        sources={"https://media.example.com/ref.wav": source},
-    )
+    monkeypatch.setattr(diarization_run, "decode_mono_16k", decode)
+    decode_reference_windows({"kind": kind, "start": 0, "end": 1}, source=source)
     assert seen[0]["max_frames"] == known_speaker.REFERENCE_MAX_FRAMES
 
 

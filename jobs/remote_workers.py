@@ -27,6 +27,12 @@ from jobs.artifacts import (
     get_artifact_store_for_identity,
     is_transient_store_error,
 )
+from jobs.diarization_run import (
+    diarization_enabled,
+    diarization_strategy,
+    public_diarization_payload,
+    wants_word_timestamps,
+)
 from jobs.media import validate_allowed_media_url
 from jobs.models import (
     Job,
@@ -42,22 +48,21 @@ from jobs.retention import (
     queue_replaced_intermediate_objects,
 )
 from jobs.services import (
-    DEFAULT_TRANSCRIPTION_OUTPUT_FORMATS,
     isoformat_or_none,
-    job_wants_word_timestamps,
     reconcile_remote_job_state,
     serialize_job,
-    transcription_diarization_enabled,
-    transcription_diarization_payload,
-    transcription_diarization_strategy,
     validate_known_speaker_reference_urls,
 )
 from jobs.staging import delete_staged_media, release_staged_media_claims_for_job
+from jobs.transcript_outputs import (
+    CHAPTER_WINDOWS_ARTIFACT,
+    DEFAULT_TRANSCRIPT_FORMATS,
+    PUBLISHED_ARTIFACTS,
+    TRANSCRIPT_ARTIFACTS,
+    WORDS_ARTIFACT,
+)
 from transcriptions import windows
 from transcriptions.chapter_windows import (
-    CHAPTER_WINDOWS_ARTIFACT_FORMAT,
-    CHAPTER_WINDOWS_ARTIFACT_NAME,
-    CHAPTER_WINDOWS_CONTENT_TYPE,
     expected_chapter_windows_identity,
 )
 from transcriptions.errors import ApiError
@@ -67,9 +72,6 @@ from transcriptions.known_speaker import (
     KnownSpeakerConfig,
 )
 from transcriptions.profiles import (
-    WORDS_ARTIFACT_FORMAT,
-    WORDS_ARTIFACT_NAME,
-    WORDS_CONTENT_TYPE,
     TranscriptionProfile,
     get_transcription_profile,
 )
@@ -82,40 +84,11 @@ from transcriptions.service import (
     resolve_model_name_for_backend,
 )
 
-TRANSCRIPT_ARTIFACTS_BY_FORMAT: dict[str, tuple[str, str]] = {
-    "text": ("transcript.txt", JobArtifact.Kind.TRANSCRIPT_TEXT),
-    "json": ("transcript.json", JobArtifact.Kind.TRANSCRIPT_JSON),
-    "vtt": ("transcript.vtt", JobArtifact.Kind.TRANSCRIPT_VTT),
-    "dote": ("transcript.dote.json", JobArtifact.Kind.TRANSCRIPT_DOTE),
-    "podlove": ("transcript.podlove.json", JobArtifact.Kind.TRANSCRIPT_PODLOVE),
-}
-TRANSCRIPT_CONTENT_TYPES_BY_FORMAT: dict[str, str] = {
-    "text": "text/plain; charset=utf-8",
-    "json": "application/json",
-    "vtt": "text/vtt; charset=utf-8",
-    "dote": "application/json",
-    "podlove": "application/json",
-}
-TRANSCRIPT_FORMATS_BY_KIND: dict[str, str] = {
-    kind: format_name for format_name, (_name, kind) in TRANSCRIPT_ARTIFACTS_BY_FORMAT.items()
-}
-REMOTE_SIDE_ARTIFACT_KINDS: set[str] = {
-    JobArtifact.Kind.SOURCE,
-    JobArtifact.Kind.EXTRACTED_AUDIO,
-    JobArtifact.Kind.TRANSCRIPT_SPEAKERS,
-}
-REMOTE_RESULT_METADATA_KEYS: set[str] = {
-    "backend",
-    "requested_model",
-    "model",
-    "language",
-    "duration_seconds",
-    "processing_seconds",
-    "media_duration_seconds",
-    "covered_seconds",
-    "source_url",
-    "source_name",
-    "source_content_type",
+UNPUBLISHED_ARTIFACT_KINDS: set[str] = {JobArtifact.Kind.SOURCE, JobArtifact.Kind.EXTRACTED_AUDIO}
+SIDECAR_LABELS: dict[str, str] = {
+    JobArtifact.Kind.TRANSCRIPT_SPEAKERS: "Speaker sidecar",
+    JobArtifact.Kind.WORDS: "Words",
+    JobArtifact.Kind.CHAPTER_WINDOWS: "Chapter window",
 }
 REMOTE_RESULT_METADATA_STRING_KEYS: set[str] = {
     "backend",
@@ -185,7 +158,6 @@ KNOWN_SPEAKER_SUMMARY_NUMBER_KEYS: set[str] = {
     "margin_median",
 }
 SUMMARY_STRING_MAX_LENGTH = 256
-SPEAKER_SIDECAR_CONTENT_TYPE = "application/json"
 CLAIM_UPDATE_CANDIDATE_LIMIT = 10
 # Bounded claim scans (see remote_claim_candidates): each scan hydrates and validates
 # at most CLAIM_SCAN_LIMIT queued/expired jobs, and one poll runs at most
@@ -843,9 +815,7 @@ def serialize_claim(claim: RemoteClaim) -> dict[str, Any]:
             "language": job.language or None,
             "input": serialize_claim_input(job),
             "output": {
-                "formats": list(
-                    job.output_data.get("formats", list(DEFAULT_TRANSCRIPTION_OUTPUT_FORMATS))
-                ),
+                "formats": list(job.output_data.get("formats", list(DEFAULT_TRANSCRIPT_FORMATS))),
                 "diarization": serialize_claim_diarization(job),
             },
             "artifact_prefix": leased_artifact_prefix(job),
@@ -906,10 +876,7 @@ def serialize_claim_input(job: Job) -> dict[str, Any]:
 
 
 def serialize_claim_diarization(job: Job) -> dict[str, Any]:
-    raw_diarization = job.output_data.get("diarization")
-    if not isinstance(raw_diarization, dict):
-        return {"enabled": False}
-    payload = dict(raw_diarization)
+    payload = dict(job.diarization_option)
     if payload.get("enabled") is True and "strategy" not in payload:
         payload["strategy"] = ANONYMOUS_STRATEGY
     return payload
@@ -1106,11 +1073,11 @@ def worker_can_run_job(job: Job, capabilities: dict[str, Any]) -> bool:
     if not worker_supports_requested_output_formats(job, capabilities):
         return False
 
-    if not transcription_diarization_enabled(job):
+    if not diarization_enabled(job.diarization_option):
         return True
 
     diarization_capabilities = optional_object(capabilities.get("diarization"), "diarization")
-    if transcription_diarization_strategy(job) != KNOWN_SPEAKER_STRATEGY:
+    if diarization_strategy(job.diarization_option) != KNOWN_SPEAKER_STRATEGY:
         return diarization_capabilities.get("anonymous") is True
 
     if diarization_capabilities.get("known_speaker") is not True:
@@ -1182,7 +1149,7 @@ def remote_stt_targets(job: Job) -> list[ResolvedSttTarget]:
         return targets
     chain = (
         known_speaker_backend_chain(requested_model, language=job.language or None)
-        if (job.backend or "auto") == "auto" and job_wants_word_timestamps(job)
+        if (job.backend or "auto") == "auto" and wants_word_timestamps(job.diarization_option)
         else None
     )
     if chain is None:
@@ -1217,19 +1184,17 @@ def worker_supports_requested_output_formats(job: Job, capabilities: dict[str, A
     advertised_formats = string_set(capabilities.get("output_formats"))
     if not advertised_formats:
         return False
-    raw_formats = job.output_data.get("formats", list(DEFAULT_TRANSCRIPTION_OUTPUT_FORMATS))
+    raw_formats = job.output_data.get("formats", list(DEFAULT_TRANSCRIPT_FORMATS))
     requested_formats = {str(format_name) for format_name in raw_formats}
     return requested_formats.issubset(advertised_formats)
 
 
 def known_speaker_embedding_model(job: Job) -> str:
-    raw_diarization = job.output_data.get("diarization")
-    if isinstance(raw_diarization, dict):
-        raw_config = raw_diarization.get("known_speaker")
-        if isinstance(raw_config, dict):
-            embedding_model = raw_config.get("embedding_model")
-            if isinstance(embedding_model, str) and embedding_model.strip():
-                return embedding_model.strip()
+    raw_config = job.diarization_option.get("known_speaker")
+    if isinstance(raw_config, dict):
+        embedding_model = raw_config.get("embedding_model")
+        if isinstance(embedding_model, str) and embedding_model.strip():
+            return embedding_model.strip()
     return KnownSpeakerConfig().embedding_model
 
 
@@ -1255,13 +1220,10 @@ def validate_remote_artifacts(
     if not any(artifact["kind"] == JobArtifact.Kind.SOURCE for artifact in normalized):
         raise ApiError("Remote completions must include a source artifact.")
 
-    requested_formats = set(
-        job.output_data.get("formats", list(DEFAULT_TRANSCRIPTION_OUTPUT_FORMATS))
-    )
+    requested_formats = set(job.output_data.get("formats", list(DEFAULT_TRANSCRIPT_FORMATS)))
+    kinds = {artifact["kind"] for artifact in normalized}
     transcript_formats = {
-        TRANSCRIPT_FORMATS_BY_KIND[artifact["kind"]]
-        for artifact in normalized
-        if artifact["kind"] in TRANSCRIPT_FORMATS_BY_KIND
+        artifact.format for artifact in TRANSCRIPT_ARTIFACTS.values() if artifact.kind in kinds
     }
     missing_formats = sorted(requested_formats - transcript_formats)
     extra_formats = sorted(transcript_formats - requested_formats)
@@ -1270,23 +1232,19 @@ def validate_remote_artifacts(
     if extra_formats:
         raise ApiError(f"Unexpected transcript artifact format(s): {', '.join(extra_formats)}.")
 
-    has_words = any(artifact["kind"] == JobArtifact.Kind.WORDS for artifact in normalized)
+    has_words = JobArtifact.Kind.WORDS in kinds
     if job.profile and not has_words:
-        raise ApiError(f"Profile jobs must include {WORDS_ARTIFACT_NAME}.")
+        raise ApiError(f"Profile jobs must include {WORDS_ARTIFACT.name}.")
     if has_words and not job.profile:
         raise ApiError("Words artifacts are only allowed for profile jobs.")
-    has_chapter_windows = any(
-        artifact["kind"] == JobArtifact.Kind.CHAPTER_WINDOWS for artifact in normalized
-    )
+    has_chapter_windows = JobArtifact.Kind.CHAPTER_WINDOWS in kinds
     wants_chapter_windows = bool(job.profile and (job.output_data or {}).get("chapter_marks_ms"))
     if wants_chapter_windows and not has_chapter_windows:
-        raise ApiError(f"Jobs with chapter marks must include {CHAPTER_WINDOWS_ARTIFACT_NAME}.")
+        raise ApiError(f"Jobs with chapter marks must include {CHAPTER_WINDOWS_ARTIFACT.name}.")
     if has_chapter_windows and not wants_chapter_windows:
         raise ApiError("Chapter window artifacts are only allowed for jobs with chapter marks.")
-    has_speaker_sidecar = any(
-        artifact["kind"] == JobArtifact.Kind.TRANSCRIPT_SPEAKERS for artifact in normalized
-    )
-    if transcription_diarization_strategy(job) == KNOWN_SPEAKER_STRATEGY:
+    has_speaker_sidecar = JobArtifact.Kind.TRANSCRIPT_SPEAKERS in kinds
+    if diarization_strategy(job.diarization_option) == KNOWN_SPEAKER_STRATEGY:
         if not has_speaker_sidecar:
             raise ApiError("Known-speaker jobs must include transcript.speakers.json.")
     elif has_speaker_sidecar:
@@ -1305,24 +1263,15 @@ def normalize_remote_artifact(*, job: Job, value: object) -> dict[str, Any]:
     if kind not in JobArtifact.Kind.values:
         raise ApiError(f"Unsupported artifact kind '{kind}'.")
     format_name = require_string(artifact.get("format"), "artifacts[].format")
-    expected = TRANSCRIPT_ARTIFACTS_BY_FORMAT.get(format_name)
-    if kind in TRANSCRIPT_FORMATS_BY_KIND:
-        expected_format = TRANSCRIPT_FORMATS_BY_KIND[kind]
-        expected_name, _expected_kind = TRANSCRIPT_ARTIFACTS_BY_FORMAT[expected_format]
-        if format_name != expected_format or name != expected_name:
+    expected = PUBLISHED_ARTIFACTS.get(kind)
+    if expected is not None:
+        if (name, format_name) != (expected.name, expected.format):
+            if kind in SIDECAR_LABELS:
+                raise ApiError(f"{SIDECAR_LABELS[kind]} artifact must be {expected.name}.")
             raise ApiError(f"Artifact {name} does not match its transcript format.")
-    elif kind == JobArtifact.Kind.TRANSCRIPT_SPEAKERS:
-        if name != "transcript.speakers.json" or format_name != "speakers":
-            raise ApiError("Speaker sidecar artifact must be transcript.speakers.json.")
-    elif kind == JobArtifact.Kind.WORDS:
-        if name != WORDS_ARTIFACT_NAME or format_name != WORDS_ARTIFACT_FORMAT:
-            raise ApiError(f"Words artifact must be {WORDS_ARTIFACT_NAME}.")
-    elif kind == JobArtifact.Kind.CHAPTER_WINDOWS:
-        if name != CHAPTER_WINDOWS_ARTIFACT_NAME or format_name != CHAPTER_WINDOWS_ARTIFACT_FORMAT:
-            raise ApiError(f"Chapter window artifact must be {CHAPTER_WINDOWS_ARTIFACT_NAME}.")
-    elif expected is not None:
+    elif format_name in TRANSCRIPT_ARTIFACTS:
         raise ApiError(f"Artifact format '{format_name}' does not match kind '{kind}'.")
-    elif kind not in REMOTE_SIDE_ARTIFACT_KINDS:
+    elif kind not in UNPUBLISHED_ARTIFACT_KINDS:
         raise ApiError(f"Unsupported remote artifact kind '{kind}'.")
 
     storage_backend = require_string(artifact.get("storage_backend"), "artifacts[].storage_backend")
@@ -1333,12 +1282,8 @@ def normalize_remote_artifact(*, job: Job, value: object) -> dict[str, Any]:
     if not storage_key_is_under_attempt_prefix(storage_key, prefix=prefix):
         raise ApiError("Artifact storage_key must be under the claimed attempt prefix.")
     content_type = require_artifact_field(artifact.get("content_type"), "content_type")
-    validate_remote_artifact_content_type(
-        name=name,
-        kind=kind,
-        format_name=format_name,
-        content_type=content_type,
-    )
+    if expected is not None and content_type != expected.content_type:
+        raise ApiError(f"Artifact {name} content_type must be {expected.content_type}.")
     size_bytes = artifact.get("size_bytes")
     if (
         not isinstance(size_bytes, int)
@@ -1349,16 +1294,12 @@ def normalize_remote_artifact(*, job: Job, value: object) -> dict[str, Any]:
     exposed = artifact.get("exposed")
     if not isinstance(exposed, bool):
         raise ApiError("artifacts[].exposed must be a boolean.")
-    if kind in {JobArtifact.Kind.SOURCE, JobArtifact.Kind.EXTRACTED_AUDIO} and exposed:
+    if expected is None and exposed:
         raise ApiError("Source and extracted-audio artifacts must not be exposed.")
-    if kind in TRANSCRIPT_FORMATS_BY_KIND and not exposed:
+    if expected is not None and not exposed:
+        if kind in SIDECAR_LABELS:
+            raise ApiError(f"{SIDECAR_LABELS[kind]} artifact must be exposed to the producer.")
         raise ApiError("Requested transcript artifacts must be exposed.")
-    if kind == JobArtifact.Kind.TRANSCRIPT_SPEAKERS and not exposed:
-        raise ApiError("Speaker sidecar artifact must be exposed to the producer.")
-    if kind == JobArtifact.Kind.WORDS and not exposed:
-        raise ApiError("Words artifact must be exposed to the producer.")
-    if kind == JobArtifact.Kind.CHAPTER_WINDOWS and not exposed:
-        raise ApiError("Chapter window artifact must be exposed to the producer.")
     return {
         "name": name,
         "kind": kind,
@@ -1381,27 +1322,6 @@ def require_artifact_field(value: object, field: str) -> str:
         )
     validate_heartbeat_storage_text(text, f"artifacts[].{field}")
     return text
-
-
-def validate_remote_artifact_content_type(
-    *,
-    name: str,
-    kind: str,
-    format_name: str,
-    content_type: str,
-) -> None:
-    expected_content_type = None
-    if kind in TRANSCRIPT_FORMATS_BY_KIND:
-        expected_content_type = TRANSCRIPT_CONTENT_TYPES_BY_FORMAT[format_name]
-    elif kind == JobArtifact.Kind.TRANSCRIPT_SPEAKERS:
-        expected_content_type = SPEAKER_SIDECAR_CONTENT_TYPE
-    elif kind == JobArtifact.Kind.WORDS:
-        expected_content_type = WORDS_CONTENT_TYPE
-    elif kind == JobArtifact.Kind.CHAPTER_WINDOWS:
-        expected_content_type = CHAPTER_WINDOWS_CONTENT_TYPE
-
-    if expected_content_type is not None and content_type != expected_content_type:
-        raise ApiError(f"Artifact {name} content_type must be {expected_content_type}.")
 
 
 def verify_remote_artifact_objects(
@@ -1460,10 +1380,10 @@ def normalize_remote_result_metadata(
         metadata.update(stored_remote_source_metadata(job))
     else:
         metadata.update(remote_source_metadata(job))
-    if transcription_diarization_enabled(job):
-        sanitized_diarization = transcription_diarization_payload(job)
+    if diarization_enabled(job.diarization_option):
+        sanitized_diarization = public_diarization_payload(job.diarization_option)
         raw_diarization = result_metadata.get("diarization")
-        if transcription_diarization_strategy(job) == KNOWN_SPEAKER_STRATEGY:
+        if diarization_strategy(job.diarization_option) == KNOWN_SPEAKER_STRATEGY:
             if not isinstance(raw_diarization, dict) or not isinstance(
                 raw_diarization.get("known_speaker_summary"),
                 dict,
@@ -1750,10 +1670,7 @@ def sanitize_raw_diarization_labels(
 
 
 def configured_known_speaker_names(job: Job) -> set[str]:
-    raw_diarization = job.output_data.get("diarization")
-    if not isinstance(raw_diarization, dict):
-        return set()
-    raw_speakers = raw_diarization.get("known_speakers")
+    raw_speakers = job.diarization_option.get("known_speakers")
     if not isinstance(raw_speakers, list):
         return set()
     return {

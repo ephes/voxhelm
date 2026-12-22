@@ -2,19 +2,25 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import numpy
 import pytest
 
+from jobs.diarization_run import (
+    collect_anonymous_turns,
+    known_speaker_config,
+    wants_word_timestamps,
+)
 from jobs.models import Job
-from jobs.remote_worker_cli import claim_wants_word_timestamps, known_speaker_config_from_claim
+from jobs.remote_worker_cli import claim_diarization
 from jobs.remote_workers import (
     KNOWN_SPEAKER_SUMMARY_INTEGER_KEYS,
     KNOWN_SPEAKER_SUMMARY_NUMBER_KEYS,
     KNOWN_SPEAKER_SUMMARY_STRING_KEYS,
 )
-from jobs.services import job_wants_word_timestamps, parse_diarization_option
+from jobs.services import parse_diarization_option
 from transcriptions import known_speaker
 from transcriptions.diarization import SpeakerTurn
 from transcriptions.errors import ApiError
@@ -878,7 +884,7 @@ def test_known_speaker_config_from_mapping_uses_defaults_and_overrides() -> None
 
 
 def test_remote_claim_config_carries_mixed_window_options() -> None:
-    config = known_speaker_config_from_claim(
+    config = known_speaker_config(
         {
             "known_speaker": {
                 "mixed_window_duration": 0,
@@ -891,7 +897,7 @@ def test_remote_claim_config_carries_mixed_window_options() -> None:
     assert config.mixed_window_duration == 0.0
     assert config.mixed_window_margin == 0.3
     assert config.mixed_window_hop == KnownSpeakerConfig().mixed_window_hop
-    assert known_speaker_config_from_claim({}) == KnownSpeakerConfig()
+    assert known_speaker_config({}) == KnownSpeakerConfig()
 
 
 def test_remote_summary_allowlist_covers_every_local_summary_key() -> None:
@@ -1643,26 +1649,30 @@ def known_speaker_claim(**known_speaker) -> dict:
 
 
 def test_known_speaker_claims_ask_for_word_timestamps() -> None:
-    assert claim_wants_word_timestamps(known_speaker_claim()) is True
-    assert claim_wants_word_timestamps(known_speaker_claim(resegment_hop=0)) is False
-    assert claim_wants_word_timestamps(known_speaker_claim(mixed_window_duration=0)) is False
-    assert claim_wants_word_timestamps({"output": {"diarization": {"enabled": True}}}) is False
-    assert claim_wants_word_timestamps({}) is False
+    def wanted(claim: dict[str, Any]) -> bool:
+        return wants_word_timestamps(claim_diarization(claim))
+
+    assert wanted(known_speaker_claim()) is True
+    assert wanted(known_speaker_claim(resegment_hop=0)) is False
+    assert wanted(known_speaker_claim(mixed_window_duration=0)) is False
+    assert wanted({"output": {"diarization": {"enabled": True}}}) is False
+    assert wanted({}) is False
     disabled = known_speaker_claim()
     disabled["output"]["diarization"]["enabled"] = False
-    assert claim_wants_word_timestamps(disabled) is False
+    assert wanted(disabled) is False
 
 
 def test_known_speaker_jobs_ask_for_word_timestamps() -> None:
-    def job(diarization: object) -> Job:
-        return Job(output_data={"diarization": diarization})
+    def wanted(diarization: object) -> bool:
+        job = Job(output_data={"diarization": diarization})
+        return wants_word_timestamps(job.diarization_option)
 
     known = {"enabled": True, "strategy": KNOWN_SPEAKER_STRATEGY}
-    assert job_wants_word_timestamps(job(known)) is True
-    assert job_wants_word_timestamps(job({**known, "known_speaker": {"resegment_hop": 0}})) is False
-    assert job_wants_word_timestamps(job({**known, "enabled": False})) is False
-    assert job_wants_word_timestamps(job({"enabled": True})) is False
-    assert job_wants_word_timestamps(job(None)) is False
+    assert wanted(known) is True
+    assert wanted({**known, "known_speaker": {"resegment_hop": 0}}) is False
+    assert wanted({**known, "enabled": False}) is False
+    assert wanted({"enabled": True}) is False
+    assert wanted(None) is False
 
 
 def test_parse_known_speaker_config_validates_the_resegment_hop() -> None:
@@ -1984,28 +1994,14 @@ def test_diarization_options_require_enabled_true() -> None:
         )
 
 
-@pytest.mark.parametrize("path", ["remote worker", "local job"])
-def test_known_speaker_jobs_survive_a_torch_error_in_the_extra_diarization(
-    monkeypatch, caplog, path
-):
-    from jobs import remote_worker_cli, services
+def test_known_speaker_jobs_survive_a_torch_error_in_the_extra_diarization(monkeypatch, caplog):
     from lane_scheduler import InferenceCancelled
 
-    def collect():
-        if path == "remote worker":
-            return remote_worker_cli.collect_anonymous_diarization_turns(
-                diarization={}, audio_path=Path("synthetic.mp3")
-            )
-        return services.collect_anonymous_diarization_turns(
-            Job(output_data={}), Path("synthetic.mp3")
-        )
-
-    module = remote_worker_cli if path == "remote worker" else services
     diarize = Mock(side_effect=RuntimeError("MPS backend out of memory"))
-    monkeypatch.setattr(module, "diarize_audio", diarize)
-    assert collect() == []
+    monkeypatch.setattr("jobs.diarization_run.diarize_audio", diarize)
+    assert collect_anonymous_turns({}, Path("synthetic.mp3")) == []
     assert "Anonymous diarization failed (RuntimeError)" in caplog.text
 
     diarize.side_effect = InferenceCancelled("cancelled")
     with pytest.raises(InferenceCancelled):
-        collect()
+        collect_anonymous_turns({}, Path("synthetic.mp3"))

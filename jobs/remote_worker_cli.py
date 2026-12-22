@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import IntEnum
 from http import HTTPStatus
 from pathlib import Path
@@ -26,6 +26,12 @@ import httpx
 from django.conf import settings
 
 from jobs.artifacts import get_artifact_store_for_identity
+from jobs.diarization_run import (
+    diarization_enabled,
+    diarization_strategy,
+    run_diarization,
+    wants_word_timestamps,
+)
 from jobs.media import (
     DownloadedMedia,
     detect_media_suffix,
@@ -33,43 +39,23 @@ from jobs.media import (
     extract_audio_from_video,
     is_video_path,
     reserve_temp_media_path,
-    validate_allowed_media_url,
 )
-from lane_scheduler import LANE_NON_INTERACTIVE, InferenceCancelled, admit_local_inference
-from transcriptions import formats as transcript_formats
+from jobs.transcript_outputs import (
+    DEFAULT_TRANSCRIPT_FORMATS,
+    TRANSCRIPT_FORMATS,
+    render_outputs,
+    transcript_metadata,
+)
+from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
 from transcriptions.chapter_windows import (
-    CHAPTER_WINDOWS_ARTIFACT_FORMAT,
-    CHAPTER_WINDOWS_ARTIFACT_NAME,
-    CHAPTER_WINDOWS_CONTENT_TYPE,
     ChapterMarkError,
     parse_chapter_marks,
 )
-from transcriptions.coverage import coverage_metadata
-from transcriptions.diarization import (
-    DiarizationParams,
-    apply_speaker_labels,
-    diarize_audio,
-)
 from transcriptions.known_speaker import (
-    ANONYMOUS_STRATEGY,
     KNOWN_SPEAKER_STRATEGY,
-    REFERENCE_MAX_FRAMES,
-    SAMPLE_RATE,
     KnownSpeakerConfig,
-    ReferenceAudio,
-    build_speakers_artifact,
-    decode_mono_16k,
-    extract_reference_windows,
-    get_known_speaker_backend,
-    known_speaker_config_from_mapping,
-    resegmentation_enabled,
-    run_known_speaker_postprocess,
-    speaker_models_released,
 )
 from transcriptions.profiles import (
-    WORDS_ARTIFACT_FORMAT,
-    WORDS_ARTIFACT_NAME,
-    WORDS_CONTENT_TYPE,
     ProfileTranscription,
     available_profile_names,
     get_transcription_profile,
@@ -94,15 +80,6 @@ from transcriptions.service import (
 
 LOGGER = logging.getLogger("voxhelm.remote_worker")
 
-TRANSCRIPT_ARTIFACTS_BY_FORMAT: dict[str, tuple[str, str, str]] = {
-    "text": ("transcript.txt", "transcript_text", "text/plain; charset=utf-8"),
-    "json": ("transcript.json", "transcript_json", "application/json"),
-    "vtt": ("transcript.vtt", "transcript_vtt", "text/vtt; charset=utf-8"),
-    "dote": ("transcript.dote.json", "transcript_dote", "application/json"),
-    "podlove": ("transcript.podlove.json", "transcript_podlove", "application/json"),
-}
-SPEAKER_SIDECAR_NAME = "transcript.speakers.json"
-SPEAKER_SIDECAR_CONTENT_TYPE = "application/json"
 DEFAULT_POLL_SECONDS = 5
 DEFAULT_HTTP_TIMEOUT_SECONDS = 60
 MAX_CONTROL_RESPONSE_BYTES = 1024 * 1024
@@ -551,96 +528,37 @@ def process_claim(
             else:
                 result = transcribe_claim_audio(claim=claim, audio_path=audio_path)
 
-            speakers_artifact_payload: dict[str, Any] | None = None
+            speakers: dict[str, Any] | None = None
             diarization = claim_diarization(claim)
-            if diarization.get("enabled") is True:
-                # Not resident between jobs: torch's MPS cache grew with every
-                # diarized job (see release_speaker_models).
-                with speaker_models_released():
-                    strategy = str(diarization.get("strategy") or ANONYMOUS_STRATEGY)
-                    if strategy == KNOWN_SPEAKER_STRATEGY:
-                        heartbeater.update(phase="known_speaker_diarization")
-                        result, speakers_artifact_payload = run_known_speaker_for_claim(
-                            cancel_event=heartbeater.cancel_event,
-                            diarization=diarization,
-                            audio_path=audio_path,
-                            result=result,
-                            source_media=replace(
-                                media,
-                                source_url=str(
-                                    claim.get("input", {}).get("url") or media.source_url
-                                ),
-                            ),
-                        )
-                    elif strategy == ANONYMOUS_STRATEGY:
-                        heartbeater.update(phase="diarization")
-                        result = run_anonymous_diarization_for_claim(
-                            diarization=diarization,
-                            audio_path=audio_path,
-                            result=result,
-                        )
-                    else:
-                        raise WorkerError(f"Unsupported diarization strategy '{strategy}'.")
+            if diarization_enabled(diarization):
+                known_speaker = diarization_strategy(diarization) == KNOWN_SPEAKER_STRATEGY
+                heartbeater.update(
+                    phase="known_speaker_diarization" if known_speaker else "diarization"
+                )
+                result, speakers = run_diarization(
+                    diarization,
+                    audio_path=audio_path,
+                    result=result,
+                    fetched=(
+                        {str(claim["input"]["url"]).strip(): media.path}
+                        if media.source_kind == "url"
+                        else {}
+                    ),
+                    cancel_event=heartbeater.cancel_event,
+                )
 
             heartbeater.update(phase="render_artifacts")
             artifacts.extend(
-                upload_transcript_artifacts(
+                upload_transcript_outputs(
                     store=store,
                     artifact_prefix=artifact_prefix,
                     formats=formats,
                     result=result,
+                    speakers=speakers,
+                    profile_run=profile_run,
                     check_ownership=heartbeater.check_ownership,
                 )
             )
-            if profile_run is not None:
-                heartbeater.check_ownership()
-                artifacts.append(
-                    upload_bytes_artifact(
-                        store=store,
-                        artifact_prefix=artifact_prefix,
-                        data=json.dumps(
-                            profile_run.words_document(),
-                            ensure_ascii=False,
-                            separators=(",", ":"),
-                        ).encode("utf-8"),
-                        name=WORDS_ARTIFACT_NAME,
-                        kind="words",
-                        format_name=WORDS_ARTIFACT_FORMAT,
-                        content_type=WORDS_CONTENT_TYPE,
-                        exposed=True,
-                    )
-                )
-                chapter_document = profile_run.chapter_windows_document()
-                if chapter_document is not None:
-                    heartbeater.check_ownership()
-                    artifacts.append(
-                        upload_bytes_artifact(
-                            store=store,
-                            artifact_prefix=artifact_prefix,
-                            data=json.dumps(
-                                chapter_document, ensure_ascii=False, separators=(",", ":")
-                            ).encode("utf-8"),
-                            name=CHAPTER_WINDOWS_ARTIFACT_NAME,
-                            kind="chapter_windows",
-                            format_name=CHAPTER_WINDOWS_ARTIFACT_FORMAT,
-                            content_type=CHAPTER_WINDOWS_CONTENT_TYPE,
-                            exposed=True,
-                        )
-                    )
-            if speakers_artifact_payload is not None:
-                heartbeater.check_ownership()
-                artifacts.append(
-                    upload_bytes_artifact(
-                        store=store,
-                        artifact_prefix=artifact_prefix,
-                        data=json_bytes(speakers_artifact_payload),
-                        name=SPEAKER_SIDECAR_NAME,
-                        kind="transcript_speakers",
-                        format_name="speakers",
-                        content_type=SPEAKER_SIDECAR_CONTENT_TYPE,
-                        exposed=True,
-                    )
-                )
 
             heartbeater.update(phase="complete")
             client.complete_job(
@@ -652,13 +570,8 @@ def process_claim(
                     media=media,
                     result=result,
                     processing_seconds=round(monotonic() - started, 3),
-                    speakers_artifact=speakers_artifact_payload,
-                    profile_identity=profile_run.identity if profile_run is not None else None,
-                    chapter_windows=(
-                        profile_run.chapter_windows.metadata_record()
-                        if profile_run is not None and profile_run.chapter_windows is not None
-                        else None
-                    ),
+                    speakers=speakers,
+                    profile_run=profile_run,
                 ),
                 artifacts=artifacts,
             )
@@ -791,7 +704,7 @@ def transcribe_claim_audio(*, claim: dict[str, Any], audio_path: Path) -> Transc
         *claim_fallback_targets(claim),
     ]
     language = optional_string(claim.get("language"))
-    word_timestamps = claim_wants_word_timestamps(claim)
+    word_timestamps = wants_word_timestamps(claim_diarization(claim))
     unavailable_errors: list[str] = []
     result: TranscriptionResult | None = None
     # The STT child shares the GPU with other inference on this host, so it is
@@ -887,192 +800,44 @@ def claim_fallback_targets(claim: dict[str, Any]) -> list[tuple[str, str]]:
     return targets
 
 
-def claim_wants_word_timestamps(claim: dict[str, Any]) -> bool:
-    """Known-speaker jobs re-cut segments at speaker changes, which needs words."""
-    diarization = claim_diarization(claim)
-    return (
-        diarization.get("enabled") is True
-        and diarization.get("strategy") == KNOWN_SPEAKER_STRATEGY
-        and resegmentation_enabled(known_speaker_config_from_claim(diarization))
-    )
-
-
-def run_anonymous_diarization_for_claim(
-    *,
-    diarization: dict[str, Any],
-    audio_path: Path,
-    result: TranscriptionResult,
-) -> TranscriptionResult:
-    turns = diarize_audio(audio_path, diarization_params(diarization))
-    return apply_speaker_labels(result, turns)
-
-
-def run_known_speaker_for_claim(
-    *,
-    diarization: dict[str, Any],
-    audio_path: Path,
-    result: TranscriptionResult,
-    source_media: DownloadedMedia | None = None,
-    cancel_event: threading.Event | None = None,
-) -> tuple[TranscriptionResult, dict[str, Any]]:
-    config = known_speaker_config_from_claim(diarization)
-    references = known_speaker_references_from_claim(diarization, source_media=source_media)
-    backend = get_known_speaker_backend(config.embedding_model)
-    job_audio_samples = decode_mono_16k(audio_path)
-    raw_turns = collect_anonymous_diarization_turns(diarization=diarization, audio_path=audio_path)
-    outcome = run_known_speaker_postprocess(
-        result,
-        references=references,
-        job_audio_samples=job_audio_samples,
-        raw_turns=raw_turns,
-        config=config,
-        backend=backend,
-        cancel_event=cancel_event,
-    )
-    return outcome.result, build_speakers_artifact(outcome)
-
-
-def collect_anonymous_diarization_turns(
-    *,
-    diarization: dict[str, Any],
-    audio_path: Path,
-) -> list[Any]:
-    try:
-        return diarize_audio(audio_path, diarization_params(diarization))
-    except InferenceCancelled:
-        raise
-    except Exception as exc:  # noqa: BLE001 - pyannote and torch raise plain RuntimeErrors
-        # Only a fallback/debug signal: the known-speaker result does not need it.
-        LOGGER.warning(
-            "Anonymous diarization failed (%s); continuing the known-speaker job without it.",
-            type(exc).__name__,
-        )
-        return []
-
-
-def known_speaker_references_from_claim(
-    diarization: dict[str, Any], *, source_media: DownloadedMedia | None = None
-) -> list[ReferenceAudio]:
-    known_speakers = diarization.get("known_speakers")
-    if not isinstance(known_speakers, list):
-        return []
-    references: list[ReferenceAudio] = []
-    sources: dict[str, Path] = {}
-    if source_media is not None and source_media.source_kind == "url":
-        sources[source_media.source_url] = source_media.path
-    borrowed = set(sources.values())
-    try:
-        for speaker in known_speakers:
-            if not isinstance(speaker, dict):
-                continue
-            speaker_id = require_string(speaker.get("id"), "diarization.known_speakers[].id")
-            name = require_string(speaker.get("name"), "diarization.known_speakers[].name")
-            raw_references = speaker.get("references")
-            if not isinstance(raw_references, list):
-                continue
-            for raw_reference in raw_references:
-                if not isinstance(raw_reference, dict):
-                    continue
-                windows = load_reference_windows(raw_reference, sources=sources)
-                if windows:
-                    references.append(
-                        ReferenceAudio(speaker_id=speaker_id, name=name, windows=windows)
-                    )
-
-        return references
-    finally:
-        for path in set(sources.values()) - borrowed:
-            path.unlink(missing_ok=True)
-
-
-def load_reference_windows(
-    reference: dict[str, Any], *, sources: dict[str, Path] | None = None
-) -> list[Any]:
-    audio = reference.get("audio")
-    if not isinstance(audio, dict) or audio.get("kind") != "url":
-        raise WorkerError("Remote known-speaker references must use URL audio.")
-    source_url = require_string(audio.get("url"), "reference.audio.url")
-    # Apply the public URL policy even when reusing the already fetched input.
-    validate_allowed_media_url(source_url)
-    shared = sources is not None
-    sources = sources if sources is not None else {}
-    if source_url not in sources:
-        sources[source_url] = download_allowed_media(source_url=source_url).path
-    try:
-        if reference.get("kind") == "source_range":
-            samples = decode_mono_16k(
-                sources[source_url],
-                start=float(reference["start"]),
-                end=float(reference["end"]),
-                max_frames=REFERENCE_MAX_FRAMES,
-            )
-        else:
-            samples = decode_mono_16k(sources[source_url], max_frames=REFERENCE_MAX_FRAMES)
-        return extract_reference_windows(samples, SAMPLE_RATE)
-    finally:
-        if not shared:
-            sources[source_url].unlink(missing_ok=True)
-
-
-def known_speaker_config_from_claim(diarization: dict[str, Any]) -> KnownSpeakerConfig:
-    raw_config = diarization.get("known_speaker")
-    config_data = raw_config if isinstance(raw_config, dict) else {}
-    return known_speaker_config_from_mapping(config_data)
-
-
-def diarization_params(diarization: dict[str, Any]) -> DiarizationParams:
-    return DiarizationParams(
-        num_speakers=positive_int_or_none(diarization.get("num_speakers")),
-        min_speakers=positive_int_or_none(diarization.get("min_speakers")),
-        max_speakers=positive_int_or_none(diarization.get("max_speakers")),
-    )
-
-
-def upload_transcript_artifacts(
+def upload_transcript_outputs(
     *,
     store: Any,
     artifact_prefix: str,
     formats: list[str],
     result: TranscriptionResult,
+    speakers: dict[str, Any] | None = None,
+    profile_run: ProfileTranscription | None = None,
     check_ownership: Callable[[], None] = lambda: None,
 ) -> list[dict[str, Any]]:
-    transcript_formats.validate_timestamps(result)
-    artifacts: list[dict[str, Any]] = []
-    for output_format in formats:
+    entries: list[dict[str, Any]] = []
+    outputs = render_outputs(
+        result,
+        output_formats=formats,
+        encode_json=json_bytes,
+        speakers=speakers,
+        profile_run=profile_run,
+    )
+    while True:
+        # Before the next rendering, which happens in next(), and before its upload.
         check_ownership()
-        try:
-            name, kind, content_type = TRANSCRIPT_ARTIFACTS_BY_FORMAT[output_format]
-        except KeyError as exc:
-            raise WorkerError(f"Unsupported transcript output format '{output_format}'.") from exc
-        data = render_transcript_artifact(output_format, result)
+        output = next(outputs, None)
+        if output is None:
+            return entries
+        artifact, data = output
         check_ownership()
-        artifacts.append(
+        entries.append(
             upload_bytes_artifact(
                 store=store,
                 artifact_prefix=artifact_prefix,
                 data=data,
-                name=name,
-                kind=kind,
-                format_name=output_format,
-                content_type=content_type,
+                name=artifact.name,
+                kind=artifact.kind,
+                format_name=artifact.format,
+                content_type=artifact.content_type,
                 exposed=True,
             )
         )
-    return artifacts
-
-
-def render_transcript_artifact(output_format: str, result: TranscriptionResult) -> bytes:
-    if output_format == "text":
-        return transcript_formats.render_text(result).encode("utf-8")
-    if output_format == "json":
-        return json_bytes(transcript_formats.render_verbose_json(result))
-    if output_format == "vtt":
-        return transcript_formats.render_vtt(result).encode("utf-8")
-    if output_format == "dote":
-        return json_bytes(transcript_formats.render_dote(result))
-    if output_format == "podlove":
-        return json_bytes(transcript_formats.render_podlove(result))
-    raise WorkerError(f"Unsupported transcript output format '{output_format}'.")
 
 
 def upload_file_artifact(
@@ -1148,30 +913,23 @@ def build_result_metadata(
     media: DownloadedMedia,
     result: TranscriptionResult,
     processing_seconds: float,
-    speakers_artifact: dict[str, Any] | None,
-    profile_identity: dict[str, Any] | None = None,
-    chapter_windows: dict[str, Any] | None = None,
+    speakers: dict[str, Any] | None = None,
+    profile_run: ProfileTranscription | None = None,
 ) -> dict[str, Any]:
-    duration_seconds = max((segment.end for segment in result.segments), default=0.0)
-    metadata: dict[str, Any] = {
-        "backend": result.backend_name or claim.get("backend") or "",
-        "requested_model": claim.get("requested_model") or "auto",
-        "model": result.model_name or claim.get("model") or "",
-        "language": result.language or claim.get("language") or "",
-        "duration_seconds": duration_seconds,
-        "processing_seconds": processing_seconds,
+    metadata = transcript_metadata(
+        result,
+        requested_model=claim.get("requested_model") or "auto",
+        backend=claim.get("backend") or "",
+        model=claim.get("model") or "",
+        language=claim.get("language") or "",
+        processing_seconds=processing_seconds,
+        profile_run=profile_run,
+    ) | {
         "source_name": media.source_name,
         "source_content_type": media.content_type,
-        **coverage_metadata(result.coverage),
     }
-    if speakers_artifact is not None:
-        metadata["diarization"] = {
-            "known_speaker_summary": speakers_artifact.get("summary", {}),
-        }
-    if profile_identity is not None:
-        metadata["profile"] = profile_identity
-    if chapter_windows is not None:
-        metadata["chapter_windows"] = chapter_windows
+    if speakers is not None:
+        metadata["diarization"] = {"known_speaker_summary": speakers["summary"]}
     return metadata
 
 
@@ -1375,13 +1133,13 @@ def claim_artifact_store_identity(claim: dict[str, Any]) -> dict[str, Any] | Non
 def claim_output_formats(claim: dict[str, Any]) -> list[str]:
     output = claim.get("output")
     if not isinstance(output, dict):
-        return ["text", "json"]
+        return list(DEFAULT_TRANSCRIPT_FORMATS)
     formats = output.get("formats")
     if not isinstance(formats, list):
-        return ["text", "json"]
+        return list(DEFAULT_TRANSCRIPT_FORMATS)
     output_formats = [str(output_format) for output_format in formats]
     for output_format in output_formats:
-        if output_format not in TRANSCRIPT_ARTIFACTS_BY_FORMAT:
+        if output_format not in TRANSCRIPT_FORMATS:
             raise WorkerError(f"Unsupported transcript output format '{output_format}'.")
     return output_formats
 
@@ -1419,12 +1177,6 @@ def cleanup_temp_paths(paths: Sequence[Path]) -> None:
             path.unlink(missing_ok=True)
         except OSError:
             LOGGER.warning("could not remove temporary file path=%s", path)
-
-
-def positive_int_or_none(value: object) -> int | None:
-    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-        return value
-    return None
 
 
 def require_string(value: object, field_name: str) -> str:

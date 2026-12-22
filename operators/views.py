@@ -29,7 +29,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from jobs.downloads import artifact_response
 from jobs.models import Job, JobArtifact
 from jobs.services import (
-    OPERATOR_TRANSCRIPTION_OUTPUT_FORMATS,
+    TRANSCRIPT_FORMATS,
     create_job_from_payload_for_actor,
     create_operator_sync_transcription,
 )
@@ -255,7 +255,7 @@ def handle_submission(*, request: HttpRequest, form: TranscriptSubmissionForm) -
                 "model": "auto",
                 "language": language,
                 "input": {"kind": "url", "url": source_url},
-                "output": {"formats": list(OPERATOR_TRANSCRIPTION_OUTPUT_FORMATS)},
+                "output": {"formats": list(TRANSCRIPT_FORMATS)},
                 "context": {"submission_type": "video_url"},
                 "task_ref": "",
             },
@@ -297,7 +297,7 @@ def build_download_links(job: Job | None) -> list[dict[str, str]]:
     if job is None or job.state != Job.State.SUCCEEDED:
         return []
     artifacts_by_format: dict[str, list[JobArtifact]] = {
-        format_name: [] for format_name in OPERATOR_TRANSCRIPTION_OUTPUT_FORMATS
+        format_name: [] for format_name in TRANSCRIPT_FORMATS
     }
     for artifact in job.artifacts.filter(exposed=True, format__in=artifacts_by_format).order_by(
         "name"

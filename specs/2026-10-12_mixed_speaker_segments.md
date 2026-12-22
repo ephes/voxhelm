@@ -47,8 +47,8 @@ segments.
 - `extract_pyannote_annotation` prefers `speaker_diarization` over
   `exclusive_speaker_diarization`, so raw turns can overlap, and stretches
   without any turn exist.
-- Raw turns are not persisted by either execution path (`jobs/services.py`,
-  `jobs/remote_worker_cli.py`); only the per-segment label reaches the sidecar.
+- Raw turns are not persisted by either execution path
+  (`jobs/diarization_run.py`); only the per-segment label reaches the sidecar.
 - `transcriptions/known_speaker.py::classify_segments` embeds the audio of the
   whole segment once and classifies that single embedding. `is_confident`
   looks only at duration, top similarity and margin. Whether the raw pyannote

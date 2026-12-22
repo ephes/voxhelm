@@ -475,7 +475,7 @@ def test_worker_records_the_backend_that_actually_ran(monkeypatch) -> None:
     media = type("Media", (), {"source_name": "a.wav", "content_type": "audio/wav"})()
 
     metadata = worker_cli.build_result_metadata(
-        claim=claim, media=media, result=result, processing_seconds=1.0, speakers_artifact=None
+        claim=claim, media=media, result=result, processing_seconds=1.0
     )
 
     assert metadata["backend"] == "whispercpp"

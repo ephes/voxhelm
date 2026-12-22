@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from jobs import remote_worker_cli as worker_cli
+from jobs import transcript_outputs
 from jobs.artifacts import current_artifact_store_identity, get_artifact_store
 from jobs.media import DownloadedMedia
 from transcriptions.service import TranscriptionResult, TranscriptionSegment
@@ -298,19 +299,17 @@ def test_process_claim_uploads_known_speaker_sidecar(
     install_fake_download(monkeypatch, tmp_path)
     monkeypatch.setattr(worker_cli, "build_backend_service", lambda **_: FakeSttService())
 
-    def fake_known_speaker_for_claim(
-        *,
+    def fake_run_known_speaker(
         diarization: dict[str, Any],
+        *,
         audio_path: Path,
         result: TranscriptionResult,
-        source_media: DownloadedMedia | None = None,
+        fetched: dict[str, Path],
         cancel_event: Any = None,
     ) -> tuple[TranscriptionResult, dict[str, Any]]:
         assert cancel_event is not None
         assert not cancel_event.is_set()
-        assert source_media is not None
-        assert source_media.path == audio_path
-        assert source_media.source_url == "https://media.example.com/episode.mp3"
+        assert fetched == {"https://media.example.com/episode.mp3": audio_path}
         assert diarization["strategy"] == "pyannote_known_speaker"
         return result, {
             "version": 1,
@@ -325,7 +324,7 @@ def test_process_claim_uploads_known_speaker_sidecar(
             "segments": [],
         }
 
-    monkeypatch.setattr(worker_cli, "run_known_speaker_for_claim", fake_known_speaker_for_claim)
+    monkeypatch.setattr("jobs.diarization_run._run_known_speaker", fake_run_known_speaker)
     releases: list[bool] = []
     monkeypatch.setattr(
         "transcriptions.known_speaker.release_speaker_models", lambda: releases.append(True)
@@ -741,7 +740,9 @@ def test_heartbeater_exit_cancels_active_http(monkeypatch, body_error):
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 409, 503])
-@pytest.mark.parametrize("loss_phase", ["transcribe", "during_inference", "during_render"])
+@pytest.mark.parametrize(
+    "loss_phase", ["transcribe", "during_inference", "during_render", "during_upload"]
+)
 def test_claim_stops_after_lease_loss(monkeypatch, settings, tmp_path, status, loss_phase):
     configure_filesystem_store(settings, tmp_path / "artifacts")
     install_fake_download(monkeypatch, tmp_path)
@@ -774,21 +775,25 @@ def test_claim_stops_after_lease_loss(monkeypatch, settings, tmp_path, status, l
     monkeypatch.setattr(worker_cli.LeaseHeartbeater, "__enter__", enter)
     monkeypatch.setattr(client, "heartbeat_job", beat)
     monkeypatch.setattr(worker_cli, "transcribe_claim_audio", infer)
-    original_render = worker_cli.render_transcript_artifact
+    original_render = transcript_outputs.render_transcript
 
-    def render(output_format, result):
+    def render(output_format, result, **kwargs):
         rendered.append(output_format)
         if loss_phase == "during_render":
             revoked.set()
             active[0]._beat_once()
-        return original_render(output_format, result)
+        return original_render(output_format, result, **kwargs)
 
-    monkeypatch.setattr(worker_cli, "render_transcript_artifact", render)
+    monkeypatch.setattr(transcript_outputs, "render_transcript", render)
     original_upload = worker_cli.upload_bytes_artifact
 
     def upload(**kwargs):
-        uploaded.append(True)
-        return original_upload(**kwargs)
+        uploaded.append(kwargs["name"])
+        entry = original_upload(**kwargs)
+        if loss_phase == "during_upload":
+            revoked.set()
+            active[0]._beat_once()
+        return entry
 
     monkeypatch.setattr(worker_cli, "upload_bytes_artifact", upload)
     if status == 503:
@@ -799,8 +804,8 @@ def test_claim_stops_after_lease_loss(monkeypatch, settings, tmp_path, status, l
         with pytest.raises(worker_cli.WorkerError, match="revoked"):
             worker_cli.process_claim(base_claim(), config=client.config, client=client)
         assert bool(inferred) == (loss_phase != "transcribe")
-        assert rendered == (["text"] if loss_phase == "during_render" else [])
-        assert not uploaded
+        assert rendered == (["text"] if loss_phase in {"during_render", "during_upload"} else [])
+        assert uploaded == (["transcript.txt"] if loss_phase == "during_upload" else [])
         assert client.completed is None
 
 

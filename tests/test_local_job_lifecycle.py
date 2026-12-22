@@ -316,8 +316,8 @@ def publish(job, payload=b"OLD", source_path=None):
         exposed=True,
     )
     if source_path is not None:
-        return services.create_or_replace_artifact_from_file(**kwargs, source_path=source_path)
-    return services.create_or_replace_artifact(**kwargs, payload=payload)
+        return services.replace_artifact(**kwargs, source_path=source_path)
+    return services.replace_artifact(**kwargs, payload=payload)
 
 
 @pytest.mark.django_db(transaction=True)
