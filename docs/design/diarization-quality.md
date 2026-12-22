@@ -59,12 +59,12 @@ Non-goals:
 ### Pipeline
 
 1. **ASR.** Four local backends in `transcriptions/backends/`, three of
-   which matter here (`WhisperKitBackend`, line 562, is an experimental
+   which matter here (`WhisperKitBackend` is an experimental
    opt-in without word timings and is not used for these jobs):
-   `MlxWhisperBackend` (line 165, `word_timestamps=False` at line 185),
-   `WhisperCppBackend` (line 200; `-ojf` and one processor when word timings
-   are requested, lines 232-239) and `ParakeetBackend` (line 329; 600 s
-   chunks, local attention, optional 30 s line cap, lines 391-398).
+   `MlxWhisperBackend` (`word_timestamps=False`),
+   `WhisperCppBackend` (`-ojf` and one processor when word timings
+   are requested) and `ParakeetBackend` (600 s chunks, local attention,
+   optional 30 s line cap).
    Known-speaker jobs take Parakeet when
    `VOXHELM_KNOWN_SPEAKER_STT_BACKEND=parakeet` (`config/settings.py:408`,
    routing in `transcriptions/routing.py`), with whisper.cpp as the
@@ -83,35 +83,36 @@ Non-goals:
    For the anonymous strategy this is the final answer
    (`apply_speaker_labels`, line 323).
 4. **Known-speaker postprocess**, `run_known_speaker_postprocess`
-   (`transcriptions/known_speakers/postprocess.py`), for jobs with
+   (`transcriptions/known_speakers/postprocess.py`; module names below are
+   relative to that package), for jobs with
    `strategy=pyannote_known_speaker`:
    - One centroid per speaker from up to 16 windows of 5 s per reference
-     (`REFERENCE_WINDOW_SECONDS`, `REFERENCE_MAX_WINDOWS`, lines 141-142;
-     `build_speaker_centroids`, line 716). Embedding model
-     `pyannote/wespeaker-voxceleb-resnet34-LM` (line 68).
+     (`REFERENCE_WINDOW_SECONDS`, `REFERENCE_MAX_WINDOWS` in `samples`;
+     `build_speaker_centroids` in `voiceprints`). Embedding model
+     `pyannote/wespeaker-voxceleb-resnet34-LM` (`config`).
    - Speaker track: a 1.5 s window every 0.25 s over the whole file
-     (`build_speaker_track`, line 758), turned into turns (`track_turns`,
-     line 798). At most 32,768 frames; longer audio gets a wider step instead
-     of failing (`speaker_track_hop`, line 699; about 0.33 s for three hours).
+     (`build_speaker_track` in `speaker_track`), turned into turns
+     (`track_turns`). At most 32,768 frames; longer audio gets a wider step instead
+     of failing (`speaker_track_hop`; about 0.33 s for three hours).
    - Re-cut: each segment is split where its words fall into different track
-     turns (`split_segment_at_turns`, line 844); pieces of one word or under
-     0.3 s are folded into a neighbour (lines 114-115). When pyannote has a
+     turns (`split_segment_at_turns` in `recut`); pieces of one word or under
+     0.3 s are folded into a neighbour. When pyannote has a
      label no known speaker is tied to, its turns are cut in as well
-     (`overlay_unmapped_turns`, line 980).
-   - Classification, `classify_segments` (line 1165). A segment is accepted
+     (`overlay_unmapped_turns`).
+   - Classification, `classify_segments` in `classification`. A segment is accepted
      on its own embedding when it lasts at least 1.5 s, its top similarity is
-     at least 0.55 and its margin at least 0.15 (`is_confident`, line 412;
-     defaults at lines 69-71). Before embedding, a shorter segment is padded
-     with zeros to 1.5 s (`pad_to_min_duration`, line 663, called at
-     line 1208). Three more rules follow: the mixed-segment veto
-     (`find_mixed_windows`, line 457), turn corroboration (line 1148) and the
-     speaker track (`track_speaker_for_segment`, line 1051), which is the only
+     at least 0.55 and its margin at least 0.15 (`is_confident`;
+     defaults in `config`). Before embedding, a shorter segment is padded
+     with zeros to 1.5 s (`pad_to_min_duration`). Three more rules follow: the mixed-segment veto
+     (`find_mixed_windows`), turn corroboration
+     (`is_turn_corroboration_candidate`) and the speaker track
+     (`track_speaker_for_segment`), which is the only
      rule that can name a segment under 1.5 s. The track names a segment only
      when every pyannote label on it is tied to a known speaker
-     (`raw_labels_are_known`, line 1124).
+     (`raw_labels_are_known`).
    - Everything else is `speaker_uncertain=true` with `speaker=null`. The
      sidecar keeps the candidates and the pyannote label with the longest
-     overlap (`raw_diarization_speaker`, line 1281).
+     overlap (`raw_diarization_speaker`).
 5. **Consumer.** django-cast applies the confident names with `smooth=False`
    (`src/cast/views/transcript.py:319`). Before that it names a guest without
    a reference: when exactly one pyannote label is tied to nobody and exactly
