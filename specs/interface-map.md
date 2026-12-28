@@ -409,7 +409,7 @@ voxhelm/
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| GET | `/v1/health` | None | Liveness probe |
+| GET | `/v1/health` | None | Liveness probe and whether queued jobs move |
 | GET/POST | `/` | Django session | Planned login page and authenticated operator transcript home |
 | GET | `/v1/status` | Operator session or admin token | Deferred. Queue depth, active jobs, worker liveness remain a later operator surface |
 
@@ -417,8 +417,7 @@ voxhelm/
 ```json
 {
   "status": "ok",
-  "service": "voxhelm",
-  "version": "0.1.0"
+  "queue": {"waiting": 0, "oldest_waiting_seconds": 0, "stalled_seconds": 0}
 }
 ```
 

@@ -58,12 +58,6 @@ class SyncTranscription:
 
 
 @require_GET
-def health(request: HttpRequest) -> JsonResponse:
-    del request
-    return JsonResponse({"status": "ok"})
-
-
-@require_GET
 def list_models(request: HttpRequest) -> JsonResponse:
     try:
         require_bearer_token(request)

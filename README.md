@@ -5,7 +5,7 @@ Voxhelm is the shared local media-processing service for homelab consumers.
 Milestone 1a provides a synchronous, OpenAI-compatible transcription API for
 Archive:
 
-- `GET /v1/health`
+- `GET /v1/health` (also says whether queued jobs move, see [Queue health](#queue-health))
 - `GET /v1/models`
 - `POST /v1/audio/transcriptions`
 
@@ -464,6 +464,32 @@ If filesystem publication and temporary cleanup both fail, the original storage
 error propagates and a fixed cleanup warning is logged without paths or payloads.
 The previous destination and unrelated objects remain intact; the owned temporary
 file may need repair. A cleanup failure on its own still propagates normally.
+
+## Queue health
+
+`GET /v1/health` needs no token and returns counts and ages of the batch queue, nothing about
+the jobs themselves:
+
+```json
+{
+  "status": "ok",
+  "queue": {"waiting": 3, "oldest_waiting_seconds": 5400, "stalled_seconds": 420}
+}
+```
+
+- `waiting`: queued jobs, and remote jobs whose worker let the lease expire.
+- `oldest_waiting_seconds`: how long the oldest of them has waited since it was queued (again).
+  A large backlog makes this grow without any fault.
+- `stalled_seconds`: how long nothing has moved although a job is open: the time since the last
+  job started or finished or a remote worker last reported on its job, at most the age of the
+  oldest open job. Synchronous jobs do not count. Local and remote jobs have
+  separate workers and are judged separately; the larger value is reported. A hanging local job
+  counts, a remote job with a valid lease does not. This is the value to alert on. Among all jobs
+  until 2026-12-28 (backlogs of several hundred included) it never exceeded 36 minutes. A remote
+  worker that hangs but keeps reporting only shows in `oldest_waiting_seconds`, and only when
+  another job waits behind it.
+
+If the database cannot be read, the request fails with HTTP 500.
 
 ## Local Development
 

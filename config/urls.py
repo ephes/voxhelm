@@ -1,8 +1,9 @@
 from django.urls import include, path
 
+from jobs.views import health
 from operators.views import logout_view, operator_artifact, root
 from synthesis.views import audio_speech
-from transcriptions.views import audio_transcriptions, health, list_models
+from transcriptions.views import audio_transcriptions, list_models
 
 urlpatterns = [
     path("", root, name="root"),

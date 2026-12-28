@@ -14,6 +14,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from jobs.downloads import artifact_response
 from jobs.job_state import serialize_job
 from jobs.models import Job, JobArtifact
+from jobs.queue_health import queue_health
 from jobs.remote_claims import claim_remote_work, serialize_claim
 from jobs.remote_settlement import complete_remote_work, fail_remote_work, heartbeat_remote_work
 from jobs.remote_workers import (
@@ -36,6 +37,12 @@ from transcriptions.views import openai_error_response, require_bearer_token
 
 LOGGER = logging.getLogger(__name__)
 JSON_REQUEST_MAX_BYTES = 2 * 1024 * 1024
+
+
+@require_GET
+def health(request: HttpRequest) -> JsonResponse:
+    del request
+    return JsonResponse({"status": "ok", "queue": queue_health()})
 
 
 @csrf_exempt

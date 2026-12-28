@@ -25,6 +25,12 @@ from django.views.decorators.csrf import csrf_exempt
 MIB = 1024 * 1024
 
 
+@pytest.fixture(autouse=True)
+def health_without_database(monkeypatch):
+    # /v1/health stands for any route with the JSON ceiling here.
+    monkeypatch.setattr("jobs.views.queue_health", dict)
+
+
 def asgi_scope(
     method: str, path: str, headers: list[tuple[bytes, bytes]] | None = None, root_path: str = ""
 ) -> dict[str, Any]:
@@ -292,7 +298,7 @@ def test_get_without_body_passes_through():
     status, _headers, body, _pulled = run_asgi(method="GET", path="/v1/health", chunks=0)
 
     assert status == 200
-    assert json.loads(body) == {"status": "ok"}
+    assert json.loads(body)["status"] == "ok"
 
 
 @pytest.mark.parametrize("drip", [False, True], ids=["stalled", "drip-fed"])

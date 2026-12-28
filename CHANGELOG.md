@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `GET /v1/health` reports the batch queue: how many jobs wait, how long the oldest has waited and for how long nothing has moved although a job is open. It used to answer `ok` even with a hanging worker.
 - The German Kokoro voice speaks the short ü again ("müssen", "fünf Stück", "Küche"). espeak-ng writes it as `ʏ`, which the Kokoro vocabulary lacks, so the sound was dropped; it is now spoken as `y`.
 - The German Kokoro voice no longer says "en" and "de" around English words ("Das neue Update"): the language marks espeak-ng puts there are removed before synthesis.
 - German text for Kokoro: "5G", "100M", "50 MA" and "500 v. Chr." are no longer read as grams, meters, milliamperes and volts, "100 km/h" is "Kilometer pro Stunde", "1 Mio."/"1 Mrd." are "eine Million"/"eine Milliarde", "S." is "Seite" only before a number (not in "9,58 s." or "U.S. Army"), and the second date of "am 5. und 6. Mai" is inflected like the first.
