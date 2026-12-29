@@ -584,7 +584,7 @@ def test_remote_stt_waits_while_the_non_interactive_lane_is_occupied(
 
 
 @pytest.fixture
-def parakeet_runtime(settings, tmp_path: Path):
+def parakeet_runtime(settings, monkeypatch, tmp_path: Path):
     model_dir = tmp_path / "parakeet-model"
     model_dir.mkdir()
     (model_dir / "config.json").write_text("{}", encoding="utf-8")
@@ -600,6 +600,7 @@ def parakeet_runtime(settings, tmp_path: Path):
     settings.VOXHELM_PARAKEET_BIN = str(cli)
     settings.VOXHELM_PARAKEET_MODEL_DIR = str(model_dir)
     settings.VOXHELM_PARAKEET_MODEL_NAME = "parakeet-tdt-0.6b-v3"
+    monkeypatch.setattr(worker_capabilities, "whispercpp_runtime_available", lambda: True)
     return model_dir
 
 
@@ -747,3 +748,31 @@ def test_capabilities_advertise_an_available_whispercpp_outside_the_chain(
 
     model.unlink()
     assert worker_capabilities.build_capabilities()["backends"] == [primary]
+
+
+def test_capabilities_advertise_the_configured_whispercpp_only_with_its_model(
+    settings, monkeypatch, tmp_path: Path, caplog
+) -> None:
+    monkeypatch.setattr(worker_capabilities, "_whispercpp_last_available", None)
+    caplog.set_level("INFO", logger="voxhelm.remote_worker")
+    model = tmp_path / "ggml-large-v3.bin"
+    (tmp_path / "whisper-cli").write_text("#!/bin/sh\n", encoding="utf-8")
+    settings.VOXHELM_STT_BACKEND = "whispercpp"
+    settings.VOXHELM_STT_FALLBACK_BACKEND = "mlx"
+    settings.VOXHELM_DIARIZATION_BACKEND = "none"
+    settings.VOXHELM_PARAKEET_MODEL_DIR = ""
+    settings.VOXHELM_WHISPERCPP_BIN = str(tmp_path / "whisper-cli")
+    settings.VOXHELM_WHISPERCPP_MODEL = str(model)
+
+    missing = worker_capabilities.build_capabilities()
+    assert missing["backends"] == ["mlx"]
+    assert missing["models"] == [settings.VOXHELM_MLX_MODEL]
+    assert str(model) in caplog.text
+
+    # The model comes back while the worker runs, and goes away again.
+    model.write_bytes(b"model")
+    restored = worker_capabilities.with_current_stt_runtimes(missing)
+    assert restored["backends"] == ["mlx", "whispercpp"]
+    assert str(model) in restored["models"]
+    model.unlink()
+    assert worker_capabilities.with_current_stt_runtimes(restored) == missing

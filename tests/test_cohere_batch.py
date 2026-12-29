@@ -672,7 +672,7 @@ def test_a_worker_releases_cohere_before_the_admission_slot_is_returned(monkeypa
     releases = record_releases(monkeypatch)
 
     @contextmanager
-    def admission(lane: str):
+    def admission(lane: str, **kwargs: Any):
         yield
         raise RuntimeError("slot release failed")
 

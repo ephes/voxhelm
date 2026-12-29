@@ -275,8 +275,10 @@ episodes; the longest, PP05, runs 191 min). Measured on the Studio
 (2026-12-15, `speaker-diarization-3.1` on MPS): PP05 took 225 s with a 7.9 GB
 peak process footprint; clustering its 12,334 embeddings took 5 s. Clustering
 memory grows quadratically with length, so raise the bound only with a
-measurement. Decode stops after one extra sample to detect oversized compressed inputs;
-WAV geometry, frame count and complete PCM bytes are checked before waveform
+measurement. A longer recording fails an anonymous job for good after one
+transcription; split it or submit it without diarization. A known-speaker job
+continues without the anonymous labels. Decode stops after one extra sample to detect
+oversized compressed inputs; WAV geometry, frame count and complete PCM bytes are checked before waveform
 allocation. Decoder stdout is discarded; stderr has a 64 KiB allowance and at most
 a 2 KiB prefix is logged on nonzero exit. The configured decode deadline applies;
 public failures expose only safe categories.
@@ -2039,7 +2041,11 @@ resolves and `VOXHELM_PARAKEET_MODEL_DIR` holds `config.json` and
 `model.safetensors`, re-checked on every heartbeat, and log the CLI version at
 startup; they also advertise `whispercpp` whenever its binary and model are
 present, even outside their configured chain, so the fallback keeps word
-timings. Routed jobs with a language Parakeet does not support skip it. Jobs
+timings. A worker without the binary or the model file does not advertise
+`whispercpp`, not even as its configured backend: it logs
+`whisper.cpp capability available=False` with the missing file, and jobs that need
+whisper.cpp stay queued until a worker can run them. This is checked on every
+heartbeat too, so no restart is needed once the file is back. Routed jobs with a language Parakeet does not support skip it. Jobs
 with a Cohere model name follow the same pattern: Cohere first for a worker
 that advertises `cohere` (while mlx-audio and `VOXHELM_COHERE_MODEL_DIR`
 resolve, re-checked on every heartbeat), then the configured default target,
@@ -2160,8 +2166,10 @@ Heartbeats are serialized: a phase update waits for an already active beat
 (up to the configured HTTP budget). No heartbeat starts after shutdown. A definitive HTTP 401, 403, 404 or 409
 revokes local ownership; subsequent phases and publication stop cooperatively,
 without completion or failure reporting for that revoked attempt. Transient
-errors (including 5xx) leave ownership intact. An in-progress model call cannot
-be interrupted; ownership is checked again before the next phase.
+errors (including 5xx) leave ownership intact. The revocation also ends the wait
+for the lane scheduler, stops a running whisper.cpp, Parakeet, WhisperKit or profile
+transcription and starts no fallback backend. A running mlx-whisper, Cohere or
+pyannote call cannot be interrupted; ownership is checked again when it returns.
 
 `--once` exits zero for no work or a completed job, nonzero for failed
 processing (even when failure reporting succeeds), a failed control request,

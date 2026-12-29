@@ -4,6 +4,7 @@ import importlib.metadata
 import json
 import logging
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -21,8 +22,14 @@ from jobs import (
 from jobs.artifacts import current_artifact_store_identity, get_artifact_store
 from jobs.diarization_run import DiarizationOutcome
 from jobs.media import DownloadedMedia
-from tests.real_time import STUCK_SECONDS, serving
-from transcriptions.types import TranscriptionResult, TranscriptionSegment
+from lane_scheduler import LANE_NON_INTERACTIVE, InferenceCancelled, admit_local_inference
+from tests.fake_programs import write_program
+from tests.real_time import STUCK_SECONDS, announce_and_get_stuck, assert_interrupted, serving
+from transcriptions.types import (
+    BackendUnavailableError,
+    TranscriptionResult,
+    TranscriptionSegment,
+)
 
 
 class RecordingClient(worker_client.WorkerClient):
@@ -403,6 +410,7 @@ def test_build_capabilities_advertises_known_speaker_when_diarization_enabled(
     settings.VOXHELM_DIARIZATION_BACKEND = "pyannote"
     settings.VOXHELM_HUGGINGFACE_TOKEN = "hf-token"
     monkeypatch.setattr(worker_capabilities, "module_available", lambda module_name: True)
+    monkeypatch.setattr(worker_capabilities, "whispercpp_runtime_available", lambda: True)
 
     capabilities = worker_capabilities.build_capabilities()
 
@@ -847,6 +855,90 @@ def test_claim_stops_after_lease_loss(monkeypatch, settings, tmp_path, status, l
         assert rendered == (["text"] if loss_phase in {"during_render", "during_upload"} else [])
         assert uploaded == (["transcript.txt"] if loss_phase == "during_upload" else [])
         assert client.completed is None
+
+
+def test_a_lost_lease_stops_the_running_transcription(monkeypatch, settings, tmp_path):
+    configure_filesystem_store(settings, tmp_path / "artifacts")
+    install_fake_download(monkeypatch, tmp_path)
+    running = tmp_path / "running"
+    write_program(tmp_path / "whisper-cli", announce_and_get_stuck(running))
+    (tmp_path / "model.bin").write_bytes(b"model")
+    settings.VOXHELM_WHISPERCPP_BIN = str(tmp_path / "whisper-cli")
+    monkeypatch.setattr(
+        "transcriptions.backends.whispercpp.normalize_audio_to_wav_16k_mono",
+        lambda *, input_path, output_path: output_path.write_bytes(b"RIFF"),
+    )
+    client = RecordingClient()
+
+    def beat(**kwargs):
+        if running.exists():
+            raise worker_client.WorkerHttpError(status=409, detail="synthetic")
+        return {}
+
+    monkeypatch.setattr(client, "heartbeat_job", beat)
+    claim = base_claim() | {"model": str(tmp_path / "model.bin")}
+    config = replace(client.config, heartbeat_interval_seconds=1)
+
+    with assert_interrupted(), pytest.raises(worker_client.WorkerLeaseLost):
+        worker_claim.process_claim(claim, config=config, client=client)
+
+    assert running.exists()
+    assert client.completed is None
+
+
+def test_a_lost_lease_ends_the_wait_for_the_lane(monkeypatch, settings, tmp_path):
+    settings.VOXHELM_LANE_SCHEDULER_ENABLED = True
+    settings.VOXHELM_LANE_SCHEDULER_DIR = tmp_path / "lanes"
+    settings.VOXHELM_LANE_SCHEDULER_NON_INTERACTIVE_SLOTS = 1
+    lost = threading.Event()
+    lost.set()
+    with admit_local_inference(LANE_NON_INTERACTIVE):
+        with pytest.raises(InferenceCancelled):
+            worker_claim.transcribe_claim_audio(
+                claim=base_claim(), audio_path=tmp_path / "a.wav", cancel_event=lost
+            )
+        with pytest.raises(InferenceCancelled):
+            worker_claim.transcribe_claim_profile(
+                claim=base_claim() | {"profile": "ad-analysis-v1"},
+                audio_path=tmp_path / "a.wav",
+                cancel_event=lost,
+            )
+
+
+def test_a_lost_lease_reaches_the_profile_run(monkeypatch, tmp_path):
+    run = Mock()
+    monkeypatch.setattr(worker_claim, "run_profile_transcription", run)
+    lost = threading.Event()
+    worker_claim.transcribe_claim_profile(
+        claim=base_claim() | {"profile": "ad-analysis-v1"},
+        audio_path=tmp_path / "a.wav",
+        cancel_event=lost,
+    )
+    assert run.call_args.kwargs["cancel_event"] is lost
+
+
+def test_no_fallback_runs_after_a_lost_lease(monkeypatch, tmp_path):
+    lost = threading.Event()
+    built = []
+
+    def build(*, backend_name, model_name):
+        built.append(backend_name)
+        service = Mock()
+
+        def transcribe(audio_path, params):
+            lost.set()
+            raise BackendUnavailableError("gone")
+
+        service.transcribe = transcribe
+        return service
+
+    monkeypatch.setattr(worker_claim, "build_backend_service", build)
+    claim = base_claim() | {"fallbacks": [{"backend": "mlx", "model": "m"}]}
+    with pytest.raises(InferenceCancelled):
+        worker_claim.transcribe_claim_audio(
+            claim=claim, audio_path=tmp_path / "a.wav", cancel_event=lost
+        )
+    assert built == ["whispercpp"]
 
 
 def test_lost_lease_is_not_reported_as_failure(monkeypatch):

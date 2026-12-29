@@ -80,6 +80,10 @@ class NoSpeakerLabelsError(DiarizationError):
     """
 
 
+class DiarizationAudioTooLongError(DiarizationError):
+    """The recording is longer than ``PYANNOTE_MAX_FRAMES``, on every attempt."""
+
+
 class DiarizationBackendProtocol(Protocol):
     def diarize(
         self,
@@ -156,7 +160,11 @@ def load_audio_for_pyannote(audio_path: Path) -> dict[str, Any]:
                     )
                 frame_count = wav_file.getnframes()
                 if frame_count > PYANNOTE_MAX_FRAMES:
-                    raise DiarizationError("Diarization audio exceeded the decoded frame limit.")
+                    raise DiarizationAudioTooLongError(
+                        "The recording is longer than the "
+                        f"{PYANNOTE_MAX_FRAMES / 16000 / 3600:g} hours speaker diarization "
+                        "accepts; split the recording or submit it without diarization."
+                    )
                 frames = wav_file.readframes(frame_count)
                 if len(frames) != frame_count * 2:
                     raise DiarizationError("Decoded diarization audio contained truncated PCM.")

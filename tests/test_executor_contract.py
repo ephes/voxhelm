@@ -26,7 +26,12 @@ from tests.test_ad_analysis_profile import (  # noqa: F401  (fixture)
 from tests.test_jobs import configure_task_backend
 from tests.test_remote_workers import enable_remote_workers, producer_headers, stage_upload
 from transcriptions.backends.whispercpp import WhisperCppBackend
-from transcriptions.diarization import Diarization, PyannoteDiarizationBackend, SpeakerTurn
+from transcriptions.diarization import (
+    Diarization,
+    DiarizationAudioTooLongError,
+    PyannoteDiarizationBackend,
+    SpeakerTurn,
+)
 from transcriptions.errors import ApiError
 from transcriptions.known_speakers.embedding_backend import PyannoteEmbeddingBackend
 from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
@@ -103,7 +108,8 @@ def engines(settings, monkeypatch, tmp_path):
         ),
     )
     monkeypatch.setattr(PyannoteEmbeddingBackend, "embed", lambda self, samples, rate: [1.0, 0.0])
-    # pyannote.audio is not a test dependency.
+    # Neither whisper.cpp with its model nor pyannote.audio is a test dependency.
+    monkeypatch.setattr(worker_capabilities, "whispercpp_runtime_available", lambda: True)
     monkeypatch.setattr(worker_capabilities, "diarization_runtime_available", lambda: True)
     fetches: list[str] = []
 
@@ -420,6 +426,26 @@ def test_a_recording_without_speakers_is_transcribed_once(
         "diarize",
         lambda self, audio_path, params=None: Diarization(turns),
     )
+    payload = {
+        "job_type": "transcribe",
+        "input": {"kind": "url", "url": EPISODE_URL},
+        "output": {"formats": ["text"]},
+        "diarization": {"enabled": True},
+    }
+
+    job = run_failing(client, settings, payload, remote=True)
+
+    assert (job.state, job.attempt_count, job.max_attempts) == (Job.State.FAILED, 1, 3)
+
+
+@pytest.mark.django_db
+def test_a_recording_too_long_for_diarization_is_transcribed_once(
+    client, settings, engines, monkeypatch
+):
+    def refuse(self, audio_path, params=None):
+        raise DiarizationAudioTooLongError("synthetic")
+
+    monkeypatch.setattr(PyannoteDiarizationBackend, "diarize", refuse)
     payload = {
         "job_type": "transcribe",
         "input": {"kind": "url", "url": EPISODE_URL},

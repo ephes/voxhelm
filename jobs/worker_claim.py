@@ -9,6 +9,7 @@ import json
 import logging
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from threading import Event
 from time import monotonic, sleep
 from typing import Any
 
@@ -47,6 +48,7 @@ from jobs.worker_client import (
 )
 from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
 from transcriptions.backends.cohere import COHERE_BACKEND_NAME, release_cohere_models
+from transcriptions.cancellation import raise_if_cancelled
 from transcriptions.chapter_windows import parse_chapter_marks
 from transcriptions.known_speakers.config import KNOWN_SPEAKER_STRATEGY
 from transcriptions.known_speakers.voiceprints import ReferenceAudio
@@ -132,10 +134,14 @@ def process_claim(
             heartbeater.update(phase="transcribe")
             profile_run: ProfileTranscription | None = None
             if claim.get("profile") is not None:
-                profile_run = transcribe_claim_profile(claim=claim, audio_path=audio_path)
+                profile_run = transcribe_claim_profile(
+                    claim=claim, audio_path=audio_path, cancel_event=heartbeater.cancel_event
+                )
                 result = profile_run.result
             else:
-                result = transcribe_claim_audio(claim=claim, audio_path=audio_path)
+                result = transcribe_claim_audio(
+                    claim=claim, audio_path=audio_path, cancel_event=heartbeater.cancel_event
+                )
 
             diarized: DiarizationOutcome | None = None
             if diarization_enabled(diarization):
@@ -238,7 +244,10 @@ def materialize_staged_upload(raw_input: dict[str, Any]) -> DownloadedMedia:
     )
 
 
-def transcribe_claim_audio(*, claim: dict[str, Any], audio_path: Path) -> TranscriptionResult:
+def transcribe_claim_audio(
+    *, claim: dict[str, Any], audio_path: Path, cancel_event: Event | None = None
+) -> TranscriptionResult:
+    """Run the claimed backend, then its fallbacks; a lost lease (``cancel_event``) stops it."""
     targets = [
         (
             require_string(claim.get("backend"), "claim.backend"),
@@ -253,9 +262,10 @@ def transcribe_claim_audio(*, claim: dict[str, Any], audio_path: Path) -> Transc
     # The STT child shares the GPU with other inference on this host, so it is
     # admitted like the local path and the embedding step.
     cohere_claimed = any(backend_name == COHERE_BACKEND_NAME for backend_name, _ in targets)
-    with admit_local_inference(LANE_NON_INTERACTIVE):
+    with admit_local_inference(LANE_NON_INTERACTIVE, cancel_event=cancel_event):
         try:
             for backend_name, model_name in targets:
+                raise_if_cancelled(cancel_event)
                 service = build_backend_service(backend_name=backend_name, model_name=model_name)
                 try:
                     result = service.transcribe(
@@ -266,6 +276,7 @@ def transcribe_claim_audio(*, claim: dict[str, Any], audio_path: Path) -> Transc
                             language=language,
                             word_timestamps=word_timestamps,
                             segment_timings=True,
+                            cancel_event=cancel_event,
                         ),
                     )
                 except BackendUnavailableError as exc:
@@ -303,7 +314,9 @@ def release_cohere_after_job() -> None:
         LOGGER.info("cohere model released")
 
 
-def transcribe_claim_profile(*, claim: dict[str, Any], audio_path: Path) -> ProfileTranscription:
+def transcribe_claim_profile(
+    *, claim: dict[str, Any], audio_path: Path, cancel_event: Event | None = None
+) -> ProfileTranscription:
     """Run the claim's profile with its fixed settings; never another engine.
 
     The claim's ``fallbacks`` are ignored for a profile. A missing Parakeet CLI or model,
@@ -314,12 +327,13 @@ def transcribe_claim_profile(*, claim: dict[str, Any], audio_path: Path) -> Prof
     """
     profile = get_transcription_profile(require_string(claim.get("profile"), "claim.profile"))
     chapter_marks_ms = parse_chapter_marks(claim.get("chapter_marks_ms"))
-    with admit_local_inference(LANE_NON_INTERACTIVE):
+    with admit_local_inference(LANE_NON_INTERACTIVE, cancel_event=cancel_event):
         return run_profile_transcription(
             profile,
             audio_path,
             language_hint=optional_string(claim.get("language")),
             chapter_marks_ms=chapter_marks_ms,
+            cancel_event=cancel_event,
         )
 
 

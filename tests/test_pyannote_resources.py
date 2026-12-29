@@ -139,7 +139,7 @@ def test_real_compressed_decode_refuses_over_budget(tmp_path, monkeypatch, setti
         capture_output=True,
     )
     monkeypatch.setattr(d, "PYANNOTE_MAX_FRAMES", 16000, raising=False)
-    with pytest.raises(d.DiarizationError, match="frame limit"):
+    with pytest.raises(d.DiarizationAudioTooLongError, match="split the recording"):
         d.load_audio_for_pyannote(compressed)
 
 

@@ -31,10 +31,6 @@ def build_capabilities() -> dict[str, Any]:
         backends.add(fallback_backend)
     if settings.VOXHELM_WHISPERKIT_ENABLED:
         backends.add("whisperkit")
-    if whispercpp_runtime_available():
-        # Known-speaker jobs routed to Parakeet fall back to whisper.cpp, the
-        # other backend with word timings, even where it is not in the chain.
-        backends.add("whispercpp")
 
     models = set()
     for backend in sorted(backends):
@@ -69,7 +65,10 @@ def build_capabilities() -> dict[str, Any]:
 def with_current_stt_runtimes(capabilities: dict[str, Any]) -> dict[str, Any]:
     """Re-check runtimes that can disappear while the worker runs.
 
-    Called on every heartbeat: a worker advertises Parakeet only while its CLI
+    Called on every heartbeat: a worker advertises whisper.cpp, also as the configured
+    backend, only while its CLI and model file exist. It does so outside the configured
+    chain too, because known-speaker jobs routed to Parakeet fall back to whisper.cpp,
+    the other backend with word timings. A worker advertises Parakeet only while its CLI
     resolves and its model directory is complete, so a worker whose model went
     away gets whisper.cpp claims from the next poll on. Cohere is advertised the
     same way, while mlx-audio is installed and its model directory is complete;
@@ -81,6 +80,11 @@ def with_current_stt_runtimes(capabilities: dict[str, Any]) -> dict[str, Any]:
     """
     backends = {str(name) for name in capabilities.get("backends", [])}
     models = {str(name) for name in capabilities.get("models", [])}
+    backends.discard("whispercpp")
+    models.discard(settings.VOXHELM_WHISPERCPP_MODEL)
+    if whispercpp_runtime_available():
+        backends.add("whispercpp")
+        models.add(settings.VOXHELM_WHISPERCPP_MODEL)
     backends.discard(PARAKEET_BACKEND_NAME)
     models.discard(settings.VOXHELM_PARAKEET_MODEL_NAME)
     backends.discard(COHERE_BACKEND_NAME)
@@ -103,13 +107,22 @@ def with_current_stt_runtimes(capabilities: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_whispercpp_last_available: bool | None = None
+
+
 def whispercpp_runtime_available() -> bool:
+    global _whispercpp_last_available
     try:
         resolve_whispercpp_binary(settings.VOXHELM_WHISPERCPP_BIN)
         resolve_whispercpp_model_path(settings.VOXHELM_WHISPERCPP_MODEL)
-    except BackendUnavailableError:
-        return False
-    return True
+    except BackendUnavailableError as exc:
+        available, detail = False, str(exc)
+    else:
+        available, detail = True, ""
+    if available != _whispercpp_last_available:
+        LOGGER.info("whisper.cpp capability available=%s %s", available, detail)
+    _whispercpp_last_available = available
+    return available
 
 
 _parakeet_last_available: bool | None = None
