@@ -734,6 +734,7 @@ def test_capabilities_advertise_an_available_whispercpp_outside_the_chain(
 ) -> None:
     binary = tmp_path / "whisper-cli"
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
     model = tmp_path / "ggml-large-v3.bin"
     model.write_bytes(b"model")
     settings.VOXHELM_STT_BACKEND = primary
@@ -750,18 +751,20 @@ def test_capabilities_advertise_an_available_whispercpp_outside_the_chain(
     assert worker_capabilities.build_capabilities()["backends"] == [primary]
 
 
-def test_capabilities_advertise_the_configured_whispercpp_only_with_its_model(
+def test_capabilities_advertise_the_configured_whispercpp_only_while_it_can_run(
     settings, monkeypatch, tmp_path: Path, caplog
 ) -> None:
     monkeypatch.setattr(worker_capabilities, "_whispercpp_last_available", None)
     caplog.set_level("INFO", logger="voxhelm.remote_worker")
     model = tmp_path / "ggml-large-v3.bin"
-    (tmp_path / "whisper-cli").write_text("#!/bin/sh\n", encoding="utf-8")
+    binary = tmp_path / "whisper-cli"
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
     settings.VOXHELM_STT_BACKEND = "whispercpp"
     settings.VOXHELM_STT_FALLBACK_BACKEND = "mlx"
     settings.VOXHELM_DIARIZATION_BACKEND = "none"
     settings.VOXHELM_PARAKEET_MODEL_DIR = ""
-    settings.VOXHELM_WHISPERCPP_BIN = str(tmp_path / "whisper-cli")
+    settings.VOXHELM_WHISPERCPP_BIN = str(binary)
     settings.VOXHELM_WHISPERCPP_MODEL = str(model)
 
     missing = worker_capabilities.build_capabilities()
@@ -774,5 +777,13 @@ def test_capabilities_advertise_the_configured_whispercpp_only_with_its_model(
     restored = worker_capabilities.with_current_stt_runtimes(missing)
     assert restored["backends"] == ["mlx", "whispercpp"]
     assert str(model) in restored["models"]
+
+    # So does the right to run the program, for example after an update.
+    binary.chmod(0o644)
+    assert worker_capabilities.with_current_stt_runtimes(restored) == missing
+    assert str(binary) in caplog.text
+    binary.chmod(0o755)
+    assert worker_capabilities.with_current_stt_runtimes(missing) == restored
+
     model.unlink()
     assert worker_capabilities.with_current_stt_runtimes(restored) == missing

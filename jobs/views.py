@@ -27,6 +27,7 @@ from jobs.staging import serialize_staged_media, stage_uploaded_audio
 from jobs.submission import create_job_from_payload
 from transcriptions.errors import ApiError
 from transcriptions.json_input import (
+    JSON_REQUEST_MAX_BYTES,
     check_json_depth,
     check_json_unicode,
     finite_json_float,
@@ -36,7 +37,6 @@ from transcriptions.json_input import (
 from transcriptions.views import openai_error_response, require_bearer_token
 
 LOGGER = logging.getLogger(__name__)
-JSON_REQUEST_MAX_BYTES = 2 * 1024 * 1024
 
 
 @require_GET

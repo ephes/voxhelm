@@ -2041,11 +2041,11 @@ resolves and `VOXHELM_PARAKEET_MODEL_DIR` holds `config.json` and
 `model.safetensors`, re-checked on every heartbeat, and log the CLI version at
 startup; they also advertise `whispercpp` whenever its binary and model are
 present, even outside their configured chain, so the fallback keeps word
-timings. A worker without the binary or the model file does not advertise
-`whispercpp`, not even as its configured backend: it logs
-`whisper.cpp capability available=False` with the missing file, and jobs that need
+timings. A worker without an executable binary and a readable model file does not
+advertise `whispercpp`, not even as its configured backend: it logs
+`whisper.cpp capability available=False` with the file concerned, and jobs that need
 whisper.cpp stay queued until a worker can run them. This is checked on every
-heartbeat too, so no restart is needed once the file is back. Routed jobs with a language Parakeet does not support skip it. Jobs
+heartbeat too, so no restart is needed once the file is usable again. Routed jobs with a language Parakeet does not support skip it. Jobs
 with a Cohere model name follow the same pattern: Cohere first for a worker
 that advertises `cohere` (while mlx-audio and `VOXHELM_COHERE_MODEL_DIR`
 resolve, re-checked on every heartbeat), then the configured default target,

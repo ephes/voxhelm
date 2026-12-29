@@ -1021,11 +1021,17 @@ def test_timestamp_to_seconds_raises_helpful_error_on_invalid_input() -> None:
         raise AssertionError("Expected invalid timestamp to raise ValueError.")
 
 
-def test_resolve_whispercpp_binary_supports_absolute_paths(tmp_path: Path) -> None:
+def test_resolve_whispercpp_binary_requires_an_executable_file_at_a_path(tmp_path: Path) -> None:
     binary = tmp_path / "whisper-cli"
     binary.write_text("", encoding="utf-8")
+    binary.chmod(0o755)
 
     assert resolve_whispercpp_binary(str(binary)) == str(binary)
+
+    binary.chmod(0o644)
+    for path in (binary, tmp_path):
+        with pytest.raises(BackendUnavailableError, match="was not found or is not executable"):
+            resolve_whispercpp_binary(str(path))
 
 
 def test_resolve_whispercpp_binary_raises_for_missing_binary(monkeypatch) -> None:
@@ -1065,6 +1071,16 @@ def test_resolve_whispercpp_model_path_raises_for_missing_model(tmp_path: Path, 
         assert "ggml-large-v3.bin" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("Expected missing model to raise BackendUnavailableError.")
+
+
+def test_resolve_whispercpp_model_path_requires_a_readable_file(tmp_path: Path) -> None:
+    model = tmp_path / "ggml-large-v3.bin"
+    model.write_text("model", encoding="utf-8")
+    model.chmod(0o000)
+
+    for path in (model, tmp_path):
+        with pytest.raises(BackendUnavailableError, match="not a readable file"):
+            resolve_whispercpp_model_path(str(path))
 
 
 def _record_popen(monkeypatch) -> list[subprocess.Popen[str]]:

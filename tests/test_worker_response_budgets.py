@@ -393,3 +393,17 @@ def test_nonfinite_request_payload_fails_locally_before_sending(value, monkeypat
             capabilities={"score": value}, running_job_ids=[]
         )
     assert sent == []
+
+
+def test_request_with_a_lone_surrogate_fails_locally_before_sending(monkeypatch):
+    sent = []
+    monkeypatch.setattr(worker_client.httpx, "AsyncClient", lambda *a, **k: sent.append(1))
+    with pytest.raises(worker_client.WorkerError, match="invalid Unicode"):
+        client("http://127.0.0.1:9").complete_job(
+            job_id="job-1",
+            lease_token="lease",
+            result_text="a\ud800b",
+            result_metadata={},
+            artifacts=[],
+        )
+    assert sent == []

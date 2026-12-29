@@ -1622,3 +1622,49 @@ def test_invalid_completion_payload_fails_claim_before_send(monkeypatch, tmp_pat
     transport.assert_not_called()
     fail.assert_called_once()
     assert "non-finite" in fail.call_args.kwargs["error_detail"]
+
+
+def run_claim_with_text(monkeypatch, tmp_path, text, respond):
+    """Run one claim whose transcript is ``text`` against a fake control plane."""
+    client = RecordingClient()
+    monkeypatch.setattr(
+        client, "complete_job", worker_client.WorkerClient.complete_job.__get__(client)
+    )
+    monkeypatch.setattr(client, "heartbeat_worker", Mock(return_value={}))
+    monkeypatch.setattr(client, "claim", Mock(return_value=base_claim()))
+    fail = Mock()
+    monkeypatch.setattr(client, "fail_job", fail)
+    install_fake_download(monkeypatch, tmp_path)
+    result = replace(sample_transcription_result(), text=text)
+    monkeypatch.setattr(worker_claim, "transcribe_claim_audio", Mock(return_value=result))
+    original = worker_client.httpx.AsyncClient
+    monkeypatch.setattr(
+        worker_client.httpx,
+        "AsyncClient",
+        lambda **kw: original(transport=worker_client.httpx.MockTransport(respond), **kw),
+    )
+    outcome = remote_worker_cli.run_worker_once(
+        config=client.config, client=client, capabilities={}
+    )
+    assert outcome is remote_worker_cli.WorkerOutcome.FAILED
+    fail.assert_called_once()
+    return fail.call_args.kwargs
+
+
+def test_a_completion_above_the_request_limit_is_not_repeated(monkeypatch, tmp_path):
+    send = Mock(side_effect=AssertionError("oversized completion sent"))
+
+    report = run_claim_with_text(monkeypatch, tmp_path, "words " * 400_000, send)
+
+    send.assert_not_called()
+    assert report["retryable"] is False
+    assert "2097152-byte limit" in report["error_detail"]
+
+
+def test_a_completion_refused_as_too_large_is_not_repeated(monkeypatch, tmp_path):
+    send = Mock(return_value=worker_client.httpx.Response(413))
+
+    report = run_claim_with_text(monkeypatch, tmp_path, "words", send)
+
+    send.assert_called_once()
+    assert report["retryable"] is False

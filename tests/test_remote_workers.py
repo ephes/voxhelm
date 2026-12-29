@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -27,7 +28,7 @@ from jobs.models import (
 )
 from jobs.remote_leases import reconcile_remote_job_state
 from jobs.retention import FAILED_ATTEMPT_CLEANUP_SINCE, prune_job_artifacts
-from jobs.worker_client import MAX_CONTROL_RESPONSE_BYTES
+from jobs.worker_client import MAX_CONTROL_RESPONSE_BYTES, WorkerClient, WorkerConfig
 
 
 def build_job_payload(
@@ -1127,6 +1128,48 @@ def test_a_long_transcript_fits_into_the_responses(client, settings, text, fits_
     status = client.get(f"/v1/jobs/{job.id}", **producer_headers())
     assert status.json()["result"]["text"] == text
     assert (len(status.content) <= MAX_CONTROL_RESPONSE_BYTES) is fits_a_status_reader
+
+
+@pytest.mark.django_db
+def test_a_worker_completion_with_a_long_non_latin_transcript_is_accepted(
+    client, settings, monkeypatch
+):
+    job = submit_remote_job(client, settings)
+    claim = claim_one(client).json()["job"]
+    manifest = transcript_manifest(str(job.id), claim["attempt"])
+    store_manifest_artifacts(settings, manifest)
+    text = "привет " * 58_000  # 0.8 MB in UTF-8, 2.1 MB escaped as \uXXXX
+    sent = []
+
+    def respond(request):
+        sent.append(request.content)
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(respond), **kw)
+    )
+    WorkerClient(
+        config=WorkerConfig(
+            base_url="http://voxhelm.local", worker_id="atlas", token="token", hostname="test"
+        )
+    ).complete_job(
+        job_id=str(job.id),
+        lease_token=claim["lease_token"],
+        result_text=text,
+        result_metadata={},
+        artifacts=manifest,
+    )
+
+    response = client.post(
+        f"/v1/internal/work/{job.id}/complete",
+        data=sent[0],
+        content_type="application/json",
+        **worker_headers(),
+    )
+    assert response.status_code == 200
+    job.refresh_from_db()
+    assert (job.state, job.result_text) == (Job.State.SUCCEEDED, text)
 
 
 @pytest.mark.django_db

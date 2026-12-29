@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import re
 import shutil
 from dataclasses import replace
@@ -356,13 +357,13 @@ def timestamp_to_seconds(timestamp: str) -> float:
 
 
 def resolve_whispercpp_binary(binary_path: str) -> str:
-    if "/" in binary_path:
-        candidate = Path(binary_path)
-        if not candidate.exists():
-            raise BackendUnavailableError(f"whisper.cpp binary was not found at '{binary_path}'.")
-        return str(candidate)
+    # Also for a path: a file that must not be executed counts as missing.
     resolved = shutil.which(binary_path)
     if resolved is None:
+        if "/" in binary_path:
+            raise BackendUnavailableError(
+                f"whisper.cpp binary '{binary_path}' was not found or is not executable."
+            )
         raise BackendUnavailableError(f"whisper.cpp binary '{binary_path}' was not found in PATH.")
     return resolved
 
@@ -378,4 +379,6 @@ def resolve_whispercpp_model_path(model_name: str) -> Path:
             "whisper.cpp model "
             f"'{candidate}' is missing. Deploy the model before selecting this backend."
         )
+    if not candidate.is_file() or not os.access(candidate, os.R_OK):
+        raise BackendUnavailableError(f"whisper.cpp model '{candidate}' is not a readable file.")
     return candidate

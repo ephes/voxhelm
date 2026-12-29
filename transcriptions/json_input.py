@@ -5,6 +5,7 @@ import math
 import re
 from typing import Any
 
+JSON_REQUEST_MAX_BYTES = 2 * 1024 * 1024
 SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 

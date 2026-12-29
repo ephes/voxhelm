@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 
 from transcriptions.cancellation import run_cancellable_request
+from transcriptions.json_input import JSON_REQUEST_MAX_BYTES
 
 LOGGER = logging.getLogger("voxhelm.remote_worker")
 DEFAULT_POLL_SECONDS = 5
@@ -47,6 +48,10 @@ class WorkerHeartbeatShutdownError(WorkerError):
 
 class WorkerTransportError(WorkerError):
     """The control request timed out or its connection was interrupted."""
+
+
+class WorkerRequestTooLarge(WorkerError):
+    """The request exceeds what the control plane reads; it was not sent."""
 
 
 class WorkerResponseError(WorkerError):
@@ -238,9 +243,19 @@ class WorkerClient:
     ) -> tuple[int, Any]:
         try:
             # The server's strict JSON envelope rejects NaN/Infinity; fail here clearly.
-            body = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            # Escaped as \uXXXX, a non-Latin transcript would take up to three times the bytes.
+            body = json.dumps(
+                payload, separators=(",", ":"), allow_nan=False, ensure_ascii=False
+            ).encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise WorkerError(f"Worker request to {path} contains invalid Unicode.") from exc
         except ValueError as exc:
             raise WorkerError(f"Worker request to {path} contains a non-finite number.") from exc
+        if len(body) > JSON_REQUEST_MAX_BYTES:
+            raise WorkerRequestTooLarge(
+                f"Worker request to {path} has {len(body)} bytes and exceeds the "
+                f"{JSON_REQUEST_MAX_BYTES}-byte limit of the control plane."
+            )
         try:
             async with asyncio.timeout(self.config.http_timeout_seconds):
                 async with httpx.AsyncClient(

@@ -36,6 +36,7 @@ from jobs.worker_client import (
     WorkerHttpError,
     WorkerLeaseLost,
     WorkerRejected,
+    WorkerRequestTooLarge,
     validate_worker_timing,
 )
 from transcriptions.chapter_windows import ChapterMarkError
@@ -111,7 +112,10 @@ def run_worker_once(
 
 
 def retryable_worker_error(exc: Exception) -> bool:
-    if isinstance(exc, WorkerHttpError) and exc.status in {401, 403, 404, 409}:
+    if isinstance(exc, WorkerHttpError) and exc.status in {401, 403, 404, 409, 413}:
+        return False
+    if isinstance(exc, WorkerRequestTooLarge):
+        # Another transcription of the recording is as long.
         return False
     if isinstance(exc, ChapterMarkError):
         # Marks after the media's end (or malformed ones) fail on every worker.
