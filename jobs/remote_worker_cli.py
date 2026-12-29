@@ -39,6 +39,7 @@ from jobs.worker_client import (
     validate_worker_timing,
 )
 from transcriptions.chapter_windows import ChapterMarkError
+from transcriptions.diarization import NoSpeakerLabelsError
 
 LOGGER = logging.getLogger("voxhelm.remote_worker")
 
@@ -113,6 +114,9 @@ def retryable_worker_error(exc: Exception) -> bool:
         return False
     if isinstance(exc, ChapterMarkError):
         # Marks after the media's end (or malformed ones) fail on every worker.
+        return False
+    if isinstance(exc, NoSpeakerLabelsError):
+        # Another transcription of a recording without speech finds no speakers either.
         return False
     return True
 

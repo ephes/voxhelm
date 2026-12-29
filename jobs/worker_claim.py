@@ -19,6 +19,7 @@ from jobs.diarization_run import (
     DiarizationOutcome,
     diarization_enabled,
     diarization_strategy,
+    load_known_speaker_references,
     run_diarization,
     wants_word_timestamps,
 )
@@ -48,6 +49,7 @@ from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
 from transcriptions.backends.cohere import COHERE_BACKEND_NAME, release_cohere_models
 from transcriptions.chapter_windows import parse_chapter_marks
 from transcriptions.known_speakers.config import KNOWN_SPEAKER_STRATEGY
+from transcriptions.known_speakers.voiceprints import ReferenceAudio
 from transcriptions.profiles import (
     ProfileTranscription,
     get_transcription_profile,
@@ -115,6 +117,18 @@ def process_claim(
                     )
                 )
 
+            diarization = claim_diarization(claim)
+            references: list[ReferenceAudio] = []
+            if diarization_enabled(diarization):
+                references = load_known_speaker_references(
+                    diarization,
+                    fetched=(
+                        {str(claim["input"]["url"]).strip(): media.path}
+                        if media.source_kind == "url"
+                        else {}
+                    ),
+                )
+
             heartbeater.update(phase="transcribe")
             profile_run: ProfileTranscription | None = None
             if claim.get("profile") is not None:
@@ -124,7 +138,6 @@ def process_claim(
                 result = transcribe_claim_audio(claim=claim, audio_path=audio_path)
 
             diarized: DiarizationOutcome | None = None
-            diarization = claim_diarization(claim)
             if diarization_enabled(diarization):
                 known_speaker = diarization_strategy(diarization) == KNOWN_SPEAKER_STRATEGY
                 heartbeater.update(
@@ -134,11 +147,7 @@ def process_claim(
                     diarization,
                     audio_path=audio_path,
                     result=result,
-                    fetched=(
-                        {str(claim["input"]["url"]).strip(): media.path}
-                        if media.source_kind == "url"
-                        else {}
-                    ),
+                    references=references,
                     cancel_event=heartbeater.cancel_event,
                 )
                 result = diarized.result

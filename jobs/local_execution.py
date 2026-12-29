@@ -14,6 +14,7 @@ from django.utils import timezone
 from jobs.diarization_run import (
     DiarizationOutcome,
     diarization_enabled,
+    load_known_speaker_references,
     public_diarization_payload,
     run_diarization,
     wants_word_timestamps,
@@ -46,6 +47,7 @@ from synthesis.service import (
     synthesize_text,
 )
 from transcriptions.chapter_windows import ChapterMarkError, parse_chapter_marks
+from transcriptions.known_speakers.voiceprints import ReferenceAudio
 from transcriptions.profiles import (
     ProfileTranscription,
     get_transcription_profile,
@@ -141,6 +143,14 @@ def execute_transcription_job(*, job_id: str, task_result_id: str) -> dict[str, 
             audio_path = extracted_audio_path
 
         diarization = job.diarization_option
+        references: list[ReferenceAudio] = []
+        if diarization_enabled(diarization):
+            references = load_known_speaker_references(
+                diarization,
+                fetched=(
+                    {str(job.input_data["url"]): media.path} if media.source_kind == "url" else {}
+                ),
+            )
         profile_run: ProfileTranscription | None = None
         if job.profile:
             profile_run = run_profile_for_job(job=job, audio_path=audio_path)
@@ -163,9 +173,7 @@ def execute_transcription_job(*, job_id: str, task_result_id: str) -> dict[str, 
                 diarization,
                 audio_path=audio_path,
                 result=result,
-                fetched=(
-                    {str(job.input_data["url"]): media.path} if media.source_kind == "url" else {}
-                ),
+                references=references,
             )
             result = diarized.result
         metadata = local_transcript_metadata(

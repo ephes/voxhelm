@@ -73,6 +73,13 @@ class DiarizationConfigurationError(DiarizationError):
     """Raised when diarization settings are incomplete or invalid."""
 
 
+class NoSpeakerLabelsError(DiarizationError):
+    """The diarization ran, but nothing in the recording can be labeled.
+
+    A recording without speech gives the same outcome on every attempt.
+    """
+
+
 class DiarizationBackendProtocol(Protocol):
     def diarize(
         self,
@@ -362,7 +369,7 @@ def apply_speaker_labels(
 ) -> TranscriptionResult:
     normalized_turns = normalize_speaker_turns(turns)
     if not normalized_turns:
-        raise DiarizationError("Diarization backend returned no usable speaker turns.")
+        raise NoSpeakerLabelsError("Diarization backend returned no usable speaker turns.")
 
     labeled_segments = []
     assigned_count = 0
@@ -377,7 +384,7 @@ def apply_speaker_labels(
             assigned_count += 1
         labeled_segments.append(replace(segment, speaker=speaker or segment.speaker))
     if assigned_count == 0:
-        raise DiarizationError("Diarization speaker turns did not overlap transcript segments.")
+        raise NoSpeakerLabelsError("Diarization speaker turns did not overlap transcript segments.")
     return replace(result, segments=labeled_segments)
 
 

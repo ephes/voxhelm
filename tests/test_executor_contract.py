@@ -27,6 +27,7 @@ from tests.test_jobs import configure_task_backend
 from tests.test_remote_workers import enable_remote_workers, producer_headers, stage_upload
 from transcriptions.backends.whispercpp import WhisperCppBackend
 from transcriptions.diarization import Diarization, PyannoteDiarizationBackend, SpeakerTurn
+from transcriptions.errors import ApiError
 from transcriptions.known_speakers.embedding_backend import PyannoteEmbeddingBackend
 from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
 
@@ -140,6 +141,15 @@ def run_remotely(client, settings, payload: dict[str, Any]) -> dict[str, Any]:
     body = client.get(job_url, **producer_headers()).json()
     assert outcome is remote_worker_cli.WorkerOutcome.SUCCEEDED, body
     return body
+
+
+def run_failing(client, settings, payload: dict[str, Any], *, remote: bool) -> Job:
+    """One attempt that fails; the job as it is stored afterwards."""
+    if not remote:
+        return Job.objects.get(id=run_locally(client, settings, payload)["id"])
+    with pytest.raises(AssertionError, match="FAILED"):
+        run_remotely(client, settings, payload)
+    return Job.objects.get(task_ref="remote")
 
 
 def published(client, body: dict[str, Any]) -> dict[str, tuple[str, bytes]]:
@@ -297,6 +307,70 @@ def test_fetched_files_are_removed(client, settings, engines, tmp_path, db):
     run_locally(client, settings, payload)
     run_remotely(client, settings, payload)
     assert [path for path in Path(tmp_path).glob("fetched-*")] == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "remote"])
+def test_a_dead_reference_fails_before_the_transcription(
+    client, settings, engines, monkeypatch, tmp_path, remote
+):
+    transcribed: list[Path] = []
+
+    def transcribe(self, audio_path, params):
+        transcribed.append(audio_path)
+        return fake_transcribe(self, audio_path, params)
+
+    fetch = media_module.fetch_allowed_url_to_tempfile
+
+    def fetch_input_only(*, source_url: str, **kwargs: Any):
+        if source_url != EPISODE_URL:
+            raise ApiError("The reference is gone.")
+        return fetch(source_url=source_url, **kwargs)
+
+    monkeypatch.setattr(WhisperCppBackend, "transcribe", transcribe)
+    monkeypatch.setattr(media_module, "fetch_allowed_url_to_tempfile", fetch_input_only)
+    option = known_speaker_option()
+    reference = option["known_speakers"][0]["references"][0]
+    reference["audio"]["url"] = "https://media.example.com/gone.wav"
+    payload = {
+        "job_type": "transcribe",
+        "input": {"kind": "url", "url": EPISODE_URL},
+        "output": {"formats": ["text"]},
+        "diarization": option,
+    }
+
+    job = run_failing(client, settings, payload, remote=remote)
+
+    assert transcribed == []
+    # A download can recover, so a remote job keeps its other attempts.
+    assert job.state == (Job.State.QUEUED if remote else Job.State.FAILED)
+    assert list(tmp_path.glob("fetched-*")) == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "turns",
+    [[], [SpeakerTurn(100.0, 101.0, "SPEAKER_00")]],
+    ids=["no turns", "turns beside the text"],
+)
+def test_a_recording_without_speakers_is_transcribed_once(
+    client, settings, engines, monkeypatch, turns
+):
+    monkeypatch.setattr(
+        PyannoteDiarizationBackend,
+        "diarize",
+        lambda self, audio_path, params=None: Diarization(turns),
+    )
+    payload = {
+        "job_type": "transcribe",
+        "input": {"kind": "url", "url": EPISODE_URL},
+        "output": {"formats": ["text"]},
+        "diarization": {"enabled": True},
+    }
+
+    job = run_failing(client, settings, payload, remote=True)
+
+    assert (job.state, job.attempt_count, job.max_attempts) == (Job.State.FAILED, 1, 3)
 
 
 def test_artifact_table_uses_the_stored_kinds() -> None:

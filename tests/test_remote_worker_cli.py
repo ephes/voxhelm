@@ -308,17 +308,24 @@ def test_process_claim_uploads_known_speaker_sidecar(
     install_fake_download(monkeypatch, tmp_path)
     monkeypatch.setattr(worker_claim, "build_backend_service", lambda **_: FakeSttService())
 
+    loaded: list[Any] = [object()]
+
+    def fake_load_references(diarization: dict[str, Any], *, fetched: dict[str, Path]) -> list[Any]:
+        assert list(fetched) == ["https://media.example.com/episode.mp3"]
+        assert fetched["https://media.example.com/episode.mp3"].exists()
+        return loaded
+
     def fake_run_known_speaker(
         diarization: dict[str, Any],
         *,
         audio_path: Path,
         result: TranscriptionResult,
-        fetched: dict[str, Path],
+        references: list[Any],
         cancel_event: Any = None,
     ) -> DiarizationOutcome:
         assert cancel_event is not None
         assert not cancel_event.is_set()
-        assert fetched == {"https://media.example.com/episode.mp3": audio_path}
+        assert references is loaded
         assert diarization["strategy"] == "pyannote_known_speaker"
         speakers = {
             "version": 1,
@@ -334,6 +341,7 @@ def test_process_claim_uploads_known_speaker_sidecar(
         }
         return DiarizationOutcome(result, speakers=speakers)
 
+    monkeypatch.setattr(worker_claim, "load_known_speaker_references", fake_load_references)
     monkeypatch.setattr("jobs.diarization_run._run_known_speaker", fake_run_known_speaker)
     releases: list[bool] = []
     monkeypatch.setattr(

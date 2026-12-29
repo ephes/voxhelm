@@ -2591,6 +2591,8 @@ attempt, including the original job URL. Source ranges are decoded by ffmpeg's s
 and duration options before PCM allocation; only interval samples reach reference
 window extraction. Output seeking preserves codec priming/resampling and may decode
 and discard preceding frames; this bounds PCM memory rather than decode CPU time.
+They are loaded before the transcription, so a reference that cannot be downloaded or
+decoded fails the attempt at once.
 See [reference ownership and decoding](specs/known-speaker-diarization.md#reference-source-lifetime-and-interval-decoding).
 
 MP3/OGG speech export runs ffmpeg in its own process group with a positive

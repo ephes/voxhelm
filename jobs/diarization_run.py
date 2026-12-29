@@ -131,14 +131,14 @@ def run_diarization(
     *,
     audio_path: Path,
     result: TranscriptionResult,
-    fetched: Mapping[str, Path],
+    references: list[ReferenceAudio],
     cancel_event: Event | None = None,
 ) -> DiarizationOutcome:
     """Label ``result`` by the option's strategy; known speakers also give the sidecar.
 
-    ``fetched`` maps the URL of the job's input to its local file, so that references into
-    the same recording do not download it again. The speaker models are released at the
-    end, also after a failure: torch's MPS cache grew with every diarized job.
+    ``references`` come from ``load_known_speaker_references``. The speaker models are
+    released at the end, also after a failure: torch's MPS cache grew with every diarized
+    job.
     """
     strategy = diarization_strategy(option)
     with speaker_models_released():
@@ -147,7 +147,7 @@ def run_diarization(
                 option,
                 audio_path=audio_path,
                 result=result,
-                fetched=fetched,
+                references=references,
                 cancel_event=cancel_event,
             )
         if strategy == ANONYMOUS_STRATEGY:
@@ -165,11 +165,10 @@ def _run_known_speaker(
     *,
     audio_path: Path,
     result: TranscriptionResult,
-    fetched: Mapping[str, Path],
+    references: list[ReferenceAudio],
     cancel_event: Event | None,
 ) -> DiarizationOutcome:
     config = known_speaker_config(option)
-    references = load_known_speaker_references(option, fetched=fetched)
     backend = get_known_speaker_backend(config.embedding_model)
     job_audio_samples = decode_mono_16k(audio_path)
     diarization = collect_anonymous_turns(option, audio_path)
@@ -215,7 +214,10 @@ def load_known_speaker_references(
 ) -> list[ReferenceAudio]:
     """Decode every reference; each source is downloaded once and removed at the end.
 
-    The files in ``fetched`` belong to the caller and stay.
+    Called before the transcription, so that a dead reference URL fails the job before the
+    expensive part. Empty for a job without known speakers. ``fetched`` maps the URL of the
+    job's input to its local file, so that references into the same recording do not
+    download it again; its files belong to the caller and stay.
     """
     references: list[ReferenceAudio] = []
     downloaded: dict[str, Path] = {}
