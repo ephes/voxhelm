@@ -70,26 +70,30 @@ def worker_scenario(root):
     status, first = submit()
     assert status == 201
     ctx = multiprocessing.get_context("spawn")
-    started = ctx.Event()
-    worker = ctx.Process(target=parked_worker, args=(root, started))
-    try:
-        worker.start()
-        assert started.wait(30), "the worker did not start the job"
-        # A second worker must not touch the job of a live one.
-        run_worker(batch=True)
-        assert Job.objects.get(pk=first["id"]).state == "running", "live job was failed"
-    finally:
-        worker.kill()  # no Python cleanup, as after a crash
-        worker.join(10)
+    # The second worker finds the job of the first and starts it once more.
+    for attempt in (1, 2):
+        started = ctx.Event()
+        worker = ctx.Process(target=parked_worker, args=(root, started))
+        try:
+            worker.start()
+            assert started.wait(30), "the worker did not start the job"
+            if attempt == 2:
+                # Another worker must not touch the job of a live one. This process then
+                # counts as a live worker until it ends, so not earlier.
+                run_worker(batch=True)
+            assert Job.objects.get().state == "running", "live job was settled"
+        finally:
+            worker.kill()  # no Python cleanup, as after a crash
+            worker.join(10)
+    assert len(DBTaskResult.objects.get().worker_ids) == 2
 
     run_worker(batch=True)
     job = Job.objects.get(pk=first["id"])
     assert (job.state, bool(job.finished_at)) == ("failed", True), "job stayed running"
     assert "interrupted" in job.error_detail
-    assert DBTaskResult.objects.get().status == "FAILED"
-    assert DBTaskResult.objects.get().task_result.errors[0].exception_class.__name__ == (
-        "LocalWorkInterrupted"
-    )
+    task = DBTaskResult.objects.get()
+    assert task.status == "FAILED"
+    assert task.task_result.errors[0].exception_class.__name__ == "LocalWorkInterrupted"
     status, second = submit()
     assert status == 201 and second["id"] != first["id"], "resubmission returned the dead job"
 

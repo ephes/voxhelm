@@ -2,8 +2,9 @@
 
 Remote jobs recover through their lease. Local tasks and the operator console's direct
 transcriptions have none: after a crash, power loss or a kill during a deploy they would
-stay "running" for good, and a resubmission would return the same dead job. The next
-process of the same role marks them failed when it starts.
+stay "running" for good, and a resubmission would return the same dead job. When the next
+process of the same role starts, it puts a local task's job back into the queue once, because
+not every producer submits a failed job again, and marks everything else failed.
 """
 
 from __future__ import annotations
@@ -16,10 +17,11 @@ from typing import IO
 
 from django.db import connection, transaction
 from django.utils import timezone
+from django_tasks.base import TaskResultStatus
 from django_tasks_db.models import DBTaskResult
 
 from jobs.job_state import acquire_sqlite_write_lock
-from jobs.models import Job
+from jobs.models import Job, StagedMedia
 
 LOGGER = logging.getLogger(__name__)
 
@@ -52,15 +54,19 @@ def recover_unless_role_is_alive(role: str, recover: Callable[[], int]) -> None:
         else:
             count = recover()
             if count:
-                LOGGER.warning("Marked %d interrupted job(s) or task(s) as failed.", count)
+                LOGGER.warning("Settled %d interrupted job(s) or task(s).", count)
         finally:
             fcntl.flock(lock, fcntl.LOCK_SH)
     except Exception:
         LOGGER.exception("Could not recover interrupted local work of role %s.", role)
 
 
-def fail_interrupted_tasks(*, backend_name: str, queue_names: list[str]) -> int:
-    """Fail the tasks a dead worker left running, together with their jobs."""
+def settle_interrupted_tasks(*, backend_name: str, queue_names: list[str]) -> int:
+    """Put the tasks a dead worker left running back into the queue, once, with their jobs.
+
+    A second worker that died on the same task fails it: a job that takes its worker down
+    with it must not do so again and again.
+    """
     tasks = DBTaskResult.objects.running().filter(backend_name=backend_name)
     if "*" not in queue_names:
         tasks = tasks.filter(queue_name__in=queue_names)
@@ -69,18 +75,35 @@ def fail_interrupted_tasks(*, backend_name: str, queue_names: list[str]) -> int:
         acquire_sqlite_write_lock()
         interrupted = list(tasks)
         for task in interrupted:
-            task.set_failed(LocalWorkInterrupted(INTERRUPTED_MESSAGE))
-            Job.objects.filter(
+            job = Job.objects.filter(
                 execution_mode=Job.ExecutionMode.DJANGO_TASKS,
                 django_task_id=str(task.id),
                 state__in=[Job.State.QUEUED, Job.State.RUNNING],
-            ).update(
-                state=Job.State.FAILED,
-                error_detail=INTERRUPTED_MESSAGE,
-                finished_at=now,
-                updated_at=now,
-            )
+            ).first()
+            if job is not None and len(task.worker_ids) < 2 and _input_is_available(job):
+                task.status = TaskResultStatus.READY
+                task.started_at = None
+                task.save(update_fields=["status", "started_at"])
+                job.state = Job.State.QUEUED
+                job.started_at = None
+                job.save(update_fields=["state", "started_at", "updated_at"])
+                LOGGER.warning("Put interrupted job %s back into the queue.", job.id)
+                continue
+            task.set_failed(LocalWorkInterrupted(INTERRUPTED_MESSAGE))
+            if job is not None:
+                job.state = Job.State.FAILED
+                job.error_detail = INTERRUPTED_MESSAGE
+                job.finished_at = now
+                job.save(update_fields=["state", "error_detail", "finished_at", "updated_at"])
     return len(interrupted)
+
+
+def _input_is_available(job: Job) -> bool:
+    """Whether the job can start over: its staged upload is deleted once the job has read it."""
+    return (
+        job.input_data.get("kind") != "upload"
+        or StagedMedia.objects.filter(claimed_by_job=job).exists()
+    )
 
 
 def fail_interrupted_direct_transcriptions() -> int:

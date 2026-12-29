@@ -4,7 +4,7 @@ from typing import Any
 
 from django_tasks_db.management.commands.db_worker import Command as DbWorkerCommand
 
-from jobs.recovery import fail_interrupted_tasks, recover_unless_role_is_alive
+from jobs.recovery import recover_unless_role_is_alive, settle_interrupted_tasks
 
 
 class Command(DbWorkerCommand):
@@ -16,7 +16,7 @@ class Command(DbWorkerCommand):
     def handle(self, *, queue_name: str, backend_name: str, **options: Any) -> None:
         recover_unless_role_is_alive(
             "db_worker",
-            lambda: fail_interrupted_tasks(
+            lambda: settle_interrupted_tasks(
                 backend_name=backend_name, queue_names=queue_name.split(",")
             ),
         )

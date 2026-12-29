@@ -6,11 +6,13 @@ from types import SimpleNamespace
 import pytest
 from django.utils import timezone
 from django_tasks.base import TaskResultStatus
+from django_tasks_db.models import DBTaskResult
 
-from jobs import job_state, local_artifacts, local_execution
+from jobs import job_state, local_artifacts, local_execution, recovery
 from jobs.artifacts import FilesystemArtifactStore, get_artifact_store
 from jobs.media import DownloadedMedia
-from jobs.models import Job, JobArtifact, PendingArtifactDeletion
+from jobs.models import Job, JobArtifact, PendingArtifactDeletion, StagedMedia
+from jobs.tasks import run_synthesis_job
 from synthesis.service import SynthesisResult
 from tests.test_remote_process_contracts import run_contract
 from tests.test_remote_worker_cli import sample_transcription_result
@@ -438,9 +440,46 @@ def test_killed_process_does_not_leave_its_jobs_running(tmp_path, scenario):
     run_contract(tmp_path, "tests.interrupted_work_contracts", scenario)
 
 
-def test_failed_recovery_does_not_keep_a_process_from_starting(monkeypatch, tmp_path, caplog):
-    from jobs import recovery
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("input_data", "staged", "workers", "state"),
+    [
+        ({"kind": "url", "url": "https://example.org/a.mp3"}, False, 1, "queued"),
+        ({"kind": "upload"}, True, 1, "queued"),
+        ({"kind": "upload"}, False, 1, "failed"),
+        ({"kind": "url", "url": "https://example.org/a.mp3"}, False, 2, "failed"),
+    ],
+)
+def test_interrupted_job_starts_over_once_while_its_input_exists(
+    input_data, staged, workers, state
+):
+    job = Job.objects.create(producer="synthetic", job_type="transcribe", input_data=input_data)
+    if staged:
+        StagedMedia.objects.create(
+            producer="synthetic", claimed_by_job=job, expires_at=timezone.now()
+        )
+    task_id = str(run_synthesis_job.enqueue(str(job.id)).id)
+    task = DBTaskResult.objects.get()
+    for number in range(workers):
+        task.claim(f"dead-worker-{number}")
+    assert job_state.initialize_running_job(job_id=str(job.id), task_result_id=task_id)
 
+    assert recovery.settle_interrupted_tasks(backend_name="default", queue_names=["*"]) == 1
+
+    job.refresh_from_db()
+    assert job.state == state
+    waiting = DBTaskResult.objects.ready()
+    if state == "failed":
+        assert job.finished_at and "interrupted" in job.error_detail
+        assert DBTaskResult.objects.get().status == "FAILED"
+        return
+    # A client that polls meanwhile sees a waiting job, and the same task may run it.
+    assert str(waiting.get().id) == job.django_task_id
+    assert (job.started_at, job_state.serialize_job(job)["state"]) == (None, "queued")
+    assert job_state.initialize_running_job(job_id=str(job.id), task_result_id=task_id)
+
+
+def test_failed_recovery_does_not_keep_a_process_from_starting(monkeypatch, tmp_path, caplog):
     monkeypatch.setitem(recovery.connection.settings_dict, "NAME", tmp_path / "db.sqlite3")
     monkeypatch.setattr(recovery, "_role_locks", {})
 
