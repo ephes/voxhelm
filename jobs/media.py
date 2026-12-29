@@ -7,18 +7,19 @@ import mimetypes
 import queue
 import socket
 import ssl
+import string
 import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse, urlsplit
 from urllib.request import (
     HTTPHandler,
     HTTPRedirectHandler,
@@ -82,14 +83,33 @@ class DownloadedMedia:
 
 
 def detect_media_suffix(filename_or_url: str, content_type: str) -> str:
-    lower_name = filename_or_url.lower()
-    for suffix in SUPPORTED_SUFFIXES:
-        if lower_name.endswith(suffix):
+    return detect_known_suffix(
+        filename_or_url,
+        content_type,
+        suffixes=SUPPORTED_SUFFIXES,
+        content_type_suffixes=CONTENT_TYPE_SUFFIXES,
+    )
+
+
+def detect_known_suffix(
+    filename_or_url: str,
+    content_type: str,
+    *,
+    suffixes: Mapping[str, str],
+    content_type_suffixes: Mapping[str, str],
+) -> str:
+    """The media suffix of a URL's path or a file name, else of the content type."""
+    # A signed query or a fragment neither hides nor confers a suffix. Upload names keep
+    # their literal ending.
+    is_url = "://" in filename_or_url
+    name = (urlsplit(filename_or_url).path if is_url else filename_or_url).lower()
+    for suffix in suffixes:
+        if name.endswith(suffix):
             return suffix
-    if content_type in CONTENT_TYPE_SUFFIXES:
-        return CONTENT_TYPE_SUFFIXES[content_type]
+    if content_type in content_type_suffixes:
+        return content_type_suffixes[content_type]
     guessed = mimetypes.guess_extension(content_type, strict=False) or ""
-    return guessed if guessed in SUPPORTED_SUFFIXES else ""
+    return guessed if guessed in suffixes else ""
 
 
 def is_video_path(path: Path, *, content_type: str | None = None) -> bool:
@@ -431,6 +451,8 @@ def fetch_allowed_url_to_tempfile(
     VOXHELM_URL_FETCH_TIMEOUT_SECONDS. Failures another try may fix raise
     TransientFetchError; this function never retries by itself.
     """
+    # Umlauts and spaces of a pasted URL cannot go on the wire; an encoded URL stays as is.
+    source_url = quote(source_url.strip(), safe=string.punctuation)
     validate_allowed_media_url(source_url)
     request = Request(source_url, headers={"User-Agent": "voxhelm/0.1", "Accept": accept})
     temp_path: Path | None = None

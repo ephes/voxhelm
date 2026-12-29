@@ -47,6 +47,14 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(AUDIO_BYTES)
             return
+        if self.path.split("?")[0] in {"/signed.m4a", "/Gr%C3%B6%C3%9Fe%201.mp3"}:
+            # What a store answers for a file whose type it does not know.
+            self.send_response(200)
+            self.send_header("Content-Type", "binary/octet-stream")
+            self.send_header("Content-Length", str(len(AUDIO_BYTES)))
+            self.end_headers()
+            self.wfile.write(AUDIO_BYTES)
+            return
         if self.path in {
             "/partial",
             "/partial-no-range",
@@ -95,6 +103,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/downgrade": "http://media.example.com/file.mp3",
             "/other-loopback-name": f"http://localhost:{port}/file.mp3",
             "/ftp": "ftp://127.0.0.1/file.mp3",
+            "/to-signed": "/signed.m4a?signature=abc",
         }
         if self.path.startswith("/loop/"):
             hop = int(self.path.rsplit("/", 1)[1])
@@ -231,6 +240,27 @@ def test_incomplete_media_is_refused_before_allocating_a_file(
     assert list(isolated_tempdir.iterdir()) == []
     assert len(_Handler.requests_seen) == 1
     assert retry_sleeps == []
+
+
+@pytest.mark.parametrize("fetch", ENTRY_POINTS)
+@pytest.mark.parametrize(
+    ("path", "suffix"),
+    [
+        ("/signed.m4a?signature=abc", ".m4a"),
+        ("/signed.m4a#t=30", ".m4a"),
+        ("/signed.m4a?next=/video.mp4", ".m4a"),
+        ("/to-signed", ".m4a"),
+        # As pasted into the operator console; the server only knows the encoded path.
+        ("/Größe 1.mp3", ".mp3"),
+        ("/Gr%C3%B6%C3%9Fe%201.mp3", ".mp3"),
+    ],
+)
+def test_suffix_comes_from_the_url_path_and_odd_characters_are_encoded(
+    fetch, path, suffix, media_server, local_allowlist, isolated_tempdir
+):
+    result = fetch(f" {media_server}{path}")
+    assert result.suffix == suffix
+    assert result.read_bytes() == AUDIO_BYTES
 
 
 @pytest.mark.parametrize("fetch", ENTRY_POINTS)

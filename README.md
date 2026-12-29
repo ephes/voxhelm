@@ -886,7 +886,9 @@ responses: at most 2 MiB (413 above it), 128 nesting levels, unique members at e
 level and finite numbers. Malformed UTF-8, parser resource failures and invalid JSON
 return a fixed 400 before media fetching. URL media suffixes come from the path, so
 signed query strings and fragments neither remove nor confer an audio suffix;
-uploaded filenames keep their existing behavior.
+uploaded filenames keep their existing behavior. The same holds for batch job and
+reference URLs. Non-ASCII characters and spaces in a URL are percent-encoded before the
+download.
 
 JSON URL input:
 

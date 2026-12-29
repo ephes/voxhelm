@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Diarized jobs report two more optional fields in `result_metadata.diarization`: `exclusive_turns`, pyannote's speaker turns without overlaps under the transcript's labels, and `quality`, the speech per label with the warnings `imbalanced_speaker_clusters` (a label with less than 2 % of the speech) and `speaker_count_mismatch` (another number of speakers than requested). Labels in transcripts do not change, and consumers that do not know the fields are not affected. Remote workers send them with their next update.
+- Batch jobs accept audio URLs with a query string or fragment (`episode.m4a?signature=...`, also after a redirect) when the server sends a content type Voxhelm does not know. The file type now comes from the URL's path, as it already did for synchronous requests; such jobs used to fail with "Unsupported remote media type". Remote workers get this with their next update.
+- URLs with umlauts, other non-ASCII characters or spaces are encoded before the download. They used to end in an unhandled error (HTTP 500 in the operator console and for synchronous requests).
 - `GET /v1/health` reports the batch queue: how many jobs wait, how long the oldest has waited and for how long nothing has moved although a job is open. It used to answer `ok` even with a hanging worker.
 - The German Kokoro voice speaks the short ü again ("müssen", "fünf Stück", "Küche"). espeak-ng writes it as `ʏ`, which the Kokoro vocabulary lacks, so the sound was dropped; it is now spoken as `y`.
 - The German Kokoro voice no longer says "en" and "de" around English words ("Das neue Update"): the language marks espeak-ng puts there are removed before synthesis.

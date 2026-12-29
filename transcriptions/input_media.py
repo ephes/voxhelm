@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-import mimetypes
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Final
-from urllib.parse import urlsplit
 
 from django.conf import settings
 
-from jobs.media import fetch_allowed_url_to_tempfile, write_uploaded_media_to_tempfile
+from jobs.media import (
+    detect_known_suffix,
+    fetch_allowed_url_to_tempfile,
+    write_uploaded_media_to_tempfile,
+)
 
 SUPPORTED_SUFFIXES: Final[dict[str, str]] = {
     ".flac": "audio/flac",
@@ -55,13 +57,9 @@ def download_allowed_url_to_tempfile(*, source_url: str) -> Path:
 
 
 def detect_suffix(filename_or_url: str, content_type: str) -> str:
-    # Upload names retain their literal suffix semantics.
-    parsed = urlsplit(filename_or_url) if "://" in filename_or_url else None
-    lower_name = (parsed.path if parsed is not None else filename_or_url).lower()
-    for suffix in SUPPORTED_SUFFIXES:
-        if lower_name.endswith(suffix):
-            return suffix
-    if content_type in CONTENT_TYPE_SUFFIXES:
-        return CONTENT_TYPE_SUFFIXES[content_type]
-    guessed = mimetypes.guess_extension(content_type, strict=False) or ""
-    return guessed if guessed in SUPPORTED_SUFFIXES else ""
+    return detect_known_suffix(
+        filename_or_url,
+        content_type,
+        suffixes=SUPPORTED_SUFFIXES,
+        content_type_suffixes=CONTENT_TYPE_SUFFIXES,
+    )
