@@ -1442,7 +1442,8 @@ the same completion again, up to five times after pauses of 1, 5, 15, 30 and 60 
 manifest. It repeats the upload of a finished result after the same pauses, whatever
 the HTTP timeout, when the store cannot be reached or answers HTTP 429 or 5xx. A failure
 report is repeated like the completion, also after HTTP 429 and any 5xx, because a lost
-report leaves the job leased until the lease expires. Workers up to 0.1.18 send the
+report leaves the job leased until the lease expires. Local background jobs repeat their
+uploads after the same pauses. Workers up to 0.1.18 send the
 completion once more and repeat neither the upload nor the failure report. The server answers 503 when the
 artifact store cannot be reached or returns HTTP 429 or 5xx, when the verification
 budget runs out, and when the database stays locked. Each send has the configured HTTP timeout. Inference runs

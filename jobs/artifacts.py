@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Protocol
 
 import boto3
+from boto3.exceptions import S3UploadFailedError
 from botocore.config import Config
 from botocore.exceptions import ClientError, HTTPClientError
 from botocore.exceptions import ConnectionError as S3ConnectionError
@@ -32,6 +33,9 @@ def is_store_connection_error(exc: BaseException | None) -> bool:
 
 def is_transient_store_error(exc: BaseException) -> bool:
     """A connection error, or an answer that says "later" (HTTP 429 or 5xx)."""
+    if isinstance(exc, S3UploadFailedError) and exc.__context__ is not None:
+        # upload_file wraps the store's answer.
+        exc = exc.__context__
     if isinstance(exc, ClientError):
         status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
         return isinstance(status, int) and (status == 429 or status >= 500)
