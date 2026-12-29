@@ -7,7 +7,13 @@ import sys
 from datetime import timedelta
 from unittest.mock import patch
 
-from tests.process_contracts import create_database, initialize, make_job
+from tests.process_contracts import (
+    HANG_SECONDS,
+    await_step,
+    create_database,
+    initialize,
+    make_job,
+)
 
 
 def delete_child(root, kind, row_pk, job_id, target, deleted, park, mutation):
@@ -20,7 +26,7 @@ def delete_child(root, kind, row_pk, job_id, target, deleted, park, mutation):
         original(**kwargs)
         if kwargs["key"] == target:
             deleted.set()
-            assert park.wait(30), "parent did not kill deletion process"
+            assert park.wait(HANG_SECONDS), "parent did not kill deletion process"
 
     retention.delete_stored_object = delete_then_park
     if mutation == "ignore_references":
@@ -111,7 +117,7 @@ def retention_scenario(root, kind, mutation):
     )
     try:
         child.start()
-        assert deleted.wait(15), "external deletion did not execute"
+        await_step(deleted, [child], "external deletion did not execute")
         assert not (settings.VOXHELM_ARTIFACT_ROOT / target).exists()
         assert (settings.VOXHELM_ARTIFACT_ROOT / canary).is_file(), "referenced canary removed"
         assert (settings.VOXHELM_ARTIFACT_ROOT / canary).read_bytes() == b"safe"

@@ -7,7 +7,6 @@ import logging
 import math
 import subprocess
 import sys
-import time
 import wave
 from pathlib import Path
 from typing import Any
@@ -18,6 +17,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from jobs import remote_worker_cli, worker_claim
 from jobs.local_execution import local_transcript_metadata
 from jobs.remote_results import sanitize_remote_result_metadata
+from tests.real_time import assert_interrupted
 from tests.test_remote_worker_cli import (
     RecordingClient,
     base_claim,
@@ -396,13 +396,11 @@ def test_a_hanging_whispercpp_run_is_stopped(
     backend = WhisperCppBackend(
         binary_path=str(cli), model_name=str(model), processors=1, min_timeout_seconds=1
     )
-    started = time.monotonic()
-    with pytest.raises(ChildProcessTimeout, match="1 s time limit"):
+    with assert_interrupted(), pytest.raises(ChildProcessTimeout, match="1 s time limit"):
         backend.transcribe(
             tmp_path / "episode.mp3",
             TranscribeParams(request_model="whisper-1", prompt=None, language="de"),
         )
-    assert time.monotonic() - started < 30
 
 
 def test_threshold_zero_lets_a_partial_transcript_through(

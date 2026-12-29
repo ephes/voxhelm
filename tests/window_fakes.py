@@ -19,17 +19,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.fake_programs import write_program
 from transcriptions import windows
 
 TURBO_WEIGHTS = b"turbo weights"
-FAKE_WHISPER = """#!{python}
+FAKE_WHISPER = """\
 import json, sys
 from pathlib import Path
 
@@ -79,14 +79,14 @@ Path(base + ".json").write_text(
     json.dumps({{"result": {{"language": code}}, "transcription": [{{"tokens": tokens}}]}})
 )
 """
-FAKE_FFMPEG = """#!{python}
+FAKE_FFMPEG = """\
 import sys
 from pathlib import Path
 
 args = sys.argv[1:]
 Path(args[-1]).write_text(args[args.index("-ss") + 1])
 """
-FAKE_FFPROBE = """#!{python}
+FAKE_FFPROBE = """\
 import json, sys
 from pathlib import Path
 
@@ -190,29 +190,24 @@ def install_fake_window_runtime(
     (root / "models" / "ggml-large-v3.bin").write_bytes(b"large-v3 weights")
     monkeypatch.setattr(windows, "WINDOW_MODEL_SHA256", hashlib.sha256(TURBO_WEIGHTS).hexdigest())
     cli = root / "whisper-cli"
-    cli.write_text(
+    write_program(
+        cli,
         FAKE_WHISPER.format(
-            python=sys.executable,
             calls=str(runtime.calls_path),
             chapter_calls=str(runtime.chapter_calls_path),
             config=str(runtime.config_path),
         ),
-        encoding="utf-8",
     )
-    cli.chmod(0o755)
     ffprobe = root / "ffprobe"
-    ffprobe.write_text(
+    write_program(
+        ffprobe,
         FAKE_FFPROBE.format(
-            python=sys.executable,
             calls=str(runtime.ffprobe_calls_path),
             config=str(runtime.config_path),
         ),
-        encoding="utf-8",
     )
-    ffprobe.chmod(0o755)
     ffmpeg = root / "ffmpeg"
-    ffmpeg.write_text(FAKE_FFMPEG.format(python=sys.executable), encoding="utf-8")
-    ffmpeg.chmod(0o755)
+    write_program(ffmpeg, FAKE_FFMPEG)
     runtime.temp_root.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(runtime.temp_root))
     settings.VOXHELM_WHISPERCPP_BIN = str(cli)

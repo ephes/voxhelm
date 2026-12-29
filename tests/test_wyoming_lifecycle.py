@@ -19,6 +19,7 @@ from wyoming.info import Describe
 from wyoming.tts import Synthesize
 
 from synthesis import loudness
+from tests.real_time import STUCK_SECONDS, assert_interrupted
 from tests.test_wyoming import (
     ONE_SECOND_PCM,
     ClosingWriter,
@@ -426,14 +427,14 @@ def test_real_tcp_shutdown_does_not_wait_for_clients(monkeypatch, tmp_path, clie
         entered.set()
         if client_state == "not-reading":
             return SimpleNamespace(audio_path=speech_path)
-        release.wait(10)
+        release.wait(STUCK_SECONDS)
         raise RuntimeError("synthetic")
 
     monkeypatch.setattr(wyoming, "synthesize_text", blocking_synthesize)
     config = limit_config()
     admission = WyomingAdmission()
 
-    async def flow() -> float:
+    async def flow() -> None:
         server = wyoming.AsyncServer.from_uri("tcp://127.0.0.1:0")
         await server.start(
             lambda r, w: WyomingSttEventHandler(
@@ -451,20 +452,18 @@ def test_real_tcp_shutdown_does_not_wait_for_clients(monkeypatch, tmp_path, clie
         if client_state == "not-reading":
             # Let the server fill the socket buffers while this client reads nothing.
             await asyncio.sleep(0.3)
-        started = time.monotonic()
-        await asyncio.wait_for(shutdown_wyoming_server(server, admission), 5)
-        elapsed = time.monotonic() - started
+        # Clients and inference stay stuck until ``release``, set only after the shutdown.
+        with assert_interrupted():
+            await shutdown_wyoming_server(server, admission)
         if client_state != "not-reading":
             assert await asyncio.wait_for(reader.read(), 5) == b""
         writer.close()
         release.set()
-        return elapsed
 
     try:
-        elapsed = asyncio.run(flow())
+        asyncio.run(flow())
     finally:
         release.set()
-    assert elapsed < 2
     assert admission.connections == 0 and not admission.handlers
 
 

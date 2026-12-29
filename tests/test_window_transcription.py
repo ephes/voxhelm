@@ -8,7 +8,6 @@ import json
 import math
 import os
 import subprocess
-import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -19,6 +18,7 @@ from django_tasks_db.models import DBTaskResult
 
 from jobs.models import Job, JobArtifact, StagedMedia
 from lane_scheduler import InferenceCancelled
+from tests.fake_programs import write_program
 from transcriptions import windows
 from transcriptions.cancellation import ChildProcessTimeout
 from transcriptions.types import BackendUnavailableError
@@ -31,7 +31,7 @@ from transcriptions.windows import (
 )
 
 TRANSCRIPT_MARKER = "Geheimer Transkripttext"
-FAKE_WHISPER = """#!{python}
+FAKE_WHISPER = """\
 import json, sys
 from pathlib import Path
 
@@ -54,7 +54,7 @@ base = args[args.index("-of") + 1]
 text = "{{not json" if mode == "bad-json" else Path({payload!r}).read_text()
 Path(base + ".json").write_text(text)
 """
-FAKE_FFMPEG = """#!{python}
+FAKE_FFMPEG = """\
 import json, sys
 from pathlib import Path
 
@@ -172,23 +172,17 @@ def window_runtime(settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     whisper_args = tmp_path / "whisper-args.json"
     ffmpeg_args = tmp_path / "ffmpeg-args.json"
     cli = tmp_path / "whisper-cli"
-    cli.write_text(
+    write_program(
+        cli,
         FAKE_WHISPER.format(
-            python=sys.executable,
             record=str(whisper_args),
             mode=str(whisper_mode),
             payload=str(payload),
             marker=TRANSCRIPT_MARKER,
         ),
-        encoding="utf-8",
     )
-    cli.chmod(0o755)
     ffmpeg = tmp_path / "ffmpeg"
-    ffmpeg.write_text(
-        FAKE_FFMPEG.format(python=sys.executable, record=str(ffmpeg_args), mode=str(ffmpeg_mode)),
-        encoding="utf-8",
-    )
-    ffmpeg.chmod(0o755)
+    write_program(ffmpeg, FAKE_FFMPEG.format(record=str(ffmpeg_args), mode=str(ffmpeg_mode)))
     temp_root = tmp_path / "tmp"
     temp_root.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temp_root))

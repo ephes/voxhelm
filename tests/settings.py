@@ -11,3 +11,6 @@ import os
 os.environ.setdefault("DJANGO_SECRET_KEY", "voxhelm-test-only-secret-key")
 
 from config.settings import *  # noqa: E402, F403
+
+# The production iteration count takes 0.07 s per hash and would dominate the login tests.
+PASSWORD_HASHERS = ["tests.hashers.SingleIterationHasher"]

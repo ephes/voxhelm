@@ -21,6 +21,7 @@ from jobs import (
 from jobs.artifacts import current_artifact_store_identity, get_artifact_store
 from jobs.diarization_run import DiarizationOutcome
 from jobs.media import DownloadedMedia
+from tests.real_time import STUCK_SECONDS, serving
 from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
 
@@ -567,7 +568,6 @@ def test_materialize_staged_upload_removes_reserved_file_on_download_failure(
 @pytest.mark.parametrize("status", [200, 301, 302, 303, 307, 308])
 @pytest.mark.parametrize("operation", ["heartbeat", "claim"])
 def test_worker_api_refuses_credential_redirects(status, operation):
-    import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     received: list[str | None] = []
@@ -586,8 +586,6 @@ def test_worker_api_refuses_credential_redirects(status, operation):
         do_POST = do_GET
 
     destination = ThreadingHTTPServer(("127.0.0.1", 0), Destination)
-    destination_thread = threading.Thread(target=destination.serve_forever, daemon=True)
-    destination_thread.start()
 
     class Origin(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -609,15 +607,13 @@ def test_worker_api_refuses_credential_redirects(status, operation):
             self.wfile.write(body)
 
     origin = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
-    origin_thread = threading.Thread(target=origin.serve_forever, daemon=True)
-    origin_thread.start()
     client = worker_client.WorkerClient(
         config=worker_client.WorkerConfig(
             base_url=f"http://127.0.0.1:{origin.server_port}",
             worker_id="test-worker",
             token="synthetic-worker-credential",
             hostname="test-host",
-            http_timeout_seconds=2,
+            http_timeout_seconds=STUCK_SECONDS,
         )
     )
 
@@ -626,7 +622,7 @@ def test_worker_api_refuses_credential_redirects(status, operation):
             return client.heartbeat_worker(capabilities={}, running_job_ids=[])
         return client.claim(capabilities={})
 
-    try:
+    with serving(destination), serving(origin):
         if status == 200:
             assert isinstance(request(), dict)
         else:
@@ -637,13 +633,6 @@ def test_worker_api_refuses_credential_redirects(status, operation):
             assert len(str(error.value)) < 200
         assert initial == ["Bearer synthetic-worker-credential"]
         assert received == []
-    finally:
-        origin.shutdown()
-        destination.shutdown()
-        origin.server_close()
-        destination.server_close()
-        origin_thread.join(timeout=3)
-        destination_thread.join(timeout=3)
 
 
 @pytest.mark.parametrize("log_level", ["INFO", "CRITICAL"])

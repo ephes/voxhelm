@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from tests.real_time import STUCK_SECONDS, assert_interrupted, serving
 from transcriptions import routing, service, types
 from transcriptions.backends import whisperkit
 
@@ -25,17 +26,18 @@ def sidecar():
             pass
 
         def do_POST(self):
-            self.connection.settimeout(2)
-            mode["received"].set()
+            self.connection.settimeout(STUCK_SECONDS)
             try:
                 if mode["name"] == "upload":
+                    mode["received"].set()
                     while not stops.wait(0.05):
                         if not self.rfile.read(1024):
                             return
                     return
                 self.rfile.read(int(self.headers["Content-Length"]))
                 if mode["name"] == "headers":
-                    stops.wait(3)
+                    mode["received"].set()
+                    stops.wait(STUCK_SECONDS)
                     return
                 self.send_response(503 if mode["name"] == "error" else 200)
                 self.end_headers()
@@ -49,20 +51,17 @@ def sidecar():
                 elif mode["name"] == "body":
                     self.wfile.write(b"{")
                     self.wfile.flush()
-                    stops.wait(3)
+                    mode["received"].set()
+                    stops.wait(STUCK_SECONDS)
                 else:
                     self.wfile.write(body)
             except OSError, ValueError:
                 pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{server.server_port}/v1", mode
-    stops.set()
-    server.shutdown()
-    server.server_close()
-    thread.join(2)
+    with serving(server):
+        yield f"http://127.0.0.1:{server.server_port}/v1", mode
+        stops.set()
 
 
 def call(sidecar, tmp_path, **kwargs):
@@ -74,7 +73,7 @@ def call(sidecar, tmp_path, **kwargs):
         model_name="synthetic",
         language=None,
         prompt=None,
-        timeout_seconds=kwargs.pop("timeout_seconds", 2),
+        timeout_seconds=kwargs.pop("timeout_seconds", STUCK_SECONDS),
         **kwargs,
     )
 
@@ -99,16 +98,14 @@ def test_whisperkit_strict_json(sidecar, tmp_path, raw):
 
 @pytest.mark.parametrize("phase", ["trickle", "upload"])
 def test_whisperkit_deadline_covers_slow_progress(sidecar, tmp_path, phase):
-    sidecar[1]["name"] = phase
-    started = time.monotonic()
-    with pytest.raises(RuntimeError, match="elapsed deadline"):
+    sidecar[1].update(name=phase, body=b" " * int(STUCK_SECONDS / 0.05))
+    with assert_interrupted(), pytest.raises(RuntimeError, match="elapsed deadline"):
         call(
             sidecar,
             tmp_path,
             timeout_seconds=0.2,
             audio_bytes=16 * 1024 * 1024 if phase == "upload" else 16,
         )
-    assert time.monotonic() - started < 1.5
 
 
 @pytest.mark.parametrize("phase", ["upload", "headers", "body"])
@@ -131,8 +128,8 @@ def test_whisperkit_backend_cancels_owned_exchange(sidecar, tmp_path, phase, mon
     monkeypatch.setattr(type(path), "open", record_open)
 
     def cancel():
-        assert sidecar[1]["received"].wait(2)
-        time.sleep(0.1)
+        assert sidecar[1]["received"].wait(STUCK_SECONDS)
+        time.sleep(0.05)  # let the client reach its next read or write
         event.set()
 
     watcher = threading.Thread(target=cancel, daemon=True)
@@ -141,15 +138,13 @@ def test_whisperkit_backend_cancels_owned_exchange(sidecar, tmp_path, phase, mon
         enabled=True,
         base_url=sidecar[0],
         model_name="synthetic",
-        timeout_seconds=2,
+        timeout_seconds=2 * STUCK_SECONDS,
     )
-    started = time.monotonic()
-    with pytest.raises(InferenceCancelled):
+    with assert_interrupted(), pytest.raises(InferenceCancelled):
         backend.transcribe(
             path, types.TranscribeParams("whisperkit", None, None, cancel_event=event)
         )
-    watcher.join(2)
-    assert time.monotonic() - started < 1.2
+    watcher.join(STUCK_SECONDS)
     assert all(handle.closed for handle in opened)
 
 

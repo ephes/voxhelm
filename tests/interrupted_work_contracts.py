@@ -7,7 +7,7 @@ import json
 import multiprocessing
 import sys
 
-from tests.process_contracts import create_database, initialize
+from tests.process_contracts import await_step, create_database, initialize
 
 SUBMISSION = {
     "job_type": "synthesize",
@@ -76,7 +76,7 @@ def worker_scenario(root):
         worker = ctx.Process(target=parked_worker, args=(root, started))
         try:
             worker.start()
-            assert started.wait(30), "the worker did not start the job"
+            await_step(started, [worker], "the worker did not start the job")
             if attempt == 2:
                 # Another worker must not touch the job of a live one. This process then
                 # counts as a live worker until it ends, so not earlier.
@@ -140,7 +140,7 @@ def server_scenario(root):
     first = ctx.Process(target=server, args=(root, started))
     try:
         first.start()
-        assert started.wait(30), "the server did not start"
+        await_step(started, [first], "the server did not start")
         job = Job.objects.create(**direct)
         asyncio.run(serve())
         job.refresh_from_db()

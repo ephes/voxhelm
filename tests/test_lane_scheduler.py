@@ -9,6 +9,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable
 
 import pytest
@@ -37,6 +38,20 @@ def wait_until(predicate: Callable[[], bool], *, timeout: float = TIMEOUT) -> bo
             return True
         time.sleep(0.005)
     return predicate()
+
+
+def acquire_without_waiting(
+    scheduler: LaneScheduler, monkeypatch: pytest.MonkeyPatch
+) -> AdmissionTicket:
+    """Admission must succeed on the first pass; a pause between two passes fails."""
+
+    def paused(seconds: float) -> None:
+        raise AssertionError("acquire had to wait")
+
+    clock = SimpleNamespace(monotonic=time.monotonic, time=time.time, sleep=paused)
+    with monkeypatch.context() as patch:
+        patch.setattr("lane_scheduler.time", clock)
+        return scheduler.acquire(lane=LANE_NON_INTERACTIVE)
 
 
 def waiter_count(scheduler: LaneScheduler) -> int:
@@ -448,19 +463,16 @@ def test_old_live_holder_keeps_capacity_until_release(tmp_path: Path, caplog, le
 
 
 def test_dead_holder_pid_is_reclaimed_immediately(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     scheduler = LaneScheduler(
         root_dir=tmp_path, stale_seconds=1800, interactive_slots=1, non_interactive_slots=1
     )
     dead_path = write_holder(scheduler, token="dead-holder", pid=DEAD_PID)
 
-    started_at = time.monotonic()
-    ticket = scheduler.acquire(lane=LANE_NON_INTERACTIVE)
-    elapsed = time.monotonic() - started_at
+    ticket = acquire_without_waiting(scheduler, monkeypatch)
     scheduler.release(ticket)
 
-    assert elapsed < 0.5
     assert not dead_path.exists()
     assert holder_count(scheduler) == 0
 
@@ -490,7 +502,9 @@ def test_malformed_holder_files_are_removed(tmp_path: Path) -> None:
     assert holder_count(scheduler) == 0
 
 
-def test_holder_file_with_invalid_utf8_is_reclaimed(tmp_path: Path) -> None:
+def test_holder_file_with_invalid_utf8_is_reclaimed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     scheduler = LaneScheduler(
         root_dir=tmp_path, stale_seconds=1800, interactive_slots=1, non_interactive_slots=1
     )
@@ -498,17 +512,16 @@ def test_holder_file_with_invalid_utf8_is_reclaimed(tmp_path: Path) -> None:
     undecodable = scheduler.holders_dir / "undecodable.json"
     undecodable.write_bytes(b'{"token": "\xff\xfe", "lane": "interactive"}')
 
-    started_at = time.monotonic()
-    ticket = scheduler.acquire(lane=LANE_NON_INTERACTIVE)
-    elapsed = time.monotonic() - started_at
+    ticket = acquire_without_waiting(scheduler, monkeypatch)
     scheduler.release(ticket)
 
-    assert elapsed < 0.5
     assert not undecodable.exists()
     assert holder_count(scheduler) == 0
 
 
-def test_holder_with_a_non_finite_claimed_at_is_reclaimed(tmp_path: Path) -> None:
+def test_holder_with_a_non_finite_claimed_at_is_reclaimed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     scheduler = LaneScheduler(
         root_dir=tmp_path, stale_seconds=1800, interactive_slots=1, non_interactive_slots=1
     )
@@ -529,16 +542,15 @@ def test_holder_with_a_non_finite_claimed_at_is_reclaimed(tmp_path: Path) -> Non
         )
         paths.append(path)
 
-    started_at = time.monotonic()
-    ticket = scheduler.acquire(lane=LANE_NON_INTERACTIVE)
-    elapsed = time.monotonic() - started_at
+    ticket = acquire_without_waiting(scheduler, monkeypatch)
     scheduler.release(ticket)
 
-    assert elapsed < 0.5
     assert not any(path.exists() for path in paths)
 
 
-def test_waiter_file_with_invalid_utf8_does_not_block_admission(tmp_path: Path) -> None:
+def test_waiter_file_with_invalid_utf8_does_not_block_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     scheduler = LaneScheduler(
         root_dir=tmp_path, stale_seconds=1800, interactive_slots=1, non_interactive_slots=1
     )
@@ -546,12 +558,9 @@ def test_waiter_file_with_invalid_utf8_does_not_block_admission(tmp_path: Path) 
     undecodable = scheduler.waiters_dir / "undecodable.json"
     undecodable.write_bytes(b'{"token": "\xff\xfe", "lane": "non-interactive"}')
 
-    started_at = time.monotonic()
-    ticket = scheduler.acquire(lane=LANE_NON_INTERACTIVE)
-    elapsed = time.monotonic() - started_at
+    ticket = acquire_without_waiting(scheduler, monkeypatch)
     scheduler.release(ticket)
 
-    assert elapsed < 0.5
     assert not undecodable.exists()
     assert waiter_count(scheduler) == 0
 
@@ -617,18 +626,17 @@ def test_legacy_holder_json_counts_as_a_non_interactive_holder(tmp_path: Path) -
     scheduler.release(interactive_ticket)
 
 
-def test_legacy_holder_json_with_a_dead_pid_is_reclaimed(tmp_path: Path) -> None:
+def test_legacy_holder_json_with_a_dead_pid_is_reclaimed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     scheduler = LaneScheduler(
         root_dir=tmp_path, stale_seconds=1800, interactive_slots=1, non_interactive_slots=1
     )
     legacy = write_holder(scheduler, token="legacy", pid=DEAD_PID, path=tmp_path / "holder.json")
 
-    started_at = time.monotonic()
-    ticket = scheduler.acquire(lane=LANE_NON_INTERACTIVE)
-    elapsed = time.monotonic() - started_at
+    ticket = acquire_without_waiting(scheduler, monkeypatch)
     scheduler.release(ticket)
 
-    assert elapsed < 0.5
     assert not legacy.exists()
 
 

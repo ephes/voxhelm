@@ -32,6 +32,7 @@
 - Known-speaker jobs no longer fail when the additional anonymous diarization raises a general error such as "MPS backend out of memory"; the job continues without those labels and logs the error class.
 - Files that remote attempts of a failed job stored (source audio, extracted WAV, partial results) are deleted 24 hours after the job failed for good; without a profile they used to stay in the artifact store forever. Queued, running and succeeded jobs are not touched. Only attempts leased since 2026-12-22 are covered, older files stay in place.
 - `GET /v1/models` lists only the ready choices `cohere`, `parakeet` and `whisper-1` in OpenAI format with the transcription bearer token. A fallback alone does not qualify a model. The transcription POST still accepts aliases and explicit Whisper model names.
+- The test suite runs in half the time and no longer fails on a loaded machine: tests with real processes and sockets wait for signals instead of fixed pauses and tight time limits (`tests/real_time.py`). No change to the product code.
 - Internal restructuring without a change of behavior: local jobs and the remote worker run diarization and render their artifacts through the same code, and the control plane validates a worker's manifest against the same artifact table; the control plane's job code, the remote worker, the transcription backends, the known-speaker pass and the Wyoming listener are split by responsibility (plan and order: `docs/design/refactoring-2026-12.md`).
 
 ## 0.1.18 (2026-12-15)

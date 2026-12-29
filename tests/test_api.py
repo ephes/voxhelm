@@ -30,6 +30,7 @@ from config.settings import (
 )
 from lane_scheduler import InferenceCancelled
 from synthesis.service import SynthesizeParams
+from tests.real_time import STUCK_SECONDS, announce_and_get_stuck, expire_deadline_once_exists
 from transcriptions.errors import ApiError
 from transcriptions.input_media import write_upload_to_tempfile
 from transcriptions.routing import BackendInvocation
@@ -1286,13 +1287,14 @@ def test_speech_export_failure_cleans_source_and_output(
     fake_ffmpeg = tmp_path / "ffmpeg"
     fake_ffmpeg.write_text(
         f"#!{sys.executable}\n"
-        "import pathlib, sys, time\n"
+        "import pathlib, sys\n"
         f"pathlib.Path({str(targets_file)!r}).write_text(sys.argv[-1])\n"
         "pathlib.Path(sys.argv[-1]).write_bytes(b'partial')\n"
-        "time.sleep(10)\n"
+        + announce_and_get_stuck(tmp_path / "ready")
     )
     fake_ffmpeg.chmod(0o755)
-    settings.VOXHELM_AUDIO_EXPORT_TIMEOUT_SECONDS = 1
+    settings.VOXHELM_AUDIO_EXPORT_TIMEOUT_SECONDS = 2 * STUCK_SECONDS
+    expire_deadline_once_exists(monkeypatch, tmp_path / "ready")
     settings.VOXHELM_FFMPEG_BIN = str(
         fake_ffmpeg if failure == "timeout" else tmp_path / "missing-ffmpeg"
     )

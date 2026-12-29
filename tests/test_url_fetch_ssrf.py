@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 from urllib.error import HTTPError
@@ -25,6 +26,7 @@ from jobs.media import (
     download_allowed_media,
     validate_resolved_address,
 )
+from tests.real_time import STUCK_SECONDS, assert_interrupted, serving
 from transcriptions.errors import ApiError
 from transcriptions.input_media import download_allowed_url_to_tempfile
 
@@ -127,15 +129,8 @@ class _Handler(BaseHTTPRequestHandler):
 def media_server() -> Iterator[str]:
     _Handler.requests_seen = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(
-        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
-    )
-    thread.start()
-    try:
+    with serving(server):
         yield f"http://127.0.0.1:{server.server_address[1]}"
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 @pytest.fixture
@@ -716,6 +711,9 @@ def test_elapsed_budget_stops_slow_progress(
 ):
     import time
 
+    # Progress never stops by itself; it ends when the client closes the connection.
+    steps = range(int(STUCK_SECONDS / 0.04))
+
     class SlowHandler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -723,13 +721,14 @@ def test_elapsed_budget_stops_slow_progress(
         def do_GET(self):  # noqa: N802
             try:
                 if phase == "headers":
-                    self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                    # One endless line: http.client refuses more than 100 headers itself.
+                    self.wfile.write(b"HTTP/1.1 200 OK\r\nX-Progress: ")
                     self.wfile.flush()
-                    for _ in range(20):
+                    for _ in steps:
                         time.sleep(0.04)
-                        self.wfile.write(b"X-Progress: yes\r\n")
+                        self.wfile.write(b"x")
                         self.wfile.flush()
-                    self.wfile.write(b"Content-Type: audio/mpeg\r\n\r\n")
+                    self.wfile.write(b"\r\nContent-Type: audio/mpeg\r\n\r\n")
                 elif phase == "redirect" and self.path != "/file.mp3":
                     time.sleep(0.12)
                     self.send_response(302)
@@ -740,9 +739,9 @@ def test_elapsed_budget_stops_slow_progress(
                 else:
                     self.send_response(200)
                     self.send_header("Content-Type", "audio/mpeg")
-                    self.send_header("Content-Length", "20")
+                    self.send_header("Content-Length", str(len(steps)))
                     self.end_headers()
-                for _ in range(20):
+                for _ in steps:
                     self.wfile.write(b"x")
                     self.wfile.flush()
                     time.sleep(0.04)
@@ -750,35 +749,27 @@ def test_elapsed_budget_stops_slow_progress(
                 pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
     settings.VOXHELM_URL_FETCH_TIMEOUT_SECONDS = 0.2
     settings.VOXHELM_BATCH_URL_FETCH_TIMEOUT_SECONDS = 0.2
-    started = time.monotonic()
-    try:
-        with pytest.raises(ApiError):
+    with serving(server):
+        with assert_interrupted(), pytest.raises(ApiError):
             fetch(f"http://127.0.0.1:{server.server_port}/slow.mp3")
-        assert time.monotonic() - started < 0.6
         assert list(isolated_tempdir.iterdir()) == []
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 def test_dns_consumes_elapsed_budget(monkeypatch, settings, local_allowlist, isolated_tempdir):
-    import time
+    release = threading.Event()
 
     def slow_dns(*args):
-        time.sleep(0.5)
+        release.wait(STUCK_SECONDS)
         return []
 
     monkeypatch.setattr(media, "resolve_host_addresses", slow_dns)
     settings.VOXHELM_URL_FETCH_TIMEOUT_SECONDS = 0.05
     settings.VOXHELM_BATCH_URL_FETCH_TIMEOUT_SECONDS = 0.05
-    started = time.monotonic()
-    with pytest.raises(ApiError, match="elapsed budget"):
+    with assert_interrupted(), pytest.raises(ApiError, match="elapsed budget"):
         _fetch_media("http://127.0.0.1/file.mp3")
-    assert time.monotonic() - started < 0.3
+    release.set()
     assert list(isolated_tempdir.iterdir()) == []
 
 
@@ -795,25 +786,33 @@ def test_elapsed_budget_interrupts_tls_handshake(
     def stall_tls():
         connection, _ = listener.accept()
         with connection:
-            finished.wait(2)
+            finished.wait(STUCK_SECONDS)
 
     thread = threading.Thread(target=stall_tls, daemon=True)
     thread.start()
-    settings.VOXHELM_URL_FETCH_TIMEOUT_SECONDS = 0.6
-    settings.VOXHELM_BATCH_URL_FETCH_TIMEOUT_SECONDS = 0.6
+    settings.VOXHELM_URL_FETCH_TIMEOUT_SECONDS = STUCK_SECONDS
+    settings.VOXHELM_BATCH_URL_FETCH_TIMEOUT_SECONDS = STUCK_SECONDS
     settings.VOXHELM_PRIVATE_URL_HOSTS = {"127.0.0.1"}
     original_resolve = media.resolve_host_addresses
 
+    # DNS uses up all but 0.2 s of the budget. A handshake with a budget of its own
+    # would wait for all of it again.
+    spent = 0.0
+
     def delayed_dns(*args):
-        time.sleep(0.4)
+        nonlocal spent
+        spent = STUCK_SECONDS - 0.2
         return original_resolve(*args)
 
     monkeypatch.setattr(media, "resolve_host_addresses", delayed_dns)
-    started = time.monotonic()
+    monkeypatch.setattr(
+        media,
+        "time",
+        SimpleNamespace(monotonic=lambda: time.monotonic() + spent, sleep=time.sleep),
+    )
     try:
-        with pytest.raises(ApiError):
+        with assert_interrupted(), pytest.raises(ApiError):
             _fetch_media(f"https://127.0.0.1:{listener.getsockname()[1]}/file.mp3")
-        assert time.monotonic() - started < 0.85
         assert list(isolated_tempdir.iterdir()) == []
     finally:
         finished.set()
@@ -874,15 +873,8 @@ def flaky_server(local_allowlist) -> Iterator[str]:
     _FlakyHandler.script = []
     _FlakyHandler.requests_seen = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _FlakyHandler)
-    thread = threading.Thread(
-        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
-    )
-    thread.start()
-    try:
+    with serving(server):
         yield f"http://127.0.0.1:{server.server_address[1]}"
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 @pytest.fixture

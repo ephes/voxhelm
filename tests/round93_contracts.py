@@ -5,7 +5,13 @@ import sys
 from io import StringIO
 from unittest.mock import patch
 
-from tests.process_contracts import create_database, initialize, stop_children
+from tests.process_contracts import (
+    HANG_SECONDS,
+    await_step,
+    create_database,
+    initialize,
+    stop_children,
+)
 
 
 def bootstrap_child(root, role, ready, release, results):
@@ -18,8 +24,8 @@ def bootstrap_child(root, role, ready, release, results):
 
     def pause_hash(self, raw):
         hash_password(self, raw)
-        ready.wait(15)
-        assert release.wait(15)
+        ready.wait(HANG_SECONDS)
+        assert release.wait(HANG_SECONDS)
 
     try:
         with patch.object(user_model, "set_password", pause_hash):
@@ -49,7 +55,7 @@ def bootstrap_scenario(root):
     try:
         for child in children:
             child.start()
-        ready.wait(20)
+        ready.wait(HANG_SECONDS)
         assert not get_user_model().objects.exists(), "partially published bootstrap account"
     finally:
         release.set()
@@ -83,7 +89,7 @@ def retention_child(root, slow, ready, release, results):
     def pause_after_sweep(**kwargs):
         result = original(**kwargs)
         ready.set()
-        assert release.wait(20)
+        assert release.wait(HANG_SECONDS)
         return result
 
     if slow:
@@ -130,7 +136,7 @@ def retention_scenario(root):
     fast = ctx.Process(target=retention_child, args=(root, False, ready, release, results))
     try:
         slow.start()
-        assert ready.wait(20)
+        await_step(ready, [slow], "the slow sweep did not finish")
         fast.start()
         stop_children([fast])
         latest = RetentionProgress.objects.get().cursor

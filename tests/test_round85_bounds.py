@@ -7,7 +7,6 @@ import json
 import math
 import os
 import sys
-import time
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -17,6 +16,14 @@ from django.utils import timezone
 from jobs import retention
 from jobs import staging as jobs_staging
 from jobs.models import Job, JobArtifact, StagedMedia
+from tests.real_time import (
+    STUCK_SECONDS,
+    announce_and_get_stuck,
+    assert_interrupted,
+    expire_deadline_once_exists,
+    process_gone,
+    start_orphan,
+)
 from tests.test_remote_workers import (
     claim_one,
     store_manifest_artifacts,
@@ -375,10 +382,9 @@ def test_window_json_over_the_cap_is_refused(tmp_path) -> None:
 def test_window_json_fifo_is_refused_without_blocking(tmp_path) -> None:
     path = tmp_path / "out.json"
     os.mkfifo(path)
-    started = time.monotonic()
-    with pytest.raises(RuntimeError, match="not a regular file"):
+    # Opening a FIFO without a writer blocks for good unless it is refused first.
+    with assert_interrupted(), pytest.raises(RuntimeError, match="not a regular file"):
         windows.read_window_json(path, limit=2048)
-    assert time.monotonic() - started < 5
 
 
 def test_window_json_symlink_and_directory_are_refused(tmp_path) -> None:
@@ -400,17 +406,6 @@ def test_missing_window_json_is_still_an_os_error(tmp_path) -> None:
 
 
 # --- B19: normalizer owned process diagnostic budget ---
-
-
-def _pid_gone(pid: int, timeout: float = 5.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.05)
-    return False
 
 
 def test_noisy_successful_normalization_drains_bounded_diagnostics(
@@ -460,46 +455,47 @@ def test_failed_normalization_keeps_diagnostics_out_of_the_error(
     assert len(caplog.text) < 8192
 
 
-def test_stalled_noisy_normalization_is_killed_at_the_deadline(tmp_path, settings) -> None:
+def test_stalled_noisy_normalization_is_killed_at_the_deadline(
+    tmp_path, settings, monkeypatch
+) -> None:
     pid_file = tmp_path / "pid"
     fake = tmp_path / "ffmpeg"
     fake.write_text(
         f"#!{sys.executable}\n"
-        "import os, pathlib, sys, time\n"
+        "import os, pathlib, sys\n"
         f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
         "sys.stderr.write('x' * (1024 * 1024)); sys.stderr.flush()\n"
-        "time.sleep(30)\n"
+        + announce_and_get_stuck(tmp_path / "ready")
     )
     fake.chmod(0o755)
     settings.VOXHELM_FFMPEG_BIN = str(fake)
-    settings.VOXHELM_AUDIO_DECODE_TIMEOUT_SECONDS = 1
-    started = time.monotonic()
-    with pytest.raises(RuntimeError, match="configured decode deadline"):
+    settings.VOXHELM_AUDIO_DECODE_TIMEOUT_SECONDS = 2 * STUCK_SECONDS
+    expire_deadline_once_exists(monkeypatch, tmp_path / "ready")
+    with assert_interrupted(), pytest.raises(RuntimeError, match="configured decode deadline"):
         normalize_audio_to_wav_16k_mono(
             input_path=tmp_path / "in.mp3", output_path=tmp_path / "out.wav"
         )
-    assert time.monotonic() - started < 10
-    assert _pid_gone(int(pid_file.read_text()))
+    assert process_gone(int(pid_file.read_text()))
 
 
-def test_normalizer_kills_descendants_holding_its_pipes(tmp_path, settings) -> None:
+def test_normalizer_kills_descendants_holding_its_pipes(tmp_path, settings, monkeypatch) -> None:
     child_pid = tmp_path / "child"
     fake = tmp_path / "ffmpeg"
     fake.write_text(
         f"#!{sys.executable}\n"
-        "import pathlib, subprocess, sys\n"
+        "import pathlib, sys\n"
         "pathlib.Path(sys.argv[-1]).write_bytes(b'RIFF')\n"
-        f"c = subprocess.Popen([{sys.executable!r}, '-c', 'import time; time.sleep(60)'])\n"
-        f"pathlib.Path({str(child_pid)!r}).write_text(str(c.pid))\n"
+        + start_orphan(tmp_path / "ready", child_pid)
     )
     fake.chmod(0o755)
     settings.VOXHELM_FFMPEG_BIN = str(fake)
-    settings.VOXHELM_AUDIO_DECODE_TIMEOUT_SECONDS = 1
-    with pytest.raises(RuntimeError, match="configured decode deadline"):
+    settings.VOXHELM_AUDIO_DECODE_TIMEOUT_SECONDS = 2 * STUCK_SECONDS
+    expire_deadline_once_exists(monkeypatch, tmp_path / "ready")
+    with assert_interrupted(), pytest.raises(RuntimeError, match="configured decode deadline"):
         normalize_audio_to_wav_16k_mono(
             input_path=tmp_path / "in.mp3", output_path=tmp_path / "out.wav"
         )
-    assert _pid_gone(int(child_pid.read_text()))
+    assert process_gone(int(child_pid.read_text()))
 
 
 # --- B19: staged cleanup failure fairness ---

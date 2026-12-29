@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +10,8 @@ import pytest
 
 from jobs import remote_worker_cli, worker_capabilities, worker_claim, worker_client
 from jobs.models import Job
-from lane_scheduler import LANE_NON_INTERACTIVE, admit_local_inference
+from lane_scheduler import LANE_NON_INTERACTIVE, LaneScheduler, admit_local_inference
+from tests.real_time import wait_until
 from tests.test_known_speaker import StubEmbeddingBackend, make_reference, two_speaker_audio
 from tests.test_remote_workers import claim_one, known_speaker_capabilities, submit_remote_job
 from transcriptions.backends.mlx import MlxWhisperBackend
@@ -560,10 +560,20 @@ def test_remote_stt_waits_while_the_non_interactive_lane_is_occupied(
         )
         finished.set()
 
+    refusals = 0
+    select = LaneScheduler._select_next_waiter
+
+    def count_refusals(self, **kwargs):
+        nonlocal refusals
+        winner = select(self, **kwargs)
+        refusals += winner is None
+        return winner
+
     with admit_local_inference(LANE_NON_INTERACTIVE):
+        monkeypatch.setattr(LaneScheduler, "_select_next_waiter", count_refusals)
         thread = threading.Thread(target=run)
         thread.start()
-        time.sleep(0.6)
+        assert wait_until(lambda: refusals >= 2)
         assert calls == []
     thread.join(timeout=10)
     assert finished.is_set()

@@ -1,6 +1,7 @@
 import shutil
 import subprocess
 import wave
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,7 @@ import pytest
 from jobs import diarization_run
 from jobs.diarization_run import decode_reference_windows, load_known_speaker_references
 from jobs.media import DownloadedMedia
+from tests.real_time import STUCK_SECONDS, assert_interrupted
 from transcriptions.known_speakers import config, samples
 
 
@@ -19,12 +21,36 @@ from transcriptions.known_speakers import config, samples
 @pytest.mark.parametrize("channels", [1, 2])
 @pytest.mark.parametrize("encoding", ["wav", "mp3", "m4a"])
 def test_interval_samples_match_full_decode(
-    tmp_path, settings, start, end, rate, channels, encoding
+    synthetic_source, settings, start, end, rate, channels, encoding
 ):
+    settings.VOXHELM_FFMPEG_BIN = require_ffmpeg()
+    source, full = synthetic_source(rate, channels, encoding)
+    interval = samples.decode_mono_16k(source, start=start, end=end)
+    np.testing.assert_array_equal(interval, samples.slice_samples(full, 16000, start, end))
+
+
+def require_ffmpeg() -> str:
     ffmpeg = shutil.which("ffmpeg")
     assert ffmpeg is not None, "Install ffmpeg to run synthetic audio codec regressions."
-    settings.VOXHELM_FFMPEG_BIN = ffmpeg
-    source = tmp_path / "synthetic.wav"
+    return ffmpeg
+
+
+@pytest.fixture(scope="module")
+def synthetic_source(tmp_path_factory):
+    """Build and fully decode each synthetic source once; the intervals share it."""
+
+    @cache
+    def build(rate: int, channels: int, encoding: str):
+        source = encode_source(tmp_path_factory.mktemp("source"), rate, channels, encoding)
+        full = samples.decode_mono_16k(source)
+        full.setflags(write=False)
+        return source, full
+
+    return build
+
+
+def encode_source(directory: Path, rate: int, channels: int, encoding: str) -> Path:
+    source = directory / "synthetic.wav"
     pcm = (np.sin(np.arange(rate * 5) * 2 * np.pi * 440 / rate) * 10000).astype("<i2")
     with wave.open(str(source), "wb") as out:
         out.setnchannels(channels)
@@ -37,15 +63,13 @@ def test_interval_samples_match_full_decode(
         encoded = source.with_suffix(f".{encoding}")
         codec = "libmp3lame" if encoding == "mp3" else "aac"
         subprocess.run(
-            [ffmpeg, "-nostdin", "-y", "-i", str(source), "-c:a", codec, str(encoded)],
+            [require_ffmpeg(), "-nostdin", "-y", "-i", str(source), "-c:a", codec, str(encoded)],
             check=True,
             capture_output=True,
             timeout=30,
         )
         source = encoded
-    full = samples.decode_mono_16k(source)
-    interval = samples.decode_mono_16k(source, start=start, end=end)
-    np.testing.assert_array_equal(interval, samples.slice_samples(full, 16000, start, end))
+    return source
 
 
 def test_long_source_range_bounds_pcm_materialization(tmp_path, monkeypatch):
@@ -264,7 +288,6 @@ def test_compressed_reference_ceiling(tmp_path, settings, encoding):
 @pytest.mark.parametrize("mode", ["stdout", "stderr", "nonzero", "timeout"])
 def test_decoder_diagnostics_are_bounded_and_process_reaped(tmp_path, settings, monkeypatch, mode):
     import sys
-    import time
 
     script = tmp_path / "decoder.py"
     script.write_text(
@@ -275,7 +298,7 @@ def test_decoder_diagnostics_are_bounded_and_process_reaped(tmp_path, settings, 
             if mode in {"stdout", "stderr"}
             else ""
         )
-        + ("sys.exit(1)\n" if mode == "nonzero" else "time.sleep(10)\n")
+        + ("sys.exit(1)\n" if mode == "nonzero" else f"time.sleep({STUCK_SECONDS})\n")
     )
     original = subprocess.Popen
     owned = []
@@ -288,11 +311,15 @@ def test_decoder_diagnostics_are_bounded_and_process_reaped(tmp_path, settings, 
         return proc
 
     monkeypatch.setattr(samples.subprocess, "Popen", spawn)
-    settings.VOXHELM_AUDIO_DECODE_TIMEOUT_SECONDS = 0.5
-    started = time.monotonic()
-    with pytest.raises(config.KnownSpeakerError) as caught:
+    settings.VOXHELM_AUDIO_DECODE_TIMEOUT_SECONDS = 0.5 if mode == "timeout" else 2 * STUCK_SECONDS
+    message = {"nonzero": "Could not decode", "timeout": "configured decode deadline"}.get(
+        mode, "diagnostic byte limit"
+    )
+    with (
+        assert_interrupted(),
+        pytest.raises(config.KnownSpeakerError, match=message) as caught,
+    ):
         samples.decode_mono_16k(tmp_path / "source", max_frames=16000)
-    assert time.monotonic() - started < 4
     assert "synthetic-private" not in str(caught.value)
     assert len(owned) == 1 and owned[0].poll() is not None
     assert owned[0].stdout is not None and owned[0].stderr is not None

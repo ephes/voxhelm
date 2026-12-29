@@ -65,6 +65,8 @@ def test_worker_replay_after_lost_success_response(client, settings, monkeypatch
         return response.status_code, response.json()
 
     monkeypatch.setattr(worker, "_request", send)
+    pauses: list[float] = []
+    monkeypatch.setattr(worker_client, "sleep", pauses.append)
     result = worker.complete_job(
         job_id=str(job.pk),
         lease_token=claim["lease_token"],
@@ -73,5 +75,6 @@ def test_worker_replay_after_lost_success_response(client, settings, monkeypatch
         artifacts=manifest,
     )
     assert result["state"] == "succeeded"
+    assert pauses == [worker_client.COMPLETION_RETRY_DELAYS_SECONDS[0]]
     assert len(committed) == 2 and committed[0] == committed[1]
     assert committed[0][0] and len(committed[0][2]) == len(manifest)

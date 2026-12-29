@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import sys
 import tempfile
-import time
 import wave
 from pathlib import Path
 
@@ -22,6 +21,13 @@ from synthesis.service import (
     discover_installed_voices,
     export_audio,
     synthesize_text,
+)
+from tests.fake_programs import write_program
+from tests.real_time import (
+    STUCK_SECONDS,
+    announce_and_get_stuck,
+    assert_interrupted,
+    expire_deadline_once_exists,
 )
 
 
@@ -763,37 +769,35 @@ def test_export_audio_deadline_and_owned_cleanup(
         channels=1,
         duration_seconds=1.0,
     )
-    settings.VOXHELM_AUDIO_EXPORT_TIMEOUT_SECONDS = 1
+    settings.VOXHELM_AUDIO_EXPORT_TIMEOUT_SECONDS = 2 * STUCK_SECONDS
+    expire_deadline_once_exists(monkeypatch, tmp_path / "ready")
     calls = tmp_path / "calls"
     fake_ffmpeg = tmp_path / "fake-ffmpeg"
     body = {
-        "timeout": "time.sleep(10)",
+        "timeout": announce_and_get_stuck(tmp_path / "ready"),
         "nonzero": "sys.stderr.write('failed'); raise SystemExit(1)",
         "symlink": "target.unlink()\ntarget.symlink_to(sys.argv[sys.argv.index('-i') + 1])",
         "success": "pathlib.Path(sys.argv[-1]).write_bytes(b'converted')",
     }.get(failure, "")
     partial = "target.write_bytes(b'partial')\n" if failure in {"timeout", "nonzero"} else ""
-    fake_ffmpeg.write_text(
-        f"#!{sys.executable}\n"
+    write_program(
+        fake_ffmpeg,
         "import pathlib, sys, time\n"
         f"open({str(calls)!r}, 'a').write('call\\n')\n"
         "target = pathlib.Path(sys.argv[-1])\n"
         f"{partial}"
-        f"{body}\n"
+        f"{body}\n",
     )
-    fake_ffmpeg.chmod(0o755)
     settings.VOXHELM_FFMPEG_BIN = str(
         tmp_path / "missing-ffmpeg" if failure == "startup" else fake_ffmpeg
     )
-    started = time.monotonic()
     if failure == "success":
         exported = export_audio(result, output_format=output_format)
         assert exported.path.read_bytes() == b"converted"
         exported.path.unlink()
     else:
-        with pytest.raises(RuntimeError, match="Audio conversion"):
+        with assert_interrupted(), pytest.raises(RuntimeError, match="Audio conversion"):
             export_audio(result, output_format=output_format)
-    assert time.monotonic() - started < 5
     if failure != "startup":
         assert calls.read_text() == "call\n"
     assert list(temp_dir.iterdir()) == []

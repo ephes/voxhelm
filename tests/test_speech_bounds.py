@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -15,6 +13,13 @@ from synthesis.service import (
     VoiceNotInstalledError,
     discover_installed_voices,
     export_audio,
+)
+from tests.real_time import (
+    STUCK_SECONDS,
+    assert_interrupted,
+    expire_deadline_once_exists,
+    process_gone,
+    start_orphan,
 )
 from tests.test_synthesis import write_voice_fixture
 
@@ -202,19 +207,6 @@ def _result(tmp_path: Path) -> SynthesisResult:
     return SynthesisResult(source, "piper", "piper", "voice", "en", 16000, 2, 1, 1.0)
 
 
-def _pid_gone(pid: int, timeout: float = 5.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            return False
-        time.sleep(0.05)
-    return False
-
-
 def test_export_diagnostic_output_is_capped(tmp_path, settings) -> None:
     pid_file = tmp_path / "pid"
     fake_ffmpeg = tmp_path / "ffmpeg"
@@ -224,37 +216,36 @@ def test_export_diagnostic_output_is_capped(tmp_path, settings) -> None:
         f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
         "pathlib.Path(sys.argv[-1]).write_bytes(b'partial')\n"
         "sys.stderr.write('x' * (1024 * 1024)); sys.stderr.flush()\n"
-        "time.sleep(30)\n"
+        f"time.sleep({STUCK_SECONDS})\n"
     )
     fake_ffmpeg.chmod(0o755)
     settings.VOXHELM_FFMPEG_BIN = str(fake_ffmpeg)
-    settings.VOXHELM_AUDIO_EXPORT_TIMEOUT_SECONDS = 20
-    started = time.monotonic()
-    with pytest.raises(RuntimeError, match=r"^Audio conversion exceeded the diagnostic"):
+    settings.VOXHELM_AUDIO_EXPORT_TIMEOUT_SECONDS = 2 * STUCK_SECONDS
+    with (
+        assert_interrupted(),
+        pytest.raises(RuntimeError, match=r"^Audio conversion exceeded the diagnostic"),
+    ):
         export_audio(_result(tmp_path), output_format="mp3")
-    assert time.monotonic() - started < 10
-    assert _pid_gone(int(pid_file.read_text()))
+    assert process_gone(int(pid_file.read_text()))
 
 
-def test_export_deadline_covers_descendants_holding_pipes(tmp_path, settings) -> None:
+def test_export_deadline_covers_descendants_holding_pipes(tmp_path, settings, monkeypatch) -> None:
     """A converter that exits while a descendant keeps stderr open is bounded and killed."""
     child_pid_file = tmp_path / "child-pid"
     fake_ffmpeg = tmp_path / "ffmpeg"
     fake_ffmpeg.write_text(
         f"#!{sys.executable}\n"
-        "import pathlib, subprocess, sys\n"
+        "import pathlib, sys\n"
         "pathlib.Path(sys.argv[-1]).write_bytes(b'converted')\n"
-        f"child = subprocess.Popen([{sys.executable!r}, '-c', 'import time; time.sleep(60)'])\n"
-        f"pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid))\n"
+        + start_orphan(tmp_path / "ready", child_pid_file)
     )
     fake_ffmpeg.chmod(0o755)
     settings.VOXHELM_FFMPEG_BIN = str(fake_ffmpeg)
-    settings.VOXHELM_AUDIO_EXPORT_TIMEOUT_SECONDS = 1
-    started = time.monotonic()
-    with pytest.raises(RuntimeError, match="export deadline"):
+    settings.VOXHELM_AUDIO_EXPORT_TIMEOUT_SECONDS = 2 * STUCK_SECONDS
+    expire_deadline_once_exists(monkeypatch, tmp_path / "ready")
+    with assert_interrupted(), pytest.raises(RuntimeError, match="export deadline"):
         export_audio(_result(tmp_path), output_format="ogg")
-    assert time.monotonic() - started < 10
-    assert _pid_gone(int(child_pid_file.read_text()))
+    assert process_gone(int(child_pid_file.read_text()))
 
 
 def test_export_success_kills_lingering_descendants(tmp_path, settings) -> None:
@@ -266,7 +257,7 @@ def test_export_success_kills_lingering_descendants(tmp_path, settings) -> None:
         "import pathlib, subprocess, sys\n"
         "pathlib.Path(sys.argv[-1]).write_bytes(b'converted')\n"
         "child = subprocess.Popen(\n"
-        f"    [{sys.executable!r}, '-c', 'import time; time.sleep(60)'],\n"
+        f"    [{sys.executable!r}, '-c', 'import time; time.sleep({STUCK_SECONDS})'],\n"
         "    stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL,\n"
         ")\n"
         f"pathlib.Path({str(child_pid_file)!r}).write_text(str(child.pid))\n"
@@ -276,7 +267,7 @@ def test_export_success_kills_lingering_descendants(tmp_path, settings) -> None:
     exported = export_audio(_result(tmp_path), output_format="mp3")
     assert exported.path.read_bytes() == b"converted"
     exported.path.unlink()
-    assert _pid_gone(int(child_pid_file.read_text()))
+    assert process_gone(int(child_pid_file.read_text()))
 
 
 @pytest.mark.django_db(transaction=True)

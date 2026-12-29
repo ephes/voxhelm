@@ -10,8 +10,9 @@ from unittest.mock import Mock
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 
+from tests.real_time import STUCK_SECONDS, assert_interrupted, process_gone
 from tests.test_service import write_wav
-from transcriptions import cancellation, routing, types
+from transcriptions import cancellation, owned_process, routing, types
 from transcriptions.backends import whispercpp
 from transcriptions.errors import TranscriptionError
 from transcriptions.owned_process import OWNED_PROCESS_DIAGNOSTIC_MAX_BYTES
@@ -203,30 +204,23 @@ def test_native_output_keeps_admitted_language_evidence():
     assert detected_language(completed.stderr, {"result": {"language": "de"}}) == ("de", 0.99)
 
 
-def test_exited_child_with_pipe_holding_descendant_returns_and_retires_it(tmp_path):
-    import time
-
+def test_exited_child_with_pipe_holding_descendant_returns_and_retires_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(owned_process, "_EXITED_DRAIN_SECONDS", 0.1)
     pid_file = tmp_path / "grandchild.pid"
     script = (
         "import subprocess, sys; "
-        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+        "p = subprocess.Popen("
+        f"[sys.executable, '-c', 'import time; time.sleep({STUCK_SECONDS})']); "
         f"open({str(pid_file)!r}, 'w').write(str(p.pid)); "
         "print('done', flush=True)"
     )
-    started = time.monotonic()
-    completed = cancellation.run_cancellable_process(
-        [sys.executable, "-c", script], cancel_event=None
-    )
-    assert time.monotonic() - started < 15
+    with assert_interrupted():
+        completed = cancellation.run_cancellable_process(
+            [sys.executable, "-c", script], cancel_event=None
+        )
     assert completed.returncode == 0
     assert completed.stdout.startswith("done")
     grandchild = int(pid_file.read_text())
-    for _ in range(100):
-        try:
-            os.kill(grandchild, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.05)
-    else:
+    if not process_gone(grandchild):
         os.kill(grandchild, 9)
         raise AssertionError("pipe-holding descendant survived")

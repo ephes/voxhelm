@@ -5,12 +5,13 @@ import os
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import pytest
 
 from lane_scheduler import InferenceCancelled
+from tests.fake_programs import write_program
+from tests.real_time import STUCK_SECONDS, assert_interrupted, set_when_exists
 from transcriptions.backends.parakeet import ParakeetBackend, normalize_parakeet_payload
 from transcriptions.cancellation import ChildProcessTimeout, run_cancellable_process
 from transcriptions.routing import build_backend_service, resolve_model_name_for_backend
@@ -170,7 +171,7 @@ def test_normalize_parakeet_payload_handles_empty_and_rejects_non_objects() -> N
 # --- backend with a fake CLI ---------------------------------------------------
 
 
-FAKE_CLI = """#!{python}
+FAKE_CLI = """\
 import json, os, sys, time
 from pathlib import Path
 
@@ -216,13 +217,7 @@ def parakeet_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     def make(mode: str = "ok", **overrides: object) -> ParakeetBackend:
         cli = tmp_path / f"parakeet-mlx-{mode}"
-        cli.write_text(
-            FAKE_CLI.format(
-                python=sys.executable, record=str(record), mode=mode, fixture=str(FIXTURE)
-            ),
-            encoding="utf-8",
-        )
-        cli.chmod(0o755)
+        write_program(cli, FAKE_CLI.format(record=str(record), mode=mode, fixture=str(FIXTURE)))
         options: dict[str, object] = {
             "binary_path": str(cli),
             "model_dir": str(model_dir),
@@ -339,24 +334,23 @@ def test_parakeet_backend_fails_on_missing_or_invalid_output(parakeet_env) -> No
 
 
 def test_parakeet_backend_stops_the_child_after_the_timeout(parakeet_env) -> None:
-    started = time.monotonic()
-    with pytest.raises(ChildProcessTimeout):
-        parakeet_env("sleep", timeout_seconds=1).transcribe(parakeet_env.audio, PARAMS)
-    assert time.monotonic() - started < 10
+    with assert_interrupted(), pytest.raises(ChildProcessTimeout):
+        parakeet_env("sleep", timeout_seconds=0.2).transcribe(parakeet_env.audio, PARAMS)
 
 
-def test_parakeet_backend_stops_the_child_on_cancellation(parakeet_env) -> None:
+def test_parakeet_backend_stops_the_child_on_cancellation(parakeet_env, tmp_path: Path) -> None:
     cancel_event = threading.Event()
     params = TranscribeParams(
         request_model="auto", prompt=None, language="en", cancel_event=cancel_event
     )
-    timer = threading.Timer(0.5, cancel_event.set)
-    timer.start()
-    try:
-        with pytest.raises(InferenceCancelled):
-            parakeet_env("sleep").transcribe(parakeet_env.audio, params)
-    finally:
-        timer.cancel()
+    with (
+        assert_interrupted(),
+        set_when_exists(tmp_path / "record.json", cancel_event),
+        pytest.raises(InferenceCancelled),
+    ):
+        parakeet_env("sleep", timeout_seconds=2 * STUCK_SECONDS).transcribe(
+            parakeet_env.audio, params
+        )
 
 
 def test_build_backend_service_configures_parakeet_from_settings(settings) -> None:
@@ -387,14 +381,12 @@ def test_build_backend_service_configures_parakeet_from_settings(settings) -> No
 
 
 def test_run_cancellable_process_times_out_without_cancel_event() -> None:
-    started = time.monotonic()
-    with pytest.raises(ChildProcessTimeout, match="0.5 s time limit"):
+    with assert_interrupted(), pytest.raises(ChildProcessTimeout, match="0.2 s time limit"):
         run_cancellable_process(
             [sys.executable, "-c", "import time; time.sleep(60)"],
             cancel_event=None,
-            timeout_seconds=0.5,
+            timeout_seconds=0.2,
         )
-    assert time.monotonic() - started < 10
 
 
 def test_run_cancellable_process_passes_env_and_returns_output() -> None:

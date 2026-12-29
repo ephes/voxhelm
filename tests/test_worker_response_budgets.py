@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from jobs import remote_worker_cli, worker_client
+from tests.real_time import STUCK_SECONDS, assert_interrupted, serving
 
 
 @contextmanager
@@ -23,7 +24,7 @@ def control_server(*, status=200, body=b'{"job": {"id": "job-1"}}', drip=None):
                 if drip == "headers":
                     # Each header arrives within the socket timeout.
                     self.wfile.flush()
-                    for _ in range(30):
+                    for _ in range(int(STUCK_SECONDS / 0.02)):
                         self.send_header("X-Progress", "yes")
                         self.flush_headers()
                         self.wfile.flush()
@@ -41,14 +42,8 @@ def control_server(*, status=200, body=b'{"job": {"id": "job-1"}}', drip=None):
                 pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-    thread.start()
-    try:
+    with serving(server):
         yield f"http://127.0.0.1:{server.server_port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
 
 
 def client(base_url, timeout=2):
@@ -83,19 +78,18 @@ def test_oversized_control_body_is_bounded(status, monkeypatch):
 @pytest.mark.parametrize("status", [200, 500])
 @pytest.mark.parametrize("drip", ["body", "headers"])
 def test_dripping_control_response_has_elapsed_deadline(status, drip):
-    with control_server(status=status, drip=drip) as url:
-        started = time.monotonic()
+    # The response takes STUCK_SECONDS either way; only the deadline or the status ends it.
+    body = b" " * int(STUCK_SECONDS / 0.02)
+    with control_server(status=status, body=body, drip=drip) as url, assert_interrupted():
         if status >= 400 and drip == "body":
             with pytest.raises(worker_client.WorkerHttpError) as http_error:
-                client(url, timeout=2).claim(capabilities={})
+                client(url, timeout=STUCK_SECONDS).claim(capabilities={})
             assert http_error.value.status == status
             detail = str(http_error.value)
         else:
             with pytest.raises(worker_client.WorkerError, match="elapsed budget") as error:
                 client(url, timeout=0.15).claim(capabilities={})
             detail = str(error.value)
-        elapsed = time.monotonic() - started
-    assert elapsed < 0.9
     assert "synthetic-worker-credential" not in detail
 
 
@@ -166,7 +160,7 @@ def test_streams_close_and_failed_claims_never_start_inference(
     monkeypatch.setattr(worker_client, "MAX_CONTROL_RESPONSE_BYTES", 64)
     process = Mock()
     monkeypatch.setattr(remote_worker_cli, "process_claim", process)
-    worker = client("http://synthetic.invalid", timeout=0.3)
+    worker = client("http://synthetic.invalid", timeout=0.3 if failure == "drip" else STUCK_SECONDS)
     caplog.set_level(logging.ERROR)
     if failure == "ok" and status == 200:
         assert remote_worker_cli.run_worker_once(
@@ -190,12 +184,13 @@ def test_slow_dns_does_not_extend_request_deadline(monkeypatch):
     import socket
 
     started = threading.Event()
+    release = threading.Event()
     finished = threading.Event()
 
     def slow_lookup(*args, **kwargs):
         started.set()
         try:
-            time.sleep(1.2)
+            release.wait(STUCK_SECONDS)
             raise socket.gaierror("synthetic lookup failed")
         finally:
             finished.set()
@@ -210,15 +205,14 @@ def test_slow_dns_does_not_extend_request_deadline(monkeypatch):
         "all_proxy",
     ):
         monkeypatch.delenv(name, raising=False)
-    before = time.monotonic()
     try:
         with pytest.raises(worker_client.WorkerError, match="elapsed budget"):
             client("http://synthetic.invalid", timeout=0.15).claim(capabilities={})
-        elapsed = time.monotonic() - before
         assert started.is_set()
-        assert elapsed < 0.9
+        assert not finished.is_set(), "the request waited for the lookup"
     finally:
-        assert finished.wait(2)
+        release.set()
+        assert finished.wait(STUCK_SECONDS)
 
 
 @pytest.mark.parametrize("status", [401, 403, 404, 409])

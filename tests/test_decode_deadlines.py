@@ -1,13 +1,19 @@
 import json
 import subprocess
 import sys
-import time
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from synthesis.service import SynthesisResult, export_audio
+from tests.real_time import (
+    STUCK_SECONDS,
+    announce_and_get_stuck,
+    assert_interrupted,
+    expire_deadline_once_exists,
+    process_gone,
+)
 from transcriptions.audio_decode import normalize_audio_to_wav_16k_mono
 from transcriptions.diarization import DiarizationError, load_audio_for_pyannote
 from transcriptions.known_speakers.config import KnownSpeakerError
@@ -27,22 +33,22 @@ def test_decode_deadline_kills_ffmpeg(tmp_path, settings, monkeypatch, decoder, 
     fake_ffmpeg = tmp_path / "ffmpeg"
     fake_ffmpeg.write_text(
         f"#!{sys.executable}\n"
-        "import json, pathlib, sys, time\n"
+        "import json, pathlib, sys\n"
         f"pathlib.Path({str(argv_path)!r}).write_text(json.dumps(sys.argv))\n"
         "pathlib.Path(sys.argv[-1]).write_bytes(b'partial')\n"
-        "time.sleep(5)\n"
-        "sys.exit(1)\n"
+        + announce_and_get_stuck(tmp_path / "ready")
+        + "sys.exit(1)\n"
     )
     fake_ffmpeg.chmod(0o755)
     settings.VOXHELM_FFMPEG_BIN = str(fake_ffmpeg)
-    settings.VOXHELM_AUDIO_DECODE_TIMEOUT_SECONDS = 1
+    settings.VOXHELM_AUDIO_DECODE_TIMEOUT_SECONDS = 2 * STUCK_SECONDS
+    expire_deadline_once_exists(monkeypatch, tmp_path / "ready")
     # No optional model stack is needed before the failing decode.
     monkeypatch.setitem(sys.modules, "torch", Mock())
     monkeypatch.setitem(sys.modules, "numpy", Mock())
     source = tmp_path / "input.mp3"
     source.write_bytes(b"media")
-    started = time.monotonic()
-    with pytest.raises(error, match=message) as caught:
+    with assert_interrupted(), pytest.raises(error, match=message) as caught:
         if decoder == "whispercpp":
             normalize_audio_to_wav_16k_mono(input_path=source, output_path=tmp_path / "output.wav")
         elif decoder == "diarization":
@@ -50,7 +56,6 @@ def test_decode_deadline_kills_ffmpeg(tmp_path, settings, monkeypatch, decoder, 
         else:
             decode_mono_16k(source)
     assert isinstance(caught.value.__cause__, subprocess.TimeoutExpired)
-    assert time.monotonic() - started < 4
     argv = json.loads(argv_path.read_text())
     assert "-nostdin" in argv
     if decoder != "whispercpp":
@@ -83,21 +88,20 @@ def test_pyannote_decoder_retires_successful_leaders_child(tmp_path):
     from transcriptions.audio_decode import run_audio_decode
 
     ready = tmp_path / "ready"
-    late = tmp_path / "late"
+    child_pid = tmp_path / "child-pid"
     code = (
         "import os, pathlib, time\n"
         "if os.fork() == 0:\n"
         "    os.close(2)\n"
+        f"    pathlib.Path({str(child_pid)!r}).write_text(str(os.getpid()))\n"
         f"    pathlib.Path({str(ready)!r}).touch()\n"
-        "    time.sleep(.4)\n"
-        f"    pathlib.Path({str(late)!r}).touch()\n"
+        f"    time.sleep({STUCK_SECONDS})\n"
         "    os._exit(0)\n"
         f"while not pathlib.Path({str(ready)!r}).exists(): time.sleep(.01)\n"
     )
-    run_audio_decode([sys.executable, "-c", code], timeout=2)
-    time.sleep(0.6)
-    assert ready.exists()
-    assert not late.exists()
+    with assert_interrupted():
+        run_audio_decode([sys.executable, "-c", code], timeout=2 * STUCK_SECONDS)
+        assert process_gone(int(child_pid.read_text()))
 
 
 @pytest.mark.parametrize("outcome", ["diagnostic", "deadline"])
@@ -109,7 +113,7 @@ def test_pyannote_decode_primary_survives_failed_retirement(monkeypatch, outcome
     original = owned_process._cleanup_process
 
     def cleanup(process, *, primary):
-        process.wait(timeout=1)
+        process.wait(timeout=STUCK_SECONDS)
 
         def denied():
             raise PermissionError("private detail")
@@ -123,7 +127,6 @@ def test_pyannote_decode_primary_survives_failed_retirement(monkeypatch, outcome
         original(process, primary=primary)
 
     monkeypatch.setattr(owned_process, "_cleanup_process", cleanup)
-    started = time.monotonic()
     error_type = (
         audio_decode.AudioDecodeError if outcome == "diagnostic" else subprocess.TimeoutExpired
     )
@@ -134,10 +137,9 @@ def test_pyannote_decode_primary_survives_failed_retirement(monkeypatch, outcome
     )
     with pytest.raises(error_type) as caught:
         audio_decode.run_audio_decode(
-            [sys.executable, "-c", code], timeout=2 if outcome == "diagnostic" else 0.05
+            [sys.executable, "-c", code], timeout=STUCK_SECONDS if outcome == "diagnostic" else 0.05
         )
     if outcome == "diagnostic":
         assert "diagnostic" in str(caught.value)
-    assert time.monotonic() - started < 3
     assert process_ownership_uncertain(caught.value)
     assert "private" not in str(caught.value)

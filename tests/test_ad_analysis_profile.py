@@ -31,6 +31,8 @@ from jobs.models import (
 )
 from jobs.retention import prune_job_artifacts
 from lane_scheduler import InferenceCancelled
+from tests.fake_programs import write_program
+from tests.real_time import STUCK_SECONDS, assert_interrupted, process_gone, set_when_exists
 from tests.test_jobs import configure_task_backend
 from tests.test_remote_workers import (
     claim_one,
@@ -43,7 +45,7 @@ from tests.test_remote_workers import (
     worker_headers,
 )
 from tests.window_fakes import clear_window_caches, install_fake_window_runtime
-from transcriptions import profiles, windows
+from transcriptions import owned_process, profiles, windows
 from transcriptions.profiles import (
     AD_ANALYSIS_V1,
     PROFILES,
@@ -53,7 +55,7 @@ from transcriptions.profiles import (
 from transcriptions.types import BackendUnavailableError
 
 FIXTURE = Path(__file__).parent / "fixtures" / "parakeet_excerpt.json"
-FAKE_CLI = """#!{python}
+FAKE_CLI = """\
 import json, sys
 from pathlib import Path
 
@@ -83,11 +85,7 @@ def parakeet_cli(settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     record = tmp_path / "args.json"
     cli = tmp_path / "parakeet-mlx"
-    cli.write_text(
-        FAKE_CLI.format(python=sys.executable, record=str(record), fixture=str(FIXTURE)),
-        encoding="utf-8",
-    )
-    cli.chmod(0o755)
+    write_program(cli, FAKE_CLI.format(record=str(record), fixture=str(FIXTURE)))
 
     def fake_normalize(*, input_path: Path, output_path: Path) -> None:
         del input_path
@@ -1323,6 +1321,13 @@ def test_word_assembly_joins_fragments_once():
 def test_profile_refuses_generation_changed_during_inference(
     parakeet_cli, monkeypatch, tmp_path, replacement
 ):
+    if replacement == "cli":
+        # The test appends to the file, so it must not be the launcher all fakes share.
+        cli = tmp_path / "parakeet-mlx"
+        launcher = cli.read_bytes()
+        cli.unlink()
+        cli.write_bytes(launcher)
+        cli.chmod(0o755)
     original = profiles.ParakeetBackend.run
 
     def run(self, *args, **kwargs):
@@ -1412,27 +1417,29 @@ def test_profile_version_probe_cancellable(tmp_path):
         profiles._run_quietly([sys.executable, "-c", "pass"], cancel_event=event)
 
 
-def test_version_cancellation_retires_pipe_holding_descendant(tmp_path):
-    import time
-
-    late = tmp_path / "late"
+def test_version_cancellation_retires_pipe_holding_descendant(tmp_path, monkeypatch):
+    child_pid = tmp_path / "child-pid"
+    ready = tmp_path / "ready"
     code = (
         "import os, pathlib, time\n"
+        "leader = os.getpid()\n"
         "if os.fork() == 0:\n"
-        "    time.sleep(.8)\n"
-        f"    pathlib.Path({str(late)!r}).touch()\n"
+        f"    pathlib.Path({str(child_pid)!r}).write_text(str(os.getpid()))\n"
+        "    while os.getppid() == leader: time.sleep(0.005)\n"
+        f"    pathlib.Path({str(ready)!r}).touch()\n"
+        f"    time.sleep({STUCK_SECONDS})\n"
         "    os._exit(0)\n"
     )
+    # Only the cancellation may end the run, not the end of the drain after the exit.
+    monkeypatch.setattr(owned_process, "_EXITED_DRAIN_SECONDS", STUCK_SECONDS)
     event = threading.Event()
-    timer = threading.Timer(0.2, event.set)
-    timer.start()
-    try:
-        with pytest.raises(InferenceCancelled):
-            profiles._run_quietly([sys.executable, "-c", code], cancel_event=event)
-    finally:
-        timer.cancel()
-    time.sleep(0.9)
-    assert not late.exists()
+    with (
+        assert_interrupted(),
+        set_when_exists(ready, event),
+        pytest.raises(InferenceCancelled),
+    ):
+        profiles._run_quietly([sys.executable, "-c", code], cancel_event=event)
+    assert process_gone(int(child_pid.read_text()))
 
 
 def test_version_unconfirmed_retirement_is_not_optional(monkeypatch):

@@ -5,7 +5,12 @@ from __future__ import annotations
 import multiprocessing
 import sys
 from pathlib import Path
+from time import monotonic
 from unittest.mock import patch
+
+# Only ends a scenario that hangs. A step may include the start of another Python process,
+# so it has no time limit of its own; ``await_step`` notices a dead child at once.
+HANG_SECONDS = 60
 
 
 class SyntheticArtifactStore:
@@ -48,7 +53,7 @@ def initialize(root):
 
     root = Path(root)
     settings.DATABASES["default"]["NAME"] = root / "contracts.sqlite3"
-    settings.DATABASES["default"]["OPTIONS"] = {"timeout": 10}
+    settings.DATABASES["default"]["OPTIONS"] = {"timeout": HANG_SECONDS}
     settings.VOXHELM_ARTIFACT_BACKEND = "filesystem"
     settings.VOXHELM_ARTIFACT_ROOT = root / "artifacts"
     settings.VOXHELM_ALLOWED_URL_HOSTS = {"media.example.com"}
@@ -83,9 +88,33 @@ def make_job(**kwargs):
     )
 
 
-def claim_child(
-    root, role, scans_ready, first_read, second_attempt, second_read, release, results, mutation
-):
+def lock_reporting_contention(lock, contended, **kwargs):
+    """Take ``lock``; set ``contended`` once SQLite has refused it because it is held.
+
+    That replaces a fixed pause: the parent goes on as soon as the second process has
+    really run into the first one's lock, however slowly either of them started.
+    """
+    from django.db import OperationalError, connection, transaction
+
+    def busy_timeout(milliseconds):
+        with connection.cursor() as cursor:
+            cursor.execute(f"PRAGMA busy_timeout = {milliseconds}")
+
+    busy_timeout(0)
+    try:
+        lock(**kwargs)
+        return
+    except OperationalError as exc:
+        assert "locked" in str(exc), exc
+        # SQLite keeps the transaction after a refused lock, so the same one goes on.
+        transaction.set_rollback(False)
+        contended.set()
+    finally:
+        busy_timeout(HANG_SECONDS * 1000)
+    lock(**kwargs)
+
+
+def claim_child(root, role, scans_ready, first_read, second_moved, release, results, mutation):
     initialize(root)
     from django.db import connections
 
@@ -98,24 +127,26 @@ def claim_child(
 
     def coordinated_scan(**kwargs):
         candidates = scan(**kwargs)
-        scans_ready.wait(15)
+        scans_ready.wait(HANG_SECONDS)
         if role == "second":
-            assert first_read.wait(15), "first claim did not count capacity"
+            assert first_read.wait(HANG_SECONDS), "first claim did not count capacity"
         return candidates
 
     def coordinated_lock(**kwargs):
+        if mutation == "no_worker_lock":
+            return
         if role == "second":
-            second_attempt.set()
-        if mutation != "no_worker_lock":
+            lock_reporting_contention(lock, second_moved, **kwargs)
+        else:
             lock(**kwargs)
 
     def coordinated_capacity(**kwargs):
         admitted = capacity(**kwargs)
         if role == "first":
             first_read.set()
-            assert release.wait(15), "capacity release timed out"
+            assert release.wait(HANG_SECONDS), "capacity release timed out"
         else:
-            second_read.set()
+            second_moved.set()
         return admitted
 
     rw.remote_claim_candidates = coordinated_scan
@@ -140,10 +171,20 @@ def claim_child(
         connections.close_all()
 
 
+def await_step(event, children, message):
+    """Wait until a child process has set ``event``; fail once one of them has ended."""
+    deadline = monotonic() + HANG_SECONDS
+    while not event.wait(0.05):
+        ended = any(child.exitcode is not None for child in children)
+        # A child may set the event and end between the two looks.
+        if ended or monotonic() > deadline:
+            assert event.is_set(), message
+
+
 def stop_children(children):
     errors = []
     for child in children:
-        child.join(15)
+        child.join(HANG_SECONDS)
         if child.is_alive():
             child.kill()
             child.join(5)
@@ -167,20 +208,19 @@ def capacity_scenario(root, mutation):
     for _ in range(2):
         make_job(profile="ad-analysis-v1")
     ctx = multiprocessing.get_context("spawn")
-    first_read, second_attempt, second_read, release = [ctx.Event() for _ in range(4)]
+    first_read, second_moved, release = [ctx.Event() for _ in range(3)]
     results = ctx.Queue()
-    args = (ctx.Barrier(2), first_read, second_attempt, second_read, release, results, mutation)
+    args = (ctx.Barrier(2), first_read, second_moved, release, results, mutation)
     children = [
         ctx.Process(target=claim_child, args=(root, role, *args)) for role in ("first", "second")
     ]
     try:
         children[0].start()
         children[1].start()
-        assert first_read.wait(15), "first capacity count not reached"
-        assert second_attempt.wait(15), "second claim did not contend"
-        # With serialization the second count cannot finish until release. With
+        await_step(first_read, children, "first capacity count not reached")
+        # With serialization the second claim runs into the first one's lock. With
         # the counterfactual lock removed it reads the same empty capacity.
-        second_read.wait(1)
+        await_step(second_moved, children, "second claim did not contend")
     finally:
         release.set()
         stop_children([p for p in children if p.pid is not None])
@@ -214,7 +254,7 @@ def capacity_scenario(root, mutation):
 
 
 def settlement_child(
-    root, role, action, job_id, payload, locked, attempted, done, release, results, mutation
+    root, role, action, job_id, payload, locked, moved, release, results, mutation
 ):
     initialize(root)
     from django.db import connections
@@ -225,13 +265,14 @@ def settlement_child(
     lock = rw.lock_job_for_settlement
 
     def coordinated_lock(**kwargs):
-        if role == "second":
-            attempted.set()
         if mutation != "no_settlement_lock":
-            lock(**kwargs)
+            if role == "second":
+                lock_reporting_contention(lock, moved, **kwargs)
+            else:
+                lock(**kwargs)
         if role == "first":
             locked.set()
-            assert release.wait(15), "settlement release timed out"
+            assert release.wait(HANG_SECONDS), "settlement release timed out"
 
     rw.lock_job_for_settlement = coordinated_lock
     try:
@@ -244,7 +285,7 @@ def settlement_child(
     except BaseException as exc:
         results.put({"role": role, "error": repr(exc)})
     finally:
-        done.set()
+        moved.set()
         connections.close_all()
 
 
@@ -296,8 +337,8 @@ def settlement_scenario(root, mutation, first_action, retryable):
         "error_detail": "synthetic",
     }
     ctx = multiprocessing.get_context("spawn")
-    locked, attempted, release = [ctx.Event() for _ in range(3)]
-    done = [ctx.Event(), ctx.Event()]
+    locked, release = ctx.Event(), ctx.Event()
+    moved = [ctx.Event(), ctx.Event()]
     results = ctx.Queue()
     actions = [first_action, "fail" if first_action == "complete" else "complete"]
     children = [
@@ -310,8 +351,7 @@ def settlement_scenario(root, mutation, first_action, retryable):
                 job.pk,
                 completion if action == "complete" else failure,
                 locked,
-                attempted,
-                done[i],
+                moved[i],
                 release,
                 results,
                 mutation,
@@ -321,10 +361,10 @@ def settlement_scenario(root, mutation, first_action, retryable):
     ]
     try:
         children[0].start()
-        assert locked.wait(15), "first settlement not locked"
+        await_step(locked, children[:1], "first settlement not locked")
         children[1].start()
-        assert attempted.wait(15), "second settlement did not contend"
-        done[1].wait(1)
+        # It either runs into the first one's lock or, with the lock removed, settles too.
+        await_step(moved[1], children, "second settlement did not contend")
     finally:
         release.set()
         stop_children([p for p in children if p.pid is not None])
@@ -396,7 +436,7 @@ def clock_child(root, attempted, results):
     from jobs import remote_claims as rw
     from tests.test_remote_workers import plain_capabilities
 
-    settings.VOXHELM_REMOTE_WORKER_LEASE_SECONDS = 2
+    settings.VOXHELM_REMOTE_WORKER_LEASE_SECONDS = 1
     scan = rw.remote_claim_candidates
 
     def record_scan(**kwargs):
@@ -433,14 +473,14 @@ def clock_scenario(root):
         with transaction.atomic():
             Worker.objects.filter(worker_id="synthetic").update(updated_at=timezone.now())
             child.start()
-            assert attempted.wait(15), "claim scan not reached"
-            pause.wait(2.1)  # hold a real writer reservation beyond the two-second lease
+            await_step(attempted, [child], "claim scan not reached")
+            pause.wait(1.1)  # hold a real writer reservation beyond the one-second lease
             released_at = timezone.now()
     finally:
         stop_children([child] if child.pid is not None else [])
     issued, expiry = results.get(timeout=5)
     assert issued >= released_at, (issued, released_at)
-    assert expiry == issued + timedelta(seconds=2), (issued, expiry)
+    assert expiry == issued + timedelta(seconds=1), (issued, expiry)
 
 
 if __name__ == "__main__":

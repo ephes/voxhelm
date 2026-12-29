@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from lane_scheduler import InferenceCancelled
+from tests.real_time import STUCK_SECONDS, assert_interrupted, set_when_exists
 from transcriptions.audio_decode import normalize_audio_to_wav_16k_mono
 from transcriptions.backends.mlx import MlxWhisperBackend
 from transcriptions.backends.whisper_json import normalize_transcription_payload
@@ -1091,20 +1092,6 @@ def test_run_cancellable_process_returns_output_without_cancel_event() -> None:
     assert completed.stderr.strip() == "err"
 
 
-def _cancel_once_ready(ready_path: Path, cancel_event: threading.Event) -> threading.Thread:
-    """Set ``cancel_event`` only after the child reported that it is running."""
-
-    def watcher() -> None:
-        deadline = time.monotonic() + 10.0
-        while time.monotonic() < deadline and not ready_path.exists():
-            time.sleep(0.01)
-        cancel_event.set()
-
-    thread = threading.Thread(target=watcher, daemon=True)
-    thread.start()
-    return thread
-
-
 def _assert_pipes_closed(process: subprocess.Popen[str]) -> None:
     assert process.stdout is not None and process.stdout.closed
     assert process.stderr is not None and process.stderr.closed
@@ -1114,24 +1101,25 @@ def test_run_cancellable_process_terminates_sleeping_child(monkeypatch, tmp_path
     created = _record_popen(monkeypatch)
     ready_path = tmp_path / "ready"
     cancel_event = threading.Event()
-    watcher = _cancel_once_ready(ready_path, cancel_event)
-    started_at = time.monotonic()
 
-    with pytest.raises(InferenceCancelled):
+    with (
+        assert_interrupted(),
+        set_when_exists(ready_path, cancel_event),
+        pytest.raises(InferenceCancelled),
+    ):
         run_cancellable_process(
             [
                 sys.executable,
                 "-c",
                 "import pathlib, sys, time; "
-                "pathlib.Path(sys.argv[1]).write_text('ready'); time.sleep(30)",
+                "pathlib.Path(sys.argv[1]).write_text('ready'); "
+                f"time.sleep({STUCK_SECONDS})",
                 str(ready_path),
             ],
             cancel_event=cancel_event,
             poll_seconds=0.1,
         )
-    watcher.join(timeout=5)
 
-    assert time.monotonic() - started_at < 5.0
     assert created[0].returncode == -signal.SIGTERM
     _assert_pipes_closed(created[0])
 
@@ -1140,26 +1128,27 @@ def test_run_cancellable_process_escalates_to_sigkill(monkeypatch, tmp_path: Pat
     created = _record_popen(monkeypatch)
     ready_path = tmp_path / "ready"
     cancel_event = threading.Event()
-    watcher = _cancel_once_ready(ready_path, cancel_event)
-    started_at = time.monotonic()
 
-    with pytest.raises(InferenceCancelled):
+    with (
+        assert_interrupted(),
+        set_when_exists(ready_path, cancel_event),
+        pytest.raises(InferenceCancelled),
+    ):
         run_cancellable_process(
             [
                 sys.executable,
                 "-c",
                 "import pathlib, signal, sys, time; "
                 "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                "pathlib.Path(sys.argv[1]).write_text('ready'); time.sleep(30)",
+                "pathlib.Path(sys.argv[1]).write_text('ready'); "
+                f"time.sleep({STUCK_SECONDS})",
                 str(ready_path),
             ],
             cancel_event=cancel_event,
             poll_seconds=0.1,
-            terminate_grace_seconds=0.5,
+            terminate_grace_seconds=0.05,
         )
-    watcher.join(timeout=5)
 
-    assert time.monotonic() - started_at < 5.0
     # The handler ignored SIGTERM, so only the SIGKILL escalation can have ended it.
     assert created[0].returncode == -signal.SIGKILL
     _assert_pipes_closed(created[0])
@@ -1185,7 +1174,11 @@ def test_run_cancellable_process_reaps_and_closes_pipes_when_read_fails(
 
     with pytest.raises(OSError, match="read exploded"):
         run_cancellable_process(
-            [sys.executable, "-c", "print(1, flush=True); import time; time.sleep(30)"],
+            [
+                sys.executable,
+                "-c",
+                f"print(1, flush=True); import time; time.sleep({STUCK_SECONDS})",
+            ],
             cancel_event=None,
             terminate_grace_seconds=0.01,
         )
@@ -1199,7 +1192,6 @@ def test_run_cancellable_process_survives_cancel_racing_child_exit(monkeypatch) 
     cancel_event = threading.Event()
     timer = threading.Timer(0.2, cancel_event.set)
     timer.start()
-    started_at = time.monotonic()
 
     try:
         try:
@@ -1213,7 +1205,6 @@ def test_run_cancellable_process_survives_cancel_racing_child_exit(monkeypatch) 
     finally:
         timer.cancel()
 
-    assert time.monotonic() - started_at < 3.0
     assert created[0].returncode is not None
     if completed is not None:
         assert completed.returncode == 0
@@ -1515,9 +1506,7 @@ def test_transcribe_audio_kills_real_whisper_cli_and_releases_the_slot(
     )
 
     cancel_event = threading.Event()
-    watcher = _cancel_once_ready(started_path, cancel_event)
-
-    with pytest.raises(InferenceCancelled):
+    with set_when_exists(started_path, cancel_event), pytest.raises(InferenceCancelled):
         transcribe_audio(
             input_path,
             TranscribeParams(
@@ -1527,7 +1516,6 @@ def test_transcribe_audio_kills_real_whisper_cli_and_releases_the_slot(
                 cancel_event=cancel_event,
             ),
         )
-    watcher.join(timeout=5)
 
     child_pid = int(pid_path.read_text(encoding="utf-8").strip())
     assert _pid_is_gone(child_pid)

@@ -1,7 +1,6 @@
 import importlib
 import subprocess
 import sys
-import time
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tests.real_time import STUCK_SECONDS, assert_interrupted
 from transcriptions import diarization as d
 
 
@@ -88,7 +88,7 @@ def test_decoder_has_bounded_output_deadline_and_cleanup(tmp_path, settings, mon
             else ""
         )
         + ("sys.exit(1)\n" if mode == "failure" else "")
-        + ("time.sleep(10)\n" if mode == "timeout" else "")
+        + (f"time.sleep({STUCK_SECONDS})\n" if mode == "timeout" else "")
     )
     original = subprocess.Popen
     owned = []
@@ -109,15 +109,13 @@ def test_decoder_has_bounded_output_deadline_and_cleanup(tmp_path, settings, mon
             SimpleNamespace(from_numpy=Mock()) if name == "torch" else original_import(name)
         ),
     )
-    settings.VOXHELM_AUDIO_DECODE_TIMEOUT_SECONDS = 0.5
-    started = time.monotonic()
+    settings.VOXHELM_AUDIO_DECODE_TIMEOUT_SECONDS = 0.5 if mode == "timeout" else 2 * STUCK_SECONDS
     if mode in {"failure", "timeout", "stderr"}:
-        with pytest.raises(d.DiarizationError) as caught:
+        with assert_interrupted(), pytest.raises(d.DiarizationError) as caught:
             d.load_audio_for_pyannote(tmp_path / "input")
         assert "private-sentinel" not in str(caught.value)
     else:
         assert d.load_audio_for_pyannote(tmp_path / "input")["sample_rate"] == 16000
-    assert time.monotonic() - started < 4
     assert owned[0].poll() is not None
     assert not Path(commands[0][-1]).parent.exists()
     assert "-t" in commands[0]
