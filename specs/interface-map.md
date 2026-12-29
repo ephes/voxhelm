@@ -453,18 +453,18 @@ Producer requests use one `Authorization` field carrying a single bearer credent
 Repeated fields and comma-joined values are refused by producer authentication and
 receive the default request-body ceiling at the ASGI upload boundary.
 
-| Producer | Token env var (proposed) | Scope |
+| Producer | Example label in `VOXHELM_BEARER_TOKENS` | Scope |
 |----------|--------------------------|-------|
-| Archive | `VOXHELM_PRODUCER_TOKEN_ARCHIVE` | Call sync STT; future batch access for its own jobs |
-| python-podcast | `VOXHELM_PRODUCER_TOKEN_PODCAST` | Submit `transcribe` jobs; poll own job status |
+| Archive | `archive` | Call sync STT; future batch access for its own jobs |
+| python-podcast | `podcast` | Submit `transcribe` jobs; poll own job status |
 | podcast-pipeline | (no direct token -- accesses Voxhelm indirectly via podcast-transcript) | N/A |
-| OpenClaw | `VOXHELM_PRODUCER_TOKEN_OPENCLAW` | Future; submit jobs, call sync API |
-| Operator | `VOXHELM_PRODUCER_TOKEN_OPERATOR` | Submit any job type; full status visibility |
+| OpenClaw | `openclaw` | Future; submit jobs, call sync API |
+| Operator | (no token: signs in to the operator UI) | Submit transcriptions; see own jobs |
 
-Each token maps to a producer identity and its allowed interface surface.
+All tokens live in one setting, `VOXHELM_BEARER_TOKENS="archive=...,podcast=..."`. The label is the producer identity; a producer sees only its own jobs.
 
 Archive's existing settings would be reconfigured:
-- `ARCHIVE_TRANSCRIPTION_API_KEY` -> set to `VOXHELM_PRODUCER_TOKEN_ARCHIVE` value
+- `ARCHIVE_TRANSCRIPTION_API_KEY` -> set to the token with the label `archive`
 - `ARCHIVE_TRANSCRIPTION_API_BASE` -> set to `https://voxhelm.home.xn--wersdrfer-47a.de/v1` for the current private edge URL, or the direct `studio` URL when debugging
 
 ### 4.2 Internal Worker Runtime
@@ -545,7 +545,6 @@ All interfaces assume Tailscale or local-network-only access:
    Archive token        Django session      used by Django +
    Podcast token        + CSRF              trusted workers only
    OpenClaw token
-   Operator token
 ```
 
 ---

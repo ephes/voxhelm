@@ -518,8 +518,18 @@ If the database cannot be read, the request fails with HTTP 500.
 ```bash
 uv sync
 just test
+DJANGO_DEBUG=true uv run python manage.py migrate
 DJANGO_DEBUG=true uv run uvicorn config.asgi:application
 ```
+
+Run `migrate` again after pulling new migrations. Without the tables the server
+starts, but `/v1/health` and everything else that reads the database answers HTTP 500.
+
+Batch jobs in the default `django_tasks` mode need a second process with the same
+environment: `DJANGO_DEBUG=true uv run python manage.py db_worker`.
+
+Each `uv sync` installs only the extras it names and removes the others. Name all
+the extras you need in one call, for example `uv sync --extra kokoro --extra routing`.
 
 Outside `DJANGO_DEBUG=true` the app refuses to start without `DJANGO_SECRET_KEY`
 (see "Operator UI security" below). The test suite and mypy use
@@ -543,8 +553,7 @@ it and commit it with the model change. GitHub Actions
 (`.github/workflows/ci.yml`) runs the same steps on macOS arm64 when dispatched
 manually; tests that need the real Kokoro models are skipped there, and no
 secrets or services are needed. A separate CI job runs `pip-audit` over the locked
-dependencies, including the optional extras (`diarization`, `kokoro`, `routing`), and
-fails on any known vulnerability. It runs on macOS arm64 because
+dependencies, including all optional extras, and fails on any known vulnerability. It runs on macOS arm64 because
 pip-audit skips requirements whose environment markers do not match the machine it runs
 on, and the Darwin/arm64-only dependencies (mlx-whisper, piper-tts, torch and what they
 pull in) would otherwise go unaudited. Run the same audit locally on a Mac with:
@@ -677,15 +686,18 @@ export VOXHELM_WHISPERKIT_TIMEOUT_SECONDS="900"
 export VOXHELM_STT_DEBUG_LOGGING="false"
 export VOXHELM_DIARIZATION_BACKEND="none"
 export VOXHELM_PYANNOTE_MODEL="pyannote/speaker-diarization-3.1"
-export VOXHELM_HUGGINGFACE_TOKEN=""
+# Needed for diarization. Leave it unset to use HF_TOKEN; an empty value disables that fallback.
+# export VOXHELM_HUGGINGFACE_TOKEN="replace-me"
 export VOXHELM_MODEL_CACHE_DIR="$PWD/var/models"
 export VOXHELM_WYOMING_STT_HOST="0.0.0.0"
 export VOXHELM_WYOMING_STT_PORT="10300"
 # "parakeet-mlx" runs Parakeet resident in the sidecar (needs `uv sync --extra parakeet`
 # and VOXHELM_PARAKEET_MODEL_DIR); it falls back to mlx-whisper when unavailable.
+# Unset, the sidecar uses VOXHELM_STT_BACKEND.
 export VOXHELM_WYOMING_STT_BACKEND="mlx"
 export VOXHELM_WYOMING_STT_MODEL=""
 export VOXHELM_WYOMING_STT_LANGUAGE=""
+# Languages offered to Home Assistant. Unset: VOXHELM_WYOMING_STT_LANGUAGE, else only "en".
 export VOXHELM_WYOMING_STT_LANGUAGES="de,en"
 export VOXHELM_WYOMING_STT_PROMPT=""
 export VOXHELM_WYOMING_STT_MAX_AUDIO_SECONDS="120"
@@ -737,6 +749,8 @@ export VOXHELM_ESPEAK_LIBRARY=""
 # path always routes).
 export VOXHELM_TTS_LANGUAGE_ROUTING="false"
 export VOXHELM_TTS_LANGUAGE_VOICES="de=kokoro-martin,en=kokoro-af_heart"
+# Hosts that media URLs may name: comma-separated, lowercase, exact (no subdomains).
+# Empty, the default, refuses every URL input.
 export VOXHELM_ALLOWED_URL_HOSTS="media.example.com"
 export VOXHELM_TRUSTED_HTTP_HOSTS="internal.example.lan"
 export VOXHELM_PRIVATE_URL_HOSTS="s3.internal.example.lan"
@@ -921,7 +935,7 @@ JSON URL input:
 curl -X POST http://127.0.0.1:8000/v1/audio/transcriptions \
   -H "Authorization: Bearer replace-me" \
   -H "Content-Type: application/json" \
-  -d '{"url":"https://example.com/sample.mp3","model":"whisper-1"}'
+  -d '{"url":"https://media.example.com/sample.mp3","model":"whisper-1"}'
 ```
 
 ### Model names (`model` field)
@@ -1503,8 +1517,9 @@ submission with the same `task_ref` creates a new job. `--dry-run` lists the
 job rows a real run would delete, counting the artifacts and queued deletions
 that run would remove first as already gone.
 
-Nothing schedules the command yet: run it from cron or a systemd timer (hourly
-is enough) on the control plane, with the same environment as the service.
+Voxhelm does not schedule the command itself. In production the ops-deploy `voxhelm`
+service runs it every hour through launchd. Elsewhere, run it from cron or a systemd
+timer (hourly is enough) on the control plane, with the same environment as the service.
 
 Current scope note: batch staged uploads are audio-only in this slice. URL
 audio and URL video keep working on the existing path. Uploaded video and true
@@ -1713,7 +1728,7 @@ curl -X POST http://127.0.0.1:8000/v1/jobs \
     "lane": "batch",
     "backend": "auto",
     "model": "auto",
-    "input": {"kind": "url", "url": "https://example.com/episode.mp3"},
+    "input": {"kind": "url", "url": "https://media.example.com/episode.mp3"},
     "output": {"formats": ["json", "dote", "podlove", "vtt"]},
     "diarization": {"enabled": true, "num_speakers": 4}
   }'
@@ -1780,7 +1795,7 @@ curl -X POST http://127.0.0.1:8000/v1/jobs \
     "lane": "batch",
     "backend": "auto",
     "model": "auto",
-    "input": {"kind": "url", "url": "https://example.com/short-audio.mp3"},
+    "input": {"kind": "url", "url": "https://media.example.com/short-audio.mp3"},
     "output": {"formats": ["json", "dote", "podlove"]},
     "diarization": {"enabled": true}
   }'
@@ -2088,8 +2103,11 @@ known-speaker reference URLs/ranges private. Speaker sidecars are accepted only
 for known-speaker jobs.
 
 Run a manual worker on a trusted macOS host with an env file containing the
-worker token (`VOXHELM_WORKER_TOKEN`), Voxhelm URL, shared artifact credentials, local STT/model cache
-settings, `VOXHELM_ALLOWED_URL_HOSTS`, and optional Hugging Face token. The
+worker ID (`VOXHELM_WORKER_ID`, the label in the control plane's `VOXHELM_WORKER_TOKENS`),
+its token (`VOXHELM_WORKER_TOKEN`), the Voxhelm URL (`VOXHELM_WORKER_BASE_URL`), the shared
+artifact settings, local STT/model cache settings and `VOXHELM_ALLOWED_URL_HOSTS`. For
+speaker labels add `VOXHELM_DIARIZATION_BACKEND=pyannote` and the Hugging Face token. See the
+[minimum worker environment](specs/remote-transcription-workers.md#worker-packaging-and-onboarding). The
 `caffeinate` wrapper keeps the machine awake only while the worker command is
 running:
 
@@ -2232,7 +2250,7 @@ source allowlist.
 Current implementation status: the studio control plane runs in `remote_pull`
 mode, and `voxhelm` is published to PyPI and installable as a `uv` tool
 (`uv tool install "voxhelm[diarization]"`). Two `voxhelm-remote-worker`
-instances, on `atlas` and on `studio`, run a pinned PyPI release as the system
+instances, on `atlas` and on `studio`, run a pinned Git commit as the system
 LaunchDaemon `de.wersdoerfer.voxhelm-remote-worker` (`RunAtLoad`, `KeepAlive`),
 installed by the ops-deploy `voxhelm_remote_worker` service. For worker updates,
 follow the drain, install and re-enable procedure in the

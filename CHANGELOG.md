@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Corrected examples and instructions in the README and specs. The first local steps include `migrate`, and a manual worker's settings include `VOXHELM_WORKER_ID` and, for speaker labels, `VOXHELM_DIARIZATION_BACKEND`. The example settings no longer switch off the `HF_TOKEN` fallback with an empty `VOXHELM_HUGGINGFACE_TOKEN`, and the example requests use a host the example allowlist admits.
 - Updated dependencies.
 - Operator console: long file names, URLs and transcripts without spaces wrap instead of making the page scroll sideways. On a phone, opening a job, filtering and paging lead to the result or the list instead of the top of the page, and the automatic refresh of a pending job keeps the scroll position.
 - Operator console: a second click on "Run transcript" while the first is still running no longer starts a second job. A file above the upload limit is refused in the browser with the form intact; it used to end on a page with raw JSON. Field errors are linked to their inputs for screen readers, and muted text has enough contrast.

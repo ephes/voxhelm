@@ -186,7 +186,7 @@ Minimum worker environment:
 
 ```bash
 VOXHELM_WORKER_ID="atlas"
-VOXHELM_WORKER_TOKEN="replace-me"
+VOXHELM_WORKER_TOKEN="replace-worker-token"  # the value for this ID in VOXHELM_WORKER_TOKENS
 VOXHELM_BASE_URL="https://voxhelm.home.xn--wersdrfer-47a.de"
 VOXHELM_ARTIFACT_BACKEND="s3"
 VOXHELM_ARTIFACT_S3_ENDPOINT_URL="https://minio.example"
@@ -196,6 +196,8 @@ VOXHELM_ARTIFACT_BUCKET="voxhelm"
 VOXHELM_MODEL_CACHE_DIR="/var/lib/voxhelm-worker/models"
 VOXHELM_STT_BACKEND="whispercpp"
 VOXHELM_WHISPERCPP_MODEL="ggml-large-v3.bin"
+VOXHELM_ALLOWED_URL_HOSTS="media.example.com"  # empty refuses every URL input
+VOXHELM_DIARIZATION_BACKEND="pyannote"  # default "none": the worker claims no speaker jobs
 VOXHELM_HUGGINGFACE_TOKEN="replace-me"  # required for pyannote/wespeaker jobs
 ```
 
@@ -203,7 +205,7 @@ Adding a future worker should be a repeatable ops task:
 
 1. Install `ffmpeg` and the chosen STT backend/model.
 2. Install the Voxhelm worker package with `uv tool install` or run it with `uvx`.
-3. Create a protected worker env file containing worker token, Voxhelm base URL, MinIO credentials, model cache, and optional Hugging Face token.
+3. Create a protected worker env file with the settings of the minimum worker environment above. Leave out the diarization backend and Hugging Face token if the worker takes no speaker jobs.
 4. Start `/usr/bin/caffeinate -i -m -s -- uvx --from ... voxhelm-remote-worker --env-file ... --once` when work should run.
 5. Confirm the worker appears through heartbeat and can claim only jobs matching its advertised capabilities.
 
@@ -679,7 +681,7 @@ Before implementation/deployment, validate manually:
 ### RW-4: Remote transcription worker command and packaging
 
 - Implemented for repository checkouts: `voxhelm-remote-worker` heartbeats, claims one job at a time, materializes URL/staged-upload input, runs STT plus anonymous or Atlas-runs-known-speaker diarization, uploads source/transcript/sidecar artifacts, and reports completion/failure.
-- Packaging done: `voxhelm` is published to public PyPI, and the ops-library `voxhelm_remote_worker_deploy` role installs a pinned release with `uv tool install` on `atlas` and `studio`. The README documents the manual `uvx`/`caffeinate` run, from a checkout or from the published package, with an owner-only (`chmod 600`) env file.
+- Packaging done: `voxhelm` is published to public PyPI, and the ops-deploy `voxhelm_remote_worker` service installs a pinned Git commit with `uv tool install` on `atlas` and `studio`. The README documents the manual `uvx`/`caffeinate` run, from a checkout or from the published package, with an owner-only (`chmod 600`) env file.
 - Worker startup configuration stays in env file / CLI options for Voxhelm base URL, worker id/token, artifact credentials, model cache, backend/model, and optional Hugging Face token.
 - Default to one concurrent job per worker.
 - Include structured logs with worker ID and Voxhelm job ID.

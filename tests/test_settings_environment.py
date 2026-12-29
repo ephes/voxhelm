@@ -1,7 +1,10 @@
 import ast
+import os
 import re
 import runpy
+import shlex
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
@@ -56,3 +59,28 @@ def test_environment_settings_documented():
     }
     documented = set(re.findall(r"\b[A-Z][A-Z_0-9]+\b", (ROOT / "README.md").read_text()))
     assert not names - documented
+
+
+def test_readme_example_environment_works(monkeypatch):
+    """The optional-settings block loads, keeps HF_TOKEN and admits the README's media URLs."""
+    readme = (ROOT / "README.md").read_text()
+    block = readme.split("Optional settings:", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+    exports = [
+        shlex.split(line, comments=True)[1].split("=", 1)
+        for line in block.splitlines()
+        if line.startswith("export ")
+    ]
+    assert exports
+    for name in [name for name in os.environ if name.startswith(("VOXHELM_", "DJANGO_"))]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("DJANGO_SECRET_KEY", "test")
+    monkeypatch.setenv("HF_TOKEN", "from-hf-token")
+    for name, value in exports:
+        monkeypatch.setenv(name, value)
+
+    settings = runpy.run_path(str(SETTINGS))
+
+    assert settings["VOXHELM_HUGGINGFACE_TOKEN"] == "from-hf-token"
+    urls = re.findall(r'"url": ?"([^"]+)"', readme)
+    assert urls
+    assert {urlparse(url).hostname for url in urls} <= settings["VOXHELM_ALLOWED_URL_HOSTS"]
