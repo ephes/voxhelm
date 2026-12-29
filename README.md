@@ -1761,6 +1761,49 @@ curl -X POST http://127.0.0.1:8000/v1/jobs \
 After the job succeeds, verify the JSON, DOTe, and Podlove artifacts contain
 `Speaker 1` / `Speaker 2` labels.
 
+### Diarization metadata
+
+`result_metadata.diarization` (in the job response `result.metadata.diarization`)
+repeats the request's options and adds two optional fields, for anonymous and
+known-speaker jobs alike:
+
+```json
+{
+  "enabled": true,
+  "num_speakers": 3,
+  "exclusive_turns": [
+    {"start": 0.51, "end": 4.2, "speaker": "Speaker 1"},
+    {"start": 4.2, "end": 5.03, "speaker": "Speaker 2"}
+  ],
+  "quality": {
+    "speaker_count": 2,
+    "speakers": {
+      "Speaker 1": {"seconds": 1630.2, "turns": 412},
+      "Speaker 2": {"seconds": 11.4, "turns": 9}
+    },
+    "warnings": ["imbalanced_speaker_clusters", "speaker_count_mismatch"]
+  }
+}
+```
+
+- `exclusive_turns` are pyannote's `exclusive_speaker_diarization`: ordered turns
+  that never overlap, in seconds. The labels are those of the transcript (for
+  known-speaker jobs those of `raw_diarization_speaker`). They are extra
+  information: transcript segments still get their label from the regular turns,
+  which may overlap.
+- `quality` counts speech and turns per label from the regular turns.
+  `imbalanced_speaker_clusters` means that a label has less than 2 % of the
+  speech, usually noise or a split-off voice while two people may share another
+  label. `speaker_count_mismatch` means that the number of labels contradicts
+  `num_speakers`, `min_speakers` or `max_speakers`. Warnings never fail a job, and
+  consumers must ignore codes they do not know.
+
+Consumers must expect either field to be missing: jobs from older workers have
+neither, `exclusive_turns` is left out when pyannote does not return it or when
+there are more than 8000 turns (a job response has to stay below the 1 MiB that
+clients read), and a known-speaker job whose additional anonymous diarization
+failed has neither.
+
 ## Remote Pull Transcription Workers
 
 Voxhelm can keep the producer-facing batch API unchanged while routing new

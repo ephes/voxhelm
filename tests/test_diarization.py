@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from transcriptions.diarization import (
+    Diarization,
     DiarizationBackendUnavailableError,
     DiarizationConfigurationError,
     DiarizationError,
@@ -99,7 +100,8 @@ def test_pyannote_backend_passes_speaker_hints_to_pipeline(monkeypatch, tmp_path
         lambda audio_path: audio_payload,
     )
 
-    assert backend.diarize(tmp_path / "audio.mp3", DiarizationParams(num_speakers=4)) == []
+    diarization = backend.diarize(tmp_path / "audio.mp3", DiarizationParams(num_speakers=4))
+    assert diarization == Diarization([])
     assert calls == [(audio_payload, {"num_speakers": 4})]
 
 

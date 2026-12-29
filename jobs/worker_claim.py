@@ -16,6 +16,7 @@ from django.conf import settings
 
 from jobs.artifacts import get_artifact_store_for_identity, is_transient_store_error
 from jobs.diarization_run import (
+    DiarizationOutcome,
     diarization_enabled,
     diarization_strategy,
     run_diarization,
@@ -122,14 +123,14 @@ def process_claim(
             else:
                 result = transcribe_claim_audio(claim=claim, audio_path=audio_path)
 
-            speakers: dict[str, Any] | None = None
+            diarized: DiarizationOutcome | None = None
             diarization = claim_diarization(claim)
             if diarization_enabled(diarization):
                 known_speaker = diarization_strategy(diarization) == KNOWN_SPEAKER_STRATEGY
                 heartbeater.update(
                     phase="known_speaker_diarization" if known_speaker else "diarization"
                 )
-                result, speakers = run_diarization(
+                diarized = run_diarization(
                     diarization,
                     audio_path=audio_path,
                     result=result,
@@ -140,6 +141,7 @@ def process_claim(
                     ),
                     cancel_event=heartbeater.cancel_event,
                 )
+                result = diarized.result
 
             heartbeater.update(phase="render_artifacts")
             artifacts.extend(
@@ -148,7 +150,7 @@ def process_claim(
                     artifact_prefix=artifact_prefix,
                     formats=formats,
                     result=result,
-                    speakers=speakers,
+                    speakers=diarized.speakers if diarized is not None else None,
                     profile_run=profile_run,
                     check_ownership=heartbeater.check_ownership,
                 )
@@ -164,7 +166,7 @@ def process_claim(
                     media=media,
                     result=result,
                     processing_seconds=round(monotonic() - started, 3),
-                    speakers=speakers,
+                    diarized=diarized,
                     profile_run=profile_run,
                 ),
                 artifacts=artifacts,
@@ -424,7 +426,7 @@ def build_result_metadata(
     media: DownloadedMedia,
     result: TranscriptionResult,
     processing_seconds: float,
-    speakers: dict[str, Any] | None = None,
+    diarized: DiarizationOutcome | None = None,
     profile_run: ProfileTranscription | None = None,
 ) -> dict[str, Any]:
     metadata = transcript_metadata(
@@ -439,8 +441,8 @@ def build_result_metadata(
         "source_name": media.source_name,
         "source_content_type": media.content_type,
     }
-    if speakers is not None:
-        metadata["diarization"] = {"known_speaker_summary": speakers["summary"]}
+    if diarized is not None:
+        metadata["diarization"] = diarized.metadata
     return metadata
 
 

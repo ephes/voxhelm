@@ -615,6 +615,10 @@ emits a reviewable `speakers` artifact with candidates, confidence, margin, and
 uncertainty. Items 1, 2, and 4 (pyannote imbalance warnings, exclusive-output
 alignment, and the django-cast review UI) remain open follow-ups.
 
+Status update, 2026-12-29: item 1 is implemented as
+`result_metadata.diarization.quality`. The exclusive turns are published next to it
+as `exclusive_turns`; the alignment (item 2) still uses the regular turns.
+
 ## Improvement Options
 
 ### 1. Add diagnostics and bad-diarization detection

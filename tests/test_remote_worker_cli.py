@@ -19,6 +19,7 @@ from jobs import (
     worker_client,
 )
 from jobs.artifacts import current_artifact_store_identity, get_artifact_store
+from jobs.diarization_run import DiarizationOutcome
 from jobs.media import DownloadedMedia
 from transcriptions.types import TranscriptionResult, TranscriptionSegment
 
@@ -314,12 +315,12 @@ def test_process_claim_uploads_known_speaker_sidecar(
         result: TranscriptionResult,
         fetched: dict[str, Path],
         cancel_event: Any = None,
-    ) -> tuple[TranscriptionResult, dict[str, Any]]:
+    ) -> DiarizationOutcome:
         assert cancel_event is not None
         assert not cancel_event.is_set()
         assert fetched == {"https://media.example.com/episode.mp3": audio_path}
         assert diarization["strategy"] == "pyannote_known_speaker"
-        return result, {
+        speakers = {
             "version": 1,
             "summary": {
                 "strategy": "pyannote_known_speaker",
@@ -331,6 +332,7 @@ def test_process_claim_uploads_known_speaker_sidecar(
             },
             "segments": [],
         }
+        return DiarizationOutcome(result, speakers=speakers)
 
     monkeypatch.setattr("jobs.diarization_run._run_known_speaker", fake_run_known_speaker)
     releases: list[bool] = []

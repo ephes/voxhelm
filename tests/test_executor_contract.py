@@ -26,7 +26,7 @@ from tests.test_ad_analysis_profile import (  # noqa: F401  (fixture)
 from tests.test_jobs import configure_task_backend
 from tests.test_remote_workers import enable_remote_workers, producer_headers, stage_upload
 from transcriptions.backends.whispercpp import WhisperCppBackend
-from transcriptions.diarization import PyannoteDiarizationBackend, SpeakerTurn
+from transcriptions.diarization import Diarization, PyannoteDiarizationBackend, SpeakerTurn
 from transcriptions.known_speakers.embedding_backend import PyannoteEmbeddingBackend
 from transcriptions.types import TranscriptionResult, TranscriptionSegment, TranscriptionWord
 
@@ -93,10 +93,13 @@ def engines(settings, monkeypatch, tmp_path):
     monkeypatch.setattr(
         PyannoteDiarizationBackend,
         "diarize",
-        lambda self, audio_path, params=None: [
-            SpeakerTurn(0.0, 2.0, "SPEAKER_00"),
-            SpeakerTurn(2.0, 4.0, "SPEAKER_01"),
-        ],
+        lambda self, audio_path, params=None: Diarization(
+            [SpeakerTurn(0.0, 2.3, "SPEAKER_00"), SpeakerTurn(2.0, 4.0, "SPEAKER_01")],
+            exclusive_turns=[
+                SpeakerTurn(0.0, 2.1, "SPEAKER_00"),
+                SpeakerTurn(2.1, 4.0, "SPEAKER_01"),
+            ],
+        ),
     )
     monkeypatch.setattr(PyannoteEmbeddingBackend, "embed", lambda self, samples, rate: [1.0, 0.0])
     # pyannote.audio is not a test dependency.
@@ -239,6 +242,12 @@ def test_both_executors_publish_the_same_artifacts(client, settings, engines, di
         if skipped.get("speaker_track_hop", 0) is None:
             del skipped["speaker_track_hop"]
     assert local_meta == remote_meta
+    if diarization:
+        assert remote_meta["diarization"]["exclusive_turns"] == [
+            {"start": 0.0, "end": 2.1, "speaker": "Speaker 1"},
+            {"start": 2.1, "end": 4.0, "speaker": "Speaker 2"},
+        ]
+        assert remote_meta["diarization"]["quality"]["warnings"] == []
 
 
 @pytest.mark.django_db

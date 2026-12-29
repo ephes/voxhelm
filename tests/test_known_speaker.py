@@ -2015,7 +2015,7 @@ def test_known_speaker_jobs_survive_a_torch_error_in_the_extra_diarization(monke
 
     diarize = Mock(side_effect=RuntimeError("MPS backend out of memory"))
     monkeypatch.setattr("jobs.diarization_run.diarize_audio", diarize)
-    assert collect_anonymous_turns({}, Path("synthetic.mp3")) == []
+    assert collect_anonymous_turns({}, Path("synthetic.mp3")).turns == []
     assert "Anonymous diarization failed (RuntimeError)" in caplog.text
 
     diarize.side_effect = InferenceCancelled("cancelled")

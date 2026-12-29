@@ -7,7 +7,6 @@ to known fields, because a worker is not trusted with what producers see.
 from __future__ import annotations
 
 import math
-import re
 import time
 from pathlib import PurePosixPath
 from sys import float_info
@@ -32,6 +31,7 @@ from jobs.transcript_outputs import (
 )
 from transcriptions import windows
 from transcriptions.chapter_windows import expected_chapter_windows_identity
+from transcriptions.diarization_report import SPEAKER_LABEL_RE, sanitize_diarization_report
 from transcriptions.errors import ApiError
 from transcriptions.known_speakers.config import KNOWN_SPEAKER_STRATEGY
 from transcriptions.profiles import TranscriptionProfile, get_transcription_profile
@@ -307,6 +307,7 @@ def normalize_remote_result_metadata(
     if diarization_enabled(job.diarization_option):
         sanitized_diarization = public_diarization_payload(job.diarization_option)
         raw_diarization = result_metadata.get("diarization")
+        sanitized_diarization |= sanitize_diarization_report(raw_diarization)
         if diarization_strategy(job.diarization_option) == KNOWN_SPEAKER_STRATEGY:
             if not isinstance(raw_diarization, dict) or not isinstance(
                 raw_diarization.get("known_speaker_summary"),
@@ -493,9 +494,6 @@ def safe_worker_metadata_number(value: object) -> int | float | None:
     return value
 
 
-RAW_DIARIZATION_LABEL_RE = re.compile(r"Speaker [1-9][0-9]{0,2}")
-
-
 def sanitize_known_speaker_summary(value: dict[str, Any], *, job: Job) -> dict[str, Any]:
     summary: dict[str, Any] = {}
     for key in KNOWN_SPEAKER_SUMMARY_STRING_KEYS:
@@ -576,9 +574,7 @@ def sanitize_raw_diarization_labels(
     labels: dict[str, dict[str, Any]] = {}
     for label, entry in value.items():
         if not (
-            isinstance(label, str)
-            and RAW_DIARIZATION_LABEL_RE.fullmatch(label)
-            and isinstance(entry, dict)
+            isinstance(label, str) and SPEAKER_LABEL_RE.fullmatch(label) and isinstance(entry, dict)
         ):
             continue
         seconds = safe_worker_metadata_number(entry.get("seconds"))

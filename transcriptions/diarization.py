@@ -49,6 +49,18 @@ class DiarizationParams:
         return kwargs
 
 
+@dataclass(frozen=True)
+class Diarization:
+    """One anonymous diarization with the backend's own speaker labels.
+
+    ``turns`` may overlap and label the transcript. ``exclusive_turns`` never overlap;
+    None when the backend does not return them.
+    """
+
+    turns: list[SpeakerTurn]
+    exclusive_turns: list[SpeakerTurn] | None = None
+
+
 class DiarizationError(RuntimeError):
     """Base error for requested diarization failures."""
 
@@ -66,7 +78,7 @@ class DiarizationBackendProtocol(Protocol):
         self,
         audio_path: Path,
         params: DiarizationParams | None = None,
-    ) -> list[SpeakerTurn]: ...
+    ) -> Diarization: ...
 
 
 class UnavailableDiarizationBackend:
@@ -74,7 +86,7 @@ class UnavailableDiarizationBackend:
         self,
         audio_path: Path,
         params: DiarizationParams | None = None,
-    ) -> list[SpeakerTurn]:
+    ) -> Diarization:
         del audio_path, params
         raise DiarizationBackendUnavailableError(
             "Diarization was requested, but no diarization backend is configured. "
@@ -160,17 +172,16 @@ class PyannoteDiarizationBackend:
         self,
         audio_path: Path,
         params: DiarizationParams | None = None,
-    ) -> list[SpeakerTurn]:
-        return self.diarize_annotations(audio_path, params, include_exclusive=False)["regular"]
+    ) -> Diarization:
+        annotations = self.diarize_annotations(audio_path, params)
+        return Diarization(annotations["regular"], annotations.get("exclusive"))
 
     def diarize_annotations(
         self,
         audio_path: Path,
         params: DiarizationParams | None = None,
-        *,
-        include_exclusive: bool = True,
     ) -> dict[str, list[SpeakerTurn]]:
-        """Capture both annotations in one inference; ordinary jobs still use regular turns."""
+        """Capture both annotations in one inference; transcripts use the regular turns."""
         pipeline = self._load_pipeline()
         diarization_params = params or DiarizationParams()
         diarization_result = pipeline(
@@ -180,7 +191,7 @@ class PyannoteDiarizationBackend:
         regular = extract_pyannote_annotation(diarization_result)
         exclusive = getattr(diarization_result, "exclusive_speaker_diarization", None)
         annotations = {"regular": regular}
-        if include_exclusive and exclusive is not None:
+        if exclusive is not None:
             annotations["exclusive"] = exclusive
         turns: dict[str, list[SpeakerTurn]] = {}
         for name, annotation in annotations.items():
@@ -292,7 +303,7 @@ def extract_pyannote_annotation(diarization_result: Any) -> Any:
 def diarize_audio(
     audio_path: Path,
     params: DiarizationParams | None = None,
-) -> list[SpeakerTurn]:
+) -> Diarization:
     with admit_local_inference(LANE_NON_INTERACTIVE):
         with _DIARIZATION_LOCK:
             return get_diarization_backend_service().diarize(audio_path, params)
@@ -371,6 +382,18 @@ def apply_speaker_labels(
 
 
 def normalize_speaker_turns(turns: list[SpeakerTurn]) -> list[SpeakerTurn]:
+    """Usable turns by start time, their labels numbered ``Speaker N`` in that order."""
+    return _normalize_speaker_turns(turns)[0]
+
+
+def speaker_labels(turns: list[SpeakerTurn]) -> dict[str, str]:
+    """The ``Speaker N`` label ``normalize_speaker_turns`` gives each backend label."""
+    return _normalize_speaker_turns(turns)[1]
+
+
+def _normalize_speaker_turns(
+    turns: list[SpeakerTurn],
+) -> tuple[list[SpeakerTurn], dict[str, str]]:
     labels_by_backend_label: dict[str, str] = {}
     normalized_turns: list[SpeakerTurn] = []
     # Non-finite times are outside the turn domain: NaN breaks ordering and overlap
@@ -393,7 +416,7 @@ def normalize_speaker_turns(turns: list[SpeakerTurn]) -> list[SpeakerTurn]:
                 speaker=labels_by_backend_label[backend_label],
             )
         )
-    return normalized_turns
+    return normalized_turns, labels_by_backend_label
 
 
 class SpeakerTurnIndex:

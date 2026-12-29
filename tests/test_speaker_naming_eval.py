@@ -193,7 +193,9 @@ def test_capture_annotations_keeps_regular_choice(monkeypatch, tmp_path):
     assert len(calls) == 1
     assert annotations["regular"][0].end == 3
     assert annotations["exclusive"][0].end == 2
-    assert backend.diarize(tmp_path / "audio.wav") == annotations["regular"]
+    diarization = backend.diarize(tmp_path / "audio.wav")
+    assert diarization.turns == annotations["regular"]
+    assert diarization.exclusive_turns == annotations["exclusive"]
 
 
 def test_suite_covers_required_episodes_and_checks_replay(tmp_path, monkeypatch):

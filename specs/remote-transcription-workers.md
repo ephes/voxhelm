@@ -455,6 +455,7 @@ Completion rules:
   storage keys must be unique per job after collapsing `//` and `.` path segments.
 - Transcript output formats must match the job's requested `output.formats`.
 - Known-speaker jobs must include the `transcript_speakers` artifact (`transcript.speakers.json`) and `result_metadata.diarization.known_speaker_summary` when the request strategy is `pyannote_known_speaker`.
+- `result_metadata.diarization.exclusive_turns` and `.quality` are optional for every diarized job (README, "Diarization metadata"). A malformed field is dropped, never a reason to refuse the completion.
 - `transcript_speakers` artifacts are rejected for jobs that did not request `pyannote_known_speaker`.
 - The `speakers` sidecar remains private/reviewable consumer state; public DOTe/Podlove/VTT labeling behavior must stay consistent with `specs/known-speaker-diarization.md` and django-cast's review/apply policy.
 - Voxhelm allowlists and type-checks worker-supplied `result_metadata` before exposing it to the producer.

@@ -206,9 +206,12 @@ clean contributor reference material are the preferred follow-up direction.
   Done as a launchd job (`studio` is macOS) in ops-library `7f100c93` (`voxhelm_prune_*`, retention variables) and
   `00bdabb9` (optional daily time); ops-control `playbooks/deploy-voxhelm.yml` enables the real run (`875b31da`,
   hourly since `e22736da`).
-- [ ] Add diarization quality metadata and warnings for pathological label distributions, including tiny clusters and
-  distributions that contradict the requested speaker count.
-- [ ] Prefer `exclusive_speaker_diarization` for transcript alignment when pyannote returns it.
+- [x] Add diarization quality metadata and warnings for pathological label distributions, including tiny clusters and
+  distributions that contradict the requested speaker count. Done as `result_metadata.diarization.quality`
+  (`transcriptions/diarization_report.py`, README "Diarization metadata").
+- [ ] Prefer `exclusive_speaker_diarization` for transcript alignment when pyannote returns it. The turns are published as
+  `result_metadata.diarization.exclusive_turns`; the alignment itself still needs the measurement of slice 6 in
+  `docs/design/diarization-quality.md`.
 - [x] Add a non-default known-speaker postprocessor behind an explicit request flag. It should classify mastered
   transcript segment windows against contributor reference embeddings, preserve anonymous pyannote labels as
   fallback/debug metadata, and emit candidates, margins, confidence, and uncertainty flags. Done in `d6429fb`

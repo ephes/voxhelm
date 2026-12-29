@@ -12,6 +12,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from jobs.diarization_run import (
+    DiarizationOutcome,
     diarization_enabled,
     public_diarization_payload,
     run_diarization,
@@ -156,9 +157,9 @@ def execute_transcription_job(*, job_id: str, task_result_id: str) -> dict[str, 
                     backend=job_backend_for_model(job.model or "auto"),
                 ),
             )
-        speakers: dict[str, Any] | None = None
+        diarized: DiarizationOutcome | None = None
         if diarization_enabled(diarization):
-            result, speakers = run_diarization(
+            diarized = run_diarization(
                 diarization,
                 audio_path=audio_path,
                 result=result,
@@ -166,6 +167,7 @@ def execute_transcription_job(*, job_id: str, task_result_id: str) -> dict[str, 
                     {str(job.input_data["url"]): media.path} if media.source_kind == "url" else {}
                 ),
             )
+            result = diarized.result
         metadata = local_transcript_metadata(
             result,
             requested_model=job.model,
@@ -178,12 +180,13 @@ def execute_transcription_job(*, job_id: str, task_result_id: str) -> dict[str, 
             "source_url": media.source_url,
             "source_content_type": media.content_type,
         }
-        if diarization_enabled(diarization):
-            metadata["diarization"] = public_diarization_payload(diarization)
-            if speakers is not None:
-                metadata["diarization"]["known_speaker_summary"] = speakers["summary"]
+        if diarized is not None:
+            metadata["diarization"] = public_diarization_payload(diarization) | diarized.metadata
         publish_transcript_outputs(
-            job=job, result=result, speakers=speakers, profile_run=profile_run
+            job=job,
+            result=result,
+            speakers=diarized.speakers if diarized is not None else None,
+            profile_run=profile_run,
         )
         if not mark_job_succeeded(job=job, metadata=metadata, result_text=result.text):
             return {"job_id": job_id, "execution": "not_claimed"}

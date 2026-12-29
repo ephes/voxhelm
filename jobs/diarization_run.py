@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -16,11 +17,12 @@ from typing import Any
 from jobs.media import download_allowed_media, validate_allowed_media_url
 from lane_scheduler import InferenceCancelled
 from transcriptions.diarization import (
+    Diarization,
     DiarizationParams,
-    SpeakerTurn,
     apply_speaker_labels,
     diarize_audio,
 )
+from transcriptions.diarization_report import build_diarization_report
 from transcriptions.errors import ApiError
 from transcriptions.known_speakers.config import (
     ANONYMOUS_STRATEGY,
@@ -48,6 +50,22 @@ from transcriptions.known_speakers.voiceprints import ReferenceAudio
 from transcriptions.types import TranscriptionResult
 
 LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DiarizationOutcome:
+    """The labeled transcript, a known-speaker job's sidecar and the metadata fields."""
+
+    result: TranscriptionResult
+    speakers: dict[str, Any] | None = None
+    report: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def metadata(self) -> dict[str, Any]:
+        """What ``result_metadata.diarization`` gets besides the job's option."""
+        if self.speakers is None:
+            return dict(self.report)
+        return {**self.report, "known_speaker_summary": self.speakers["summary"]}
 
 
 def diarization_enabled(option: Mapping[str, Any]) -> bool:
@@ -115,7 +133,7 @@ def run_diarization(
     result: TranscriptionResult,
     fetched: Mapping[str, Path],
     cancel_event: Event | None = None,
-) -> tuple[TranscriptionResult, dict[str, Any] | None]:
+) -> DiarizationOutcome:
     """Label ``result`` by the option's strategy; known speakers also give the sidecar.
 
     ``fetched`` maps the URL of the job's input to its local file, so that references into
@@ -133,8 +151,12 @@ def run_diarization(
                 cancel_event=cancel_event,
             )
         if strategy == ANONYMOUS_STRATEGY:
-            turns = diarize_audio(audio_path, diarization_params(option))
-            return apply_speaker_labels(result, turns), None
+            params = diarization_params(option)
+            diarization = diarize_audio(audio_path, params)
+            return DiarizationOutcome(
+                apply_speaker_labels(result, diarization.turns),
+                report=build_diarization_report(diarization, params),
+            )
     raise KnownSpeakerConfigurationError(f"Unsupported diarization strategy '{strategy}'.")
 
 
@@ -145,24 +167,29 @@ def _run_known_speaker(
     result: TranscriptionResult,
     fetched: Mapping[str, Path],
     cancel_event: Event | None,
-) -> tuple[TranscriptionResult, dict[str, Any]]:
+) -> DiarizationOutcome:
     config = known_speaker_config(option)
     references = load_known_speaker_references(option, fetched=fetched)
     backend = get_known_speaker_backend(config.embedding_model)
     job_audio_samples = decode_mono_16k(audio_path)
+    diarization = collect_anonymous_turns(option, audio_path)
     outcome = run_known_speaker_postprocess(
         result,
         references=references,
         job_audio_samples=job_audio_samples,
-        raw_turns=collect_anonymous_turns(option, audio_path),
+        raw_turns=diarization.turns,
         config=config,
         backend=backend,
         cancel_event=cancel_event,
     )
-    return outcome.result, build_speakers_artifact(outcome)
+    return DiarizationOutcome(
+        outcome.result,
+        speakers=build_speakers_artifact(outcome),
+        report=build_diarization_report(diarization, diarization_params(option)),
+    )
 
 
-def collect_anonymous_turns(option: Mapping[str, Any], audio_path: Path) -> list[SpeakerTurn]:
+def collect_anonymous_turns(option: Mapping[str, Any], audio_path: Path) -> Diarization:
     """Run anonymous pyannote as a fallback/debug signal; tolerate its failure.
 
     Known-speaker classification does not depend on these turns, so a diarization
@@ -178,7 +205,7 @@ def collect_anonymous_turns(option: Mapping[str, Any], audio_path: Path) -> list
             "Anonymous diarization failed (%s); continuing the known-speaker job without it.",
             type(exc).__name__,
         )
-        return []
+        return Diarization([])
 
 
 def load_known_speaker_references(

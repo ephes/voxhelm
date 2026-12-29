@@ -34,7 +34,7 @@ from jobs.artifacts import (
 from jobs.fingerprints import stored_job_request_fingerprint
 from jobs.media import DownloadedMedia
 from jobs.models import Job, JobArtifact, StagedMedia
-from transcriptions.diarization import DiarizationParams, SpeakerTurn
+from transcriptions.diarization import Diarization, DiarizationParams, SpeakerTurn
 from transcriptions.errors import ApiError
 from transcriptions.types import TranscribeParams, TranscriptionResult, TranscriptionSegment
 
@@ -1439,7 +1439,9 @@ def test_known_speaker_job_emits_speaker_suggestions(
     )
     monkeypatch.setattr(
         "jobs.diarization_run.diarize_audio",
-        lambda audio_path, params: [SpeakerTurn(start=0.0, end=2.0, speaker="SPEAKER_00")],
+        lambda audio_path, params: Diarization(
+            [SpeakerTurn(start=0.0, end=2.0, speaker="SPEAKER_00")]
+        ),
     )
 
     payload = build_job_payload(task_ref="archive-known-speaker")
@@ -1625,13 +1627,19 @@ def test_diarized_transcription_job_labels_server_owned_artifacts(
     def fake_diarize(
         audio_path: Path,
         params: DiarizationParams | None = None,
-    ) -> list[SpeakerTurn]:
+    ) -> Diarization:
         del params
         diarization_calls.append(audio_path)
-        return [
-            SpeakerTurn(start=0.0, end=1.0, speaker="SPEAKER_00"),
-            SpeakerTurn(start=1.0, end=2.0, speaker="SPEAKER_01"),
-        ]
+        return Diarization(
+            [
+                SpeakerTurn(start=0.0, end=1.2, speaker="SPEAKER_00"),
+                SpeakerTurn(start=1.0, end=2.0, speaker="SPEAKER_01"),
+            ],
+            exclusive_turns=[
+                SpeakerTurn(start=0.0, end=1.1, speaker="SPEAKER_00"),
+                SpeakerTurn(start=1.1, end=2.0, speaker="SPEAKER_01"),
+            ],
+        )
 
     monkeypatch.setattr("jobs.diarization_run.diarize_audio", fake_diarize)
     releases: list[bool] = []
@@ -1657,7 +1665,21 @@ def test_diarized_transcription_job_labels_server_owned_artifacts(
     assert releases == [True]
     job = Job.objects.get(id=response.json()["id"])
     assert job.output_data["diarization"] == {"enabled": True}
-    assert result["metadata"]["diarization"] == {"enabled": True}
+    assert result["metadata"]["diarization"] == {
+        "enabled": True,
+        "exclusive_turns": [
+            {"start": 0.0, "end": 1.1, "speaker": "Speaker 1"},
+            {"start": 1.1, "end": 2.0, "speaker": "Speaker 2"},
+        ],
+        "quality": {
+            "speaker_count": 2,
+            "speakers": {
+                "Speaker 1": {"seconds": 1.2, "turns": 1},
+                "Speaker 2": {"seconds": 1.0, "turns": 1},
+            },
+            "warnings": [],
+        },
+    }
 
     json_response = client.get(
         result["artifacts"]["json"],
@@ -1738,10 +1760,10 @@ def test_diarized_transcription_job_passes_speaker_count_hint_to_backend(
     def fake_diarize(
         audio_path: Path,
         params: DiarizationParams | None = None,
-    ) -> list[SpeakerTurn]:
+    ) -> Diarization:
         del audio_path
         diarization_params.append(params)
-        return [SpeakerTurn(start=0.0, end=2.0, speaker="SPEAKER_00")]
+        return Diarization([SpeakerTurn(start=0.0, end=2.0, speaker="SPEAKER_00")])
 
     monkeypatch.setattr("jobs.diarization_run.diarize_audio", fake_diarize)
     payload = build_job_payload(task_ref="archive-item-diarized-speaker-hint")
@@ -1760,7 +1782,16 @@ def test_diarized_transcription_job_passes_speaker_count_hint_to_backend(
     assert diarization_params == [DiarizationParams(num_speakers=4)]
     job = Job.objects.get(id=response.json()["id"])
     assert job.output_data["diarization"] == {"enabled": True, "num_speakers": 4}
-    assert result["metadata"]["diarization"] == {"enabled": True, "num_speakers": 4}
+    assert result["metadata"]["diarization"] == {
+        "enabled": True,
+        "num_speakers": 4,
+        # This backend has no exclusive turns, so the field is absent.
+        "quality": {
+            "speaker_count": 1,
+            "speakers": {"Speaker 1": {"seconds": 2.0, "turns": 1}},
+            "warnings": ["speaker_count_mismatch"],
+        },
+    }
 
 
 @pytest.mark.django_db
@@ -1819,7 +1850,9 @@ def test_requested_diarization_fails_when_backend_returns_no_usable_turns(
         ),
     )
     monkeypatch.setattr("transcriptions.routing.get_backend_service", lambda: DummyBackend())
-    monkeypatch.setattr("jobs.diarization_run.diarize_audio", lambda audio_path, params=None: [])
+    monkeypatch.setattr(
+        "jobs.diarization_run.diarize_audio", lambda audio_path, params=None: Diarization([])
+    )
     releases: list[bool] = []
     monkeypatch.setattr(
         "transcriptions.known_speakers.embedding_backend.release_speaker_models",
