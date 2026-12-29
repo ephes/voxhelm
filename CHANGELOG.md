@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A hanging whisper.cpp process no longer blocks its worker for good. It is stopped after twice the audio's duration, but never before `VOXHELM_WHISPERCPP_MIN_TIMEOUT_SECONDS` (default 1800 s), and a remote job goes back into the queue. Real jobs stay far below that: the slowest long one took 0.74 times its audio's duration. Remote workers get this with their next update.
 - Diarized jobs report two more optional fields in `result_metadata.diarization`: `exclusive_turns`, pyannote's speaker turns without overlaps under the transcript's labels, and `quality`, the speech per label with the warnings `imbalanced_speaker_clusters` (a label with less than 2 % of the speech) and `speaker_count_mismatch` (another number of speakers than requested). Labels in transcripts do not change, and consumers that do not know the fields are not affected. Remote workers send them with their next update.
 - Batch jobs accept audio URLs with a query string or fragment (`episode.m4a?signature=...`, also after a redirect) when the server sends a content type Voxhelm does not know. The file type now comes from the URL's path, as it already did for synchronous requests; such jobs used to fail with "Unsupported remote media type". Remote workers get this with their next update.
 - URLs with umlauts, other non-ASCII characters or spaces in the path or query are encoded before the download. They used to end in an unhandled error (HTTP 500 in the operator console and for synchronous requests).

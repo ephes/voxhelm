@@ -203,6 +203,13 @@ an actual zero-duration recording remains valid.
   `result_metadata`, next to `duration_seconds` (the last segment's end, as
   before). The control plane accepts both numbers from remote workers.
 
+A run that hangs is stopped after twice the audio's duration, but never before
+`VOXHELM_WHISPERCPP_MIN_TIMEOUT_SECONDS` (default `1800`, positive integer). Of 576
+jobs up to December 2026 the slowest long one took 0.74 times its audio's duration,
+download and speaker detection included, and most took less than 0.1. The error
+is handled like an incomplete transcript: no fallback backend, and a remote
+worker reports it as retryable. Raise the minimum on a host without a usable GPU.
+
 The check is a heuristic for spoken-word media: a stretch of music or silence
 longer than the threshold also fails it, and losses shorter than the threshold
 stay undetected. It covers whisper.cpp only; MLX, WhisperKit, Parakeet and the
@@ -603,6 +610,9 @@ export VOXHELM_WHISPERCPP_SUPPRESS_NST="true"
 # before the run fails as incomplete (see "Incomplete whisper.cpp transcripts");
 # 0 disables the rejection.
 export VOXHELM_WHISPERCPP_MAX_GAP_SECONDS="600"
+# A whisper.cpp run is stopped as hung after twice the audio's duration, but never
+# before this many seconds.
+export VOXHELM_WHISPERCPP_MIN_TIMEOUT_SECONDS="1800"
 # Parakeet TDT through the parakeet-mlx CLI (defaults shown). The CLI runs as a
 # child process, offline, from wherever VOXHELM_PARAKEET_BIN points: the remote
 # workers use their own Python 3.13 uv tool environment, the control service

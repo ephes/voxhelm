@@ -440,6 +440,11 @@ VOXHELM_WHISPERCPP_MAX_GAP_SECONDS = validate_non_negative_int(
     "VOXHELM_WHISPERCPP_MAX_GAP_SECONDS",
     int(os.getenv("VOXHELM_WHISPERCPP_MAX_GAP_SECONDS", "600")),
 )
+# A whisper.cpp run is stopped after twice the audio's duration, but never before this.
+VOXHELM_WHISPERCPP_MIN_TIMEOUT_SECONDS = validate_positive_int(
+    "VOXHELM_WHISPERCPP_MIN_TIMEOUT_SECONDS",
+    int(os.getenv("VOXHELM_WHISPERCPP_MIN_TIMEOUT_SECONDS", "1800")),
+)
 # Parakeet (NVIDIA Parakeet TDT through the parakeet-mlx CLI, run as a child
 # process from its own Python 3.13 tool environment). The model directory is
 # deployed at a pinned commit; empty means the backend is unavailable.

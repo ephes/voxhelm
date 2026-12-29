@@ -167,6 +167,7 @@ def build_backend_service(*, backend_name: str, model_name: str) -> BackendProto
             max_context=settings.VOXHELM_WHISPERCPP_MAX_CONTEXT,
             suppress_nst=settings.VOXHELM_WHISPERCPP_SUPPRESS_NST,
             max_gap_seconds=settings.VOXHELM_WHISPERCPP_MAX_GAP_SECONDS,
+            min_timeout_seconds=settings.VOXHELM_WHISPERCPP_MIN_TIMEOUT_SECONDS,
         )
     if backend_name == "whisperkit":
         return WhisperKitBackend(

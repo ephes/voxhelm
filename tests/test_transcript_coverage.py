@@ -6,6 +6,8 @@ import json
 import logging
 import math
 import subprocess
+import sys
+import time
 import wave
 from pathlib import Path
 from typing import Any
@@ -23,7 +25,8 @@ from tests.test_remote_worker_cli import (
     install_fake_download,
 )
 from tests.test_service import owned_process_from
-from transcriptions.backends.whispercpp import WhisperCppBackend
+from transcriptions.backends.whispercpp import WhisperCppBackend, whispercpp_timeout_for
+from transcriptions.cancellation import ChildProcessTimeout
 from transcriptions.coverage import (
     IncompleteTranscriptError,
     TranscriptCoverage,
@@ -354,6 +357,52 @@ def test_the_threshold_setting_reaches_the_backend(settings: Any) -> None:
     backend = build_backend_service(backend_name="whispercpp", model_name="ggml-large-v3.bin")
     assert isinstance(backend, WhisperCppBackend)
     assert backend.max_gap_seconds == 1234
+
+
+def test_the_minimum_timeout_setting_reaches_the_backend(settings: Any) -> None:
+    settings.VOXHELM_WHISPERCPP_MIN_TIMEOUT_SECONDS = 99
+    backend = build_backend_service(backend_name="whispercpp", model_name="ggml-large-v3.bin")
+    assert isinstance(backend, WhisperCppBackend)
+    assert backend.min_timeout_seconds == 99
+
+
+@pytest.mark.parametrize(("media_seconds", "limit"), [(60, 1800), (900, 1800), (901, 1802)])
+def test_the_time_limit_follows_the_audio_with_a_minimum(
+    tmp_path: Path, media_seconds: int, limit: int
+) -> None:
+    path = tmp_path / "input.wav"
+    write_wav(path, media_seconds)
+    assert whispercpp_timeout_for(path, 1800) == limit
+
+
+def test_an_unreadable_wav_gets_the_minimum_time_limit(tmp_path: Path) -> None:
+    path = tmp_path / "input.wav"
+    path.write_bytes(b"RIFFfakewav")
+    assert whispercpp_timeout_for(path, 1800) == 1800
+
+
+def test_a_hanging_whispercpp_run_is_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: Any
+) -> None:
+    cli = tmp_path / "whisper-cli"
+    cli.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n", encoding="utf-8")
+    cli.chmod(0o755)
+    model = tmp_path / "model.bin"
+    model.write_bytes(b"model")
+    monkeypatch.setattr(
+        "transcriptions.backends.whispercpp.normalize_audio_to_wav_16k_mono",
+        lambda *, input_path, output_path: write_wav(output_path, 0.1),
+    )
+    backend = WhisperCppBackend(
+        binary_path=str(cli), model_name=str(model), processors=1, min_timeout_seconds=1
+    )
+    started = time.monotonic()
+    with pytest.raises(ChildProcessTimeout, match="1 s time limit"):
+        backend.transcribe(
+            tmp_path / "episode.mp3",
+            TranscribeParams(request_model="whisper-1", prompt=None, language="de"),
+        )
+    assert time.monotonic() - started < 30
 
 
 def test_threshold_zero_lets_a_partial_transcript_through(

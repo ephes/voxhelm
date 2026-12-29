@@ -44,6 +44,9 @@ WHISPERCPP_DIAGNOSTIC_MAX_LINES = 20
 # Shortest part of the audio worth its own whisper.cpp processor (``-p``).
 WHISPERCPP_MIN_PART_SECONDS = 60
 WHISPERCPP_DIAGNOSTIC_MAX_LINE_CHARS = 300
+# A run may take this many times the audio's duration before it counts as hung. Over
+# 576 jobs on two Macs the slowest long one, download and speakers included, took 0.74.
+WHISPERCPP_TIMEOUT_PER_AUDIO_SECOND = 2
 
 
 class WhisperCppBackend:
@@ -56,6 +59,7 @@ class WhisperCppBackend:
         max_context: int = 0,
         suppress_nst: bool = True,
         max_gap_seconds: float = 600.0,
+        min_timeout_seconds: int = 1800,
     ) -> None:
         validate_max_gap_seconds(max_gap_seconds)
         self.binary_path = binary_path
@@ -64,6 +68,7 @@ class WhisperCppBackend:
         self.max_context = max_context
         self.suppress_nst = suppress_nst
         self.max_gap_seconds = max_gap_seconds
+        self.min_timeout_seconds = min_timeout_seconds
 
     def transcribe(self, audio_path: Path, params: TranscribeParams) -> TranscriptionResult:
         executable = resolve_whispercpp_binary(self.binary_path)
@@ -114,7 +119,13 @@ class WhisperCppBackend:
                 args.extend(["--prompt", params.prompt])
 
             raise_if_cancelled(params.cancel_event)
-            completed = run_cancellable_process(args, cancel_event=params.cancel_event)
+            completed = run_cancellable_process(
+                args,
+                cancel_event=params.cancel_event,
+                timeout_seconds=whispercpp_timeout_for(
+                    normalized_audio_path, self.min_timeout_seconds
+                ),
+            )
             diagnostics = whispercpp_error_lines(completed.stderr)
             if completed.returncode != 0:
                 detail = "; ".join(diagnostics or whispercpp_tail_lines(completed.stderr))
@@ -176,6 +187,17 @@ def whispercpp_processors_for(wav_path: Path, configured: int) -> int:
     except RuntimeError:
         return configured
     return max(1, min(configured, int(duration_seconds // WHISPERCPP_MIN_PART_SECONDS)))
+
+
+def whispercpp_timeout_for(wav_path: Path, minimum: int) -> float:
+    """The time limit of a run: a multiple of the audio's duration, at least ``minimum``
+    (also when the duration cannot be read; the coverage check after the run reports that).
+    """
+    try:
+        duration_seconds = wav_duration_seconds(wav_path)
+    except RuntimeError:
+        return minimum
+    return max(minimum, duration_seconds * WHISPERCPP_TIMEOUT_PER_AUDIO_SECOND)
 
 
 def whispercpp_error_lines(stderr: object) -> list[str]:
