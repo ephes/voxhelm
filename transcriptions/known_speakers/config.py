@@ -65,6 +65,10 @@ class KnownSpeakerConfigurationError(KnownSpeakerError):
     """Raised when known-speaker settings or references are invalid."""
 
 
+class NoUsableReferenceAudioError(KnownSpeakerConfigurationError):
+    """No known speaker has any reference audio; another attempt finds the same."""
+
+
 class KnownSpeakerBackendUnavailableError(KnownSpeakerError):
     """Raised when the configured embedding backend cannot be used."""
 

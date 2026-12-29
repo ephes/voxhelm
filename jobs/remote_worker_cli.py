@@ -40,6 +40,7 @@ from jobs.worker_client import (
 )
 from transcriptions.chapter_windows import ChapterMarkError
 from transcriptions.diarization import NoSpeakerLabelsError
+from transcriptions.known_speakers.config import NoUsableReferenceAudioError
 
 LOGGER = logging.getLogger("voxhelm.remote_worker")
 
@@ -117,6 +118,8 @@ def retryable_worker_error(exc: Exception) -> bool:
         return False
     if isinstance(exc, NoSpeakerLabelsError):
         # Another transcription of a recording without speech finds no speakers either.
+        return False
+    if isinstance(exc, NoUsableReferenceAudioError):
         return False
     return True
 
@@ -357,6 +360,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         level=getattr(logging, args.log_level),
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    if args.log_level == "INFO":
+        # httpx logs every request, which is several lines a minute without any job.
+        logging.getLogger("httpx").setLevel(logging.WARNING)
     setup_django_for_worker()
     try:
         config = parse_worker_config(args)

@@ -29,6 +29,7 @@ from transcriptions.known_speakers.config import (
     KNOWN_SPEAKER_STRATEGY,
     KnownSpeakerConfig,
     KnownSpeakerConfigurationError,
+    NoUsableReferenceAudioError,
     known_speaker_config_from_mapping,
     resegmentation_enabled,
 )
@@ -215,7 +216,8 @@ def load_known_speaker_references(
     """Decode every reference; each source is downloaded once and removed at the end.
 
     Called before the transcription, so that a dead reference URL fails the job before the
-    expensive part. Empty for a job without known speakers. ``fetched`` maps the URL of the
+    expensive part. So do references that are all empty, such as ranges after the end of
+    the recording. Empty for a job without known speakers. ``fetched`` maps the URL of the
     job's input to its local file, so that references into the same recording do not
     download it again; its files belong to the caller and stay.
     """
@@ -225,6 +227,7 @@ def load_known_speaker_references(
         for speaker in _objects(option.get("known_speakers")):
             speaker_id = _required_text(speaker, "id")
             name = _required_text(speaker, "name")
+            usable = len(references)
             for reference in _objects(speaker.get("references")):
                 source_url = reference_source_url(reference)
                 source = fetched.get(source_url) or downloaded.get(source_url)
@@ -236,6 +239,17 @@ def load_known_speaker_references(
                     references.append(
                         ReferenceAudio(speaker_id=speaker_id, name=name, windows=windows)
                     )
+            if len(references) == usable:
+                LOGGER.warning(
+                    "known speaker has no usable reference audio and will not be recognized "
+                    "speaker_id=%s",
+                    speaker_id,
+                )
+        if not references and diarization_strategy(option) == KNOWN_SPEAKER_STRATEGY:
+            raise NoUsableReferenceAudioError(
+                "No known speaker has usable reference audio; source ranges must lie within "
+                "the recording."
+            )
         return references
     finally:
         for path in downloaded.values():

@@ -125,7 +125,9 @@ distinct URLs are independent snapshots. URL policy checks still apply on reuse.
 Reference-owned files are removed once reference windows are built, including on
 failure; the main input remains owned by its caller. There is no cross-job URL cache.
 References are loaded after the job's input and before the transcription, so a dead
-reference URL fails the attempt before the expensive part.
+reference URL fails the attempt before the expensive part. If every reference of every
+speaker is empty, the job fails there too, and a remote worker reports it as not
+retryable. A single speaker without reference audio only causes a logged warning.
 
 For `source_range`, ffmpeg uses output seek and duration limits to write only the
 requested PCM interval before allocating NumPy samples. Output seeking may decode

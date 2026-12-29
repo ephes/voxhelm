@@ -348,6 +348,65 @@ def test_a_dead_reference_fails_before_the_transcription(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("remote", [False, True], ids=["local", "remote"])
+def test_references_without_audio_fail_the_job_before_the_transcription(
+    client, settings, engines, monkeypatch, remote
+):
+    transcribed: list[Path] = []
+
+    def transcribe(self, audio_path, params):
+        transcribed.append(audio_path)
+        return fake_transcribe(self, audio_path, params)
+
+    monkeypatch.setattr(WhisperCppBackend, "transcribe", transcribe)
+    option = known_speaker_option()
+    # The recording takes 4 s.
+    option["known_speakers"][0]["references"][0] |= {"start": 100, "end": 110}
+    payload = {
+        "job_type": "transcribe",
+        "input": {"kind": "url", "url": EPISODE_URL},
+        "output": {"formats": ["text"]},
+        "diarization": option,
+    }
+
+    job = run_failing(client, settings, payload, remote=remote)
+
+    assert transcribed == []
+    assert job.state == Job.State.FAILED
+    if remote:
+        assert (job.attempt_count, job.max_attempts) == (1, 3)
+
+
+@pytest.mark.django_db
+def test_a_single_speaker_without_reference_audio_is_logged(client, settings, engines, caplog):
+    option = known_speaker_option()
+    speaker = option["known_speakers"][0]
+    empty = {**speaker["references"][0], "start": 100, "end": 110}
+    # One empty reference beside a usable one is no loss.
+    speaker["references"].append(empty)
+    option["known_speakers"].append({"id": "13", "name": "Grace", "references": [empty]})
+    payload = {
+        "job_type": "transcribe",
+        "input": {"kind": "url", "url": EPISODE_URL},
+        "output": {"formats": ["text"]},
+        "diarization": option,
+    }
+
+    body = run_locally(client, settings, payload)
+
+    assert body["state"] == "succeeded", body
+    summary = body["result"]["metadata"]["diarization"]["known_speaker_summary"]
+    assert summary["known_speakers"] == ["Jörg"]
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "jobs.diarization_run" and record.levelname == "WARNING"
+    ]
+    assert len(warnings) == 1
+    assert "speaker_id=13" in warnings[0]
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize(
     "turns",
     [[], [SpeakerTurn(100.0, 101.0, "SPEAKER_00")]],

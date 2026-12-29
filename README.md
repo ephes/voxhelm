@@ -2592,7 +2592,11 @@ and duration options before PCM allocation; only interval samples reach referenc
 window extraction. Output seeking preserves codec priming/resampling and may decode
 and discard preceding frames; this bounds PCM memory rather than decode CPU time.
 They are loaded before the transcription, so a reference that cannot be downloaded or
-decoded fails the attempt at once.
+decoded fails the attempt at once. If no known speaker has any reference audio, for
+example because every source range starts after the end of the recording, the job fails
+for good without a transcription. If only some speakers have none, the job runs without
+them: it logs a warning with the `speaker_id`, and `known_speaker_summary.known_speakers`
+lists only the speakers it could compare against.
 See [reference ownership and decoding](specs/known-speaker-diarization.md#reference-source-lifetime-and-interval-decoding).
 
 MP3/OGG speech export runs ffmpeg in its own process group with a positive

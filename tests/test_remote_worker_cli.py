@@ -702,6 +702,35 @@ def test_main_environment_token_does_not_warn(monkeypatch, tmp_path, capsys, use
     assert "environment-secret" not in output.out
 
 
+@pytest.mark.parametrize(
+    ("log_level", "expected"),
+    [("DEBUG", "DEBUG"), ("INFO", "WARNING"), ("ERROR", "ERROR")],
+)
+def test_main_keeps_request_lines_out_of_the_log(monkeypatch, log_level, expected):
+    root, httpx_logger = logging.getLogger(), logging.getLogger("httpx")
+    # basicConfig only configures a root logger without handlers.
+    monkeypatch.setattr(root, "handlers", [])
+    levels_before = root.level, httpx_logger.level
+    httpx_logger.setLevel(logging.NOTSET)
+    monkeypatch.setenv("VOXHELM_WORKER_TOKEN", "synthetic")
+    monkeypatch.setattr(remote_worker_cli, "setup_django_for_worker", lambda: None)
+    monkeypatch.setattr(remote_worker_cli, "build_capabilities", lambda: {})
+    levels: list[int] = []
+
+    def run_once(*, config, client, capabilities):
+        levels.append(httpx_logger.getEffectiveLevel())
+        return False
+
+    monkeypatch.setattr(remote_worker_cli, "run_worker_once", run_once)
+    args = ["--base-url", "http://voxhelm.local", "--worker-id", "atlas", "--once"]
+    try:
+        assert remote_worker_cli.main([*args, "--log-level", log_level]) == 0
+    finally:
+        root.setLevel(levels_before[0])
+        httpx_logger.setLevel(levels_before[1])
+    assert levels == [getattr(logging, expected)]
+
+
 @pytest.mark.parametrize("body_error", [False, True])
 def test_heartbeater_exit_cancels_active_http(monkeypatch, body_error):
     import asyncio
