@@ -20,9 +20,10 @@ from transcriptions.diarization import (
     speaker_labels,
 )
 
-# django-cast and the remote worker read at most 1 MiB of a job response, which also holds
-# the transcript text (JSON writes a non-ASCII letter in 6 bytes). Turns that would take
-# text and turns beyond this are left out; the rest stays for the other metadata.
+# django-cast reads at most 1 MiB of a job response, which also holds the transcript text.
+# Turns that would take text and turns beyond this are left out; the rest stays for the other
+# metadata. Measured with 6 bytes for a non-ASCII letter: a control plane older than the
+# worker writes the response that way.
 MAX_TEXT_AND_TURNS_BYTES = 900 * 1024
 # The control plane's bound on a worker's list, at most about 520 KB.
 MAX_EXCLUSIVE_TURNS = 8000

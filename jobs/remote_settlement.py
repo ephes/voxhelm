@@ -119,7 +119,7 @@ def complete_remote_work(
                 )
             ):
                 staged_upload_id = remote_staged_upload_id(job)
-                response = serialize_job(job)
+                response = completion_confirmation(job)
             else:
                 raise ApiError(
                     "Completion retry conflicts with the already committed result.",
@@ -181,10 +181,15 @@ def complete_remote_work(
                 raise lease_conflict()
             staged_upload_id = remote_staged_upload_id(job)
             job.refresh_from_db()
-            response = serialize_job(job)
+            response = completion_confirmation(job)
     delete_completed_remote_staged_upload(job_id=job_id, upload_id=staged_upload_id)
     drain_pending_artifact_deletions(pending_deletions)
     return response
+
+
+def completion_confirmation(job: Job) -> dict[str, Any]:
+    """The finished job without its text: the worker sent it and reads at most 1 MiB."""
+    return serialize_job(job, include_text=False)
 
 
 def fail_remote_work(*, worker_id: str, job_id: UUID, payload: dict[str, Any]) -> dict[str, Any]:

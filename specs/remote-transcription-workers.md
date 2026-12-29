@@ -440,7 +440,7 @@ Request:
 Completion rules:
 
 - The server accepts completion only from the currently assigned worker with the current lease token.
-- Completion is idempotent for the same `(job_id, lease_token)` after a successful commit: if a worker retries the same completion because the HTTP response was lost, return the already-succeeded job/manifest. If the retry supplies a different manifest or the token no longer matches the recorded successful attempt, return a conflict.
+- Completion is idempotent for the same `(job_id, lease_token)` after a successful commit: if a worker retries the same completion because the HTTP response was lost, return the already-succeeded job/manifest. The response is the job as `GET /v1/jobs/{id}` shows it, but without `result.text`: workers read at most 1 MiB. If the retry supplies a different manifest or the token no longer matches the recorded successful attempt, return a conflict.
 - Completion must include a non-exposed job-owned `source` artifact under the claimed attempt prefix before `studio` accepts the result or deletes any staged upload.
 - Artifact `storage_key` values must be under the claimed attempt-scoped artifact prefix.
 - Each manifest object must already exist in the configured artifact store and its stored byte size must match `size_bytes`; missing or mismatched objects are rejected before `studio` marks the job succeeded.

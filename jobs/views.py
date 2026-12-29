@@ -75,7 +75,7 @@ def jobs_collection(request: HttpRequest) -> JsonResponse:
         payload = parse_json_object_request(request, "Batch job submission")
         job, created = create_job_from_payload(producer=producer, payload=payload)
         status = 201 if created else 200
-        return JsonResponse(serialize_job(job), status=status)
+        return job_response(job, status=status)
     except ApiError as exc:
         return openai_error_response(exc.message, status=exc.status, error_type=exc.error_type)
     except RuntimeError:
@@ -202,6 +202,14 @@ def parse_json_object_request(request: HttpRequest, context: str) -> dict[str, o
     return payload
 
 
+def job_response(job: Job, *, status: int = 200) -> JsonResponse:
+    # Django would write every non-ASCII letter of the transcript as \uXXXX, 6 bytes instead
+    # of 2 or 3, and django-cast reads at most 1 MiB.
+    return JsonResponse(
+        serialize_job(job), status=status, json_dumps_params={"ensure_ascii": False}
+    )
+
+
 @csrf_exempt
 @require_http_methods(["GET", "DELETE"])
 def job_detail(request: HttpRequest, job_id: UUID) -> JsonResponse | HttpResponse:
@@ -210,7 +218,7 @@ def job_detail(request: HttpRequest, job_id: UUID) -> JsonResponse | HttpRespons
         if request.method == "DELETE":
             return delete_job(producer=producer, job_id=job_id)
         job = Job.objects.get(id=job_id, producer=producer)
-        return JsonResponse(serialize_job(job))
+        return job_response(job)
     except Job.DoesNotExist:
         return openai_error_response(
             "Job not found.", status=404, error_type="invalid_request_error"

@@ -1844,7 +1844,9 @@ known-speaker jobs alike:
 Consumers must expect either field to be missing: jobs from older workers have
 neither, `exclusive_turns` is left out when pyannote does not return it, when
 there are more than 8000 turns or when transcript text and turns together exceed
-900 KiB of JSON (clients read at most 1 MiB of a job response), and a known-speaker job whose additional anonymous diarization
+900 KiB of JSON with non-ASCII letters escaped (clients read at most 1 MiB of a job
+response; the control plane writes it as UTF-8, where such letters take 2 or 3
+instead of 6 bytes), and a known-speaker job whose additional anonymous diarization
 failed has neither.
 
 ## Remote Pull Transcription Workers
@@ -1968,8 +1970,9 @@ never echoed in exceptions/logs; HTTP errors report only the status and its
 standard description; transport failures include only the exception class name.
 TLS verification retains the standard-library default trust context.
 Oversized, timed-out or invalid claim responses cannot start inference. The success
-cap applies to every control endpoint, including completion/failure responses that
-echo transcript text. A completion may already be recorded by the server before
+cap applies to every control endpoint. The answer to a completion is the finished job
+without its transcript text, so a long transcript does not exceed the cap; control
+planes up to 0.1.18 echo the text. A completion may already be recorded by the server before
 an oversized acknowledgement is rejected; check the server job status before
 retrying that job. Update/restart remote workers to adopt these limits.
 

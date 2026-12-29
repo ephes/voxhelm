@@ -90,7 +90,7 @@ def artifact_proxy_path(*, job: Job, artifact: JobArtifact) -> str:
     return f"/v1/jobs/{job.id}/artifacts/{artifact.name}"
 
 
-def serialize_job(job: Job) -> dict[str, Any]:
+def serialize_job(job: Job, *, include_text: bool = True) -> dict[str, Any]:
     reconcile_job_state(job)
     payload: dict[str, Any] = {
         "id": str(job.id),
@@ -112,7 +112,7 @@ def serialize_job(job: Job) -> dict[str, Any]:
             "artifacts": artifacts,
             "metadata": job.result_metadata,
         }
-        if job.result_text:
+        if include_text and job.result_text:
             payload["result"]["text"] = job.result_text
     elif job.state == Job.State.FAILED:
         payload["error"] = {"message": job.error_detail}

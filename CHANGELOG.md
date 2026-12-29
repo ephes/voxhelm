@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A long transcript in a non-Latin script no longer exceeds the 1 MiB that clients and remote workers read of a job response. Job responses are written as UTF-8 instead of six bytes per letter, and the answer to a worker's completion no longer repeats the transcript text. The worker used to log a finished job as unconfirmed, and django-cast could not read its result. This takes effect with the control plane, for older workers too.
 - Corrected examples and instructions in the README and specs. The first local steps include `migrate`, and a manual worker's settings include `VOXHELM_WORKER_ID` and, for speaker labels, `VOXHELM_DIARIZATION_BACKEND`. The example settings no longer switch off the `HF_TOKEN` fallback with an empty `VOXHELM_HUGGINGFACE_TOKEN`, and the example requests use a host the example allowlist admits.
 - Updated dependencies.
 - Operator console: long file names, URLs and transcripts without spaces wrap instead of making the page scroll sideways. On a phone, opening a job, filtering and paging lead to the result or the list instead of the top of the page, and the automatic refresh of a pending job keeps the scroll position.

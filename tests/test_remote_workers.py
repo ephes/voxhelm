@@ -27,6 +27,7 @@ from jobs.models import (
 )
 from jobs.remote_leases import reconcile_remote_job_state
 from jobs.retention import FAILED_ATTEMPT_CLEANUP_SINCE, prune_job_artifacts
+from jobs.worker_client import MAX_CONTROL_RESPONSE_BYTES
 
 
 def build_job_payload(
@@ -1084,6 +1085,48 @@ def test_remote_completion_persists_manifest_and_serves_existing_artifact_url(
         **worker_headers(),
     )
     assert conflict_response.status_code == 409
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("text", "fits_a_status_reader"),
+    [
+        # Four hours at 125 words a minute; escaped as \uXXXX the text alone takes 1.1 MB.
+        ("привет " * 30_000, True),
+        # The confirmation stays small even for a text no status reader takes.
+        ("words " * 200_000, False),
+    ],
+    ids=["non-Latin", "huge"],
+)
+def test_a_long_transcript_fits_into_the_responses(client, settings, text, fits_a_status_reader):
+    job = submit_remote_job(client, settings)
+    claim = claim_one(client).json()["job"]
+    manifest = transcript_manifest(str(job.id), claim["attempt"])
+    store_manifest_artifacts(settings, manifest)
+    body = json.dumps(
+        {
+            "worker_id": "atlas",
+            "lease_token": claim["lease_token"],
+            "result_text": text,
+            "artifacts": manifest,
+        }
+    )
+
+    # The second request repeats a completion whose response got lost.
+    for _ in range(2):
+        response = client.post(
+            f"/v1/internal/work/{job.id}/complete",
+            data=body,
+            content_type="application/json",
+            **worker_headers(),
+        )
+        assert response.status_code == 200
+        assert response.json()["state"] == "succeeded"
+        assert len(response.content) < 10_000
+
+    status = client.get(f"/v1/jobs/{job.id}", **producer_headers())
+    assert status.json()["result"]["text"] == text
+    assert (len(status.content) <= MAX_CONTROL_RESPONSE_BYTES) is fits_a_status_reader
 
 
 @pytest.mark.django_db
