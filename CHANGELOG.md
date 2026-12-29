@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Updated dependencies.
 - A hanging whisper.cpp process no longer blocks its worker for good. It is stopped after twice the audio's duration, but never before `VOXHELM_WHISPERCPP_MIN_TIMEOUT_SECONDS` (default 1800 s), and a remote job goes back into the queue. Real jobs stay far below that: the slowest long one took 0.74 times its audio's duration. Remote workers get this with their next update.
 - A remote job with anonymous diarization whose recording has no speakers to label (for example no speech at all) fails after one transcription instead of three. Remote workers get this with their next update.
 - Known-speaker jobs load the reference recordings before the transcription, so a dead reference URL fails the attempt at once instead of after a full transcription. Remote workers get this with their next update.
