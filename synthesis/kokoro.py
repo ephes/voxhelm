@@ -282,10 +282,15 @@ class KokoroBackend:
         config = self._resolve_model(params.voice)
 
         prepared = text
-        if _is_german(config.phoneme_language):
+        language = _primary_language(config.phoneme_language)
+        if language == "de":
             from synthesis.german_text_rules import normalize_german_text
 
             prepared = normalize_german_text(prepared)
+        elif language == "en":
+            from synthesis.english_text_rules import normalize_english_numbers
+
+            prepared = normalize_english_numbers(prepared)
 
         sentences = split_sentences(prepared)
         token_lists = []
@@ -695,8 +700,8 @@ def _require_numpy() -> Any:
     return np
 
 
-def _is_german(phoneme_language: str) -> bool:
-    return phoneme_language.strip().lower().split("-", 1)[0] == "de"
+def _primary_language(phoneme_language: str) -> str:
+    return phoneme_language.strip().lower().split("-", 1)[0]
 
 
 def reset_caches() -> None:

@@ -42,11 +42,17 @@
 #   only before a noun in "-tag" ("sein 50. Geburtstag").
 # - "ab", "bis" and "seit" before a named date give "-en" ("ab 1. Januar"), and a
 #   feminine one is "einer" after a dative preposition ("vor 1 Std.").
+# - Numbers without a known unit lose their separators: "1.500" is "1500", "1,5" is
+#   "1 Komma 5" and "3.14" is "3 Punkt 14". The phonemizer cuts the text at them.
+# - "€" and "Euro" are read like "EUR".
+# - A hyphen or dash between two numbers with a unit is "bis" ("5-10 °C").
+# - Abbreviations keep their full stop before a sentence starter ("5 Min. Danach").
 from __future__ import annotations
 
 import re
 from datetime import date
 from decimal import Decimal
+from functools import partial
 
 ABBREVIATIONS = (
     (r"\bLfd\.\s*Nr\.", "laufende Nummer"),
@@ -73,6 +79,14 @@ ABBREVIATIONS = (
     # Only before a page number, not in "9,58 s." or "U.S. Army".
     (r"(?<![\w.])(?-i:S)\.(?=\s*\d)", "Seite"),
     (r"\bAbs\.", "Absatz"),
+    (r"\bbzw\.", "beziehungsweise"),
+    (r"\bvgl\.", "vergleiche"),
+    (r"\bevtl\.", "eventuell"),
+    (r"\binkl\.", "inklusive"),
+    # "Max." is also a name at the end of a sentence.
+    (r"\b(?-i:max)\.", "maximal"),
+    # "St. Pauli", not "5 St." for pieces.
+    (r"(?<!\d)(?<!\d\s)\b(?-i:St)\.(?=\s*(?-i:[A-ZÄÖÜ]))", "Sankt"),
     (r"\bTsd\.", "Tausend"),
     (r"\bMio\.", "Millionen"),
     (r"\bMrd\.", "Milliarden"),
@@ -95,6 +109,8 @@ NUMBERED_UNITS = (
     (r"(?i:Std)\.", "Stunde", "Stunden", "f"),
     (r"(?i:Min)\.", "Minute", "Minuten", "f"),
     (r"(?i:Sek)\.", "Sekunde", "Sekunden", "f"),
+    (r"h", "Stunde", "Stunden", "f"),
+    (r"[Mm]in", "Minute", "Minuten", "f"),
     (r"(?i:Stck)\.", "Stück", "Stück", "n"),
     (r"(?i:mAh)", "Milliamperestunde", "Milliamperestunden", "f"),
     (r"m[Aa]", "Milliampere", "Milliampere", None),
@@ -225,6 +241,9 @@ SENTENCE_STARTERS = frozenset(
     ).split()
 )
 
+# These often end a sentence; the others need a following word.
+CLOSING_ABBREVIATIONS = frozenset(("etc.", "usw.", "tsd.", "mio.", "mrd."))
+
 MONTHS = "januar|februar|märz|april|mai|juni|juli|august|september|oktober|november|dezember"
 MONTH_NUMBERS = {month: number for number, month in enumerate(MONTHS.split("|"), start=1)}
 MAX_NUMERIC_TOKEN_DIGITS = 64
@@ -300,10 +319,16 @@ def _is_named_calendar_date(match: re.Match[str]) -> bool:
 
 
 # Capture the entire numeric spelling so invalid grouping cannot expose a suffix.
-QUANTITY_TOKEN = r"(?<!\w)(?<![\d.,][.,])([-−]?\d+(?:[.,]+\d+)*)"
+QUANTITY_TOKEN = r"(?<!\w)(?<![\d.,][.,])(?<!\d:)([-−]?\d+(?:[.,]+\d+)*)"
 GROUPED_QUANTITY_RE = re.compile(r"-?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?")
 DECIMAL_QUANTITY_RE = re.compile(r"-?\d+(?:[,.]\d+)?")
-EURO_AMOUNT_RE = re.compile(QUANTITY_TOKEN + r"\s*(?i:EUR)\b" + PER_UNIT)
+EURO_AMOUNT_RE = re.compile(QUANTITY_TOKEN + r"\s*(?:€|(?i:EURO?)\b)" + PER_UNIT)
+# Two decimals of another currency are cents: "3,50 Dollar" is not "3 Komma 5 0".
+CURRENCY = r"(?:[$£€]|(?:EUR|USD|CHF|GBP|(?:US-)?Dollar|Franken|Pfund|Kronen)\b)"
+NUMBER_RE = re.compile(
+    rf"(?P<currency>{CURRENCY}\s*)?(?<![:/]){QUANTITY_TOKEN}(?![\d:]|[.,]\d)"
+    rf"(?!\s*[Uu]hr\b)(?P<cents>(?=\s*{CURRENCY}))?"
+)
 
 
 def _normalized_quantity(raw: str) -> str | None:
@@ -438,6 +463,17 @@ def _after_number(match: re.Match[str], words: str) -> str:
     return words
 
 
+def _starts_sentence(text: str, position: int) -> bool:
+    word = re.compile(r"\s+(\w+)").match(text, position)
+    return word is not None and word[1][0].isupper() and word[1].lower() in SENTENCE_STARTERS
+
+
+def _keep_full_stop(match: re.Match[str], words: str) -> str:
+    """Add the full stop of an abbreviation that also ends the sentence."""
+    ends = match.group(0).endswith(".") and _starts_sentence(match.string, match.end())
+    return f"{words}." if ends else words
+
+
 def _numbered_unit_suffix(unit_pattern: str) -> str:
     if unit_pattern.endswith(r"\."):
         return unit_pattern + r"(?![\w-])"
@@ -458,6 +494,38 @@ PHYSICAL_QUANTITY_RE = re.compile(
     + "|".join(_numbered_unit_suffix(unit[0]) for unit in NUMBERED_UNITS)
     + ")"
 )
+UNIT_AHEAD = (
+    r"\s*(?:[%°€]|"
+    r"(?:Grad|Prozent|Euro|EUR|(?:US-)?Dollar|Sekunden?|Minuten?|Stunden?|Tagen?|Wochen?|"
+    r"Monaten?|Jahren?|Meter|Kilometer|Zentimeter|Millimeter|Gramm|Kilogramm|Kilo|"
+    r"Liter|Tausend|Millionen|Milliarden|[Mm]al)\b|"
+    + "|".join(_numbered_unit_suffix(unit[0]) for unit in NUMBERED_UNITS)
+    + ")"
+)
+# "5-10 °C", "20–30 %", "8:30-10 Uhr" and "18:00-20:00", but not "2020-2024",
+# "0221-123456" or, with spaces, "Zimmer 5 - 10 Minuten entfernt".
+RANGE_NUMBER = r"(?:\d{1,2}:\d{2}|\d+(?:[.,]\d+)*)"
+RANGE_RE = re.compile(
+    rf"(?<![\w.,:/−–-])([-−]?{RANGE_NUMBER})[-–](?:(?={RANGE_NUMBER}\s*[Uu]hr\b)|"
+    rf"(?<=:\d\d[-–])(?=\d{{1,2}}:\d{{2}}(?![\d:]))|(?={RANGE_NUMBER}{UNIT_AHEAD}))"
+)
+# "50 000 Euro": without a unit the groups can be two numbers.
+SPACED_GROUPS_RE = re.compile(
+    rf"(?<![\w.,:])[1-9]\d{{0,2}}(?:[ \u00a0\u202f]\d{{3}})+(?=(?:,\d+)?{UNIT_AHEAD})"
+)
+# "9.30, 11.00 und 14.30 Uhr" or "18.30 h": "Uhr" after the last makes all of them times.
+# Bounded, because each number of a long list starts a new search.
+CLOCK_HOUR = r"(?:[01]?\d|2[0-3])"
+DOTTED_CLOCK_RE = re.compile(rf"(?<![\w.,:])({CLOCK_HOUR})\.([0-5]\d)(?![\d.])")
+CLOCK_LIST_RE = re.compile(
+    # "Am 3.10, 18.30 Uhr" starts with a date.
+    rf"(?<![\w.,:])(?<![Aa]m )(?<![Vv]om ){CLOCK_HOUR}\.[0-5]\d"
+    r"(?:(?:,\s*|\s*[-–]\s*|\s+(?:bis|und|oder|sowie)\s+(?:um\s+)?)"
+    rf"{CLOCK_HOUR}(?:[.:][0-5]\d)?){{0,9}}(?=\s*[Uu]hr\b)"
+    r"|(?<![\w.,:])(?:[01]\d|2[0-3])\.[0-5]\d(?=\s*h\b)"
+)
+# "(ab 20:00)" is a time, "28:25 (14:12)" is a score.
+CLOCK_PREPOSITION_RE = re.compile(r"(?i)\b(?:um|ab|gegen|bis|von|seit|vor|nach)\s+$")
 DEGREE_QUANTITY_RE = re.compile(QUANTITY_TOKEN + r"\s*°(?:\s*([Cc])\b" + PER_UNIT + ")?")
 
 
@@ -466,9 +534,8 @@ DEGREE_QUANTITY_RE = re.compile(QUANTITY_TOKEN + r"\s*°(?:\s*([Cc])\b" + PER_UN
 DATIVE_PREPOSITION_RE = re.compile(r"(?i)\b(?:ab|aus|bei|mit|nach|seit|von|vor|zu|(in))\s+$")
 
 # One pass over all units, so that a rule sees the original text on both sides.
-NUMBERED_UNIT_RE = re.compile(
-    QUANTITY_TOKEN
-    + r"\s*(?:"
+UNIT_GROUPS = (
+    "(?:"
     + "|".join(
         f"(?P<unit{index}>{_numbered_unit_suffix(unit[0])})"
         for index, unit in enumerate(NUMBERED_UNITS)
@@ -476,6 +543,16 @@ NUMBERED_UNIT_RE = re.compile(
     + ")"
     + PER_UNIT
 )
+NUMBERED_UNIT_RE = re.compile(QUANTITY_TOKEN + r"\s*" + UNIT_GROUPS)
+# "1:30 Std.", "5:30 min/km" or "1:50 m": the digits stay. "18:30 h" is a clock time.
+COLON_UNIT_RE = re.compile(r"(?<!\w)(?<!\d:)(\d{1,2}:\d{2})\s*(?!h\b)" + UNIT_GROUPS)
+UNIT_WORDS = "|".join(sorted({unit[2] for unit in NUMBERED_UNITS}, key=len, reverse=True))
+
+
+def _matched_unit(match: re.Match[str]) -> tuple[str, str, str, str | None]:
+    return next(
+        unit for index, unit in enumerate(NUMBERED_UNITS) if match.group(f"unit{index}") is not None
+    )
 
 
 def _normalize_numbered_units(text: str) -> str:
@@ -483,11 +560,7 @@ def _normalize_numbered_units(text: str) -> str:
         raw = _normalized_quantity(match.group(1))
         if raw is None:
             return match.group(0)
-        _, singular, plural, gender = next(
-            unit
-            for index, unit in enumerate(NUMBERED_UNITS)
-            if match.group(f"unit{index}") is not None
-        )
+        _, singular, plural, gender = _matched_unit(match)
         number_word = _number_word_with_gender(raw, gender)
         if number_word.endswith("eine"):
             dative = DATIVE_PREPOSITION_RE.search(
@@ -496,8 +569,14 @@ def _normalize_numbered_units(text: str) -> str:
             if dative and (not dative[1] or singular in {"Stunde", "Minute", "Sekunde"}):
                 number_word += "r"
         unit_word = _unit_form(raw, singular, plural)
-        return _after_number(match, f"{number_word} {unit_word}{_per_unit_words(match)}")
+        words = f"{number_word} {unit_word}{_per_unit_words(match)}"
+        return _keep_full_stop(match, _after_number(match, words))
 
+    def replace_colon_unit(match: re.Match[str]) -> str:
+        words = f"{match.group(1)} {_matched_unit(match)[2]}{_per_unit_words(match)}"
+        return _keep_full_stop(match, words)
+
+    text = COLON_UNIT_RE.sub(replace_colon_unit, text)
     return NUMBERED_UNIT_RE.sub(replace_unit, text)
 
 
@@ -518,6 +597,34 @@ def _normalize_euro_amounts(text: str) -> str:
         return _after_number(match, f"{euros_word} Euro {number_to_words(cents)}{per}")
 
     return EURO_AMOUNT_RE.sub(replace_euro_amount, text)
+
+
+def _normalize_ranges(text: str) -> str:
+    text = CLOCK_LIST_RE.sub(lambda match: DOTTED_CLOCK_RE.sub(r"\1:\2", match[0]), text)
+    text = SPACED_GROUPS_RE.sub(lambda match: re.sub(r"\s", "", match[0]), text)
+    return RANGE_RE.sub(r"\1 bis ", text)
+
+
+def _normalize_plain_numbers(text: str) -> str:
+    """Remove the separators inside numbers, at which the phonemizer cuts the text."""
+
+    def replace_number(match: re.Match[str]) -> str:
+        currency = match.group("currency") or ""
+        raw = _normalized_quantity(match.group(2))
+        if raw is None or not re.search(r"[.,]", match.group(2)):
+            return match.group(0)
+        day, dot, month = raw.partition(".")
+        if dot and match.string.startswith(".", match.end()) and int(month) <= 12:
+            return match.group(0)  # "31.4." looks like a date, but is none.
+        is_amount = currency or match.group("cents") is not None
+        if is_amount and re.search(r"[.,]\d\d$", raw):
+            return f"{currency}{raw}"
+        whole, comma, decimals = raw.partition(",")
+        if comma:
+            return f"{currency}{whole} Komma {' '.join(decimals)}"
+        return f"{currency}{raw.replace('.', ' Punkt ')}"
+
+    return NUMBER_RE.sub(replace_number, text)
 
 
 def _normalize_cardinal_label_numbers(text: str) -> str:
@@ -543,11 +650,19 @@ def normalize_german_text(text: str) -> str:
     if not text:
         return text
 
+    text = _normalize_ranges(text)
     text = _normalize_euro_amounts(text)
     text = _normalize_numbered_units(text)
 
+    def replace_abbreviation(match: re.Match[str], words: str) -> str:
+        if match.group(0).lower() in CLOSING_ABBREVIATIONS:
+            return _keep_full_stop(match, words)
+        return words
+
     for pattern, replacement in ABBREVIATIONS:
-        text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
+        text = re.sub(
+            pattern, partial(replace_abbreviation, words=replacement), text, flags=re.IGNORECASE
+        )
 
     text = _normalize_cardinal_label_numbers(text)
 
@@ -555,10 +670,9 @@ def normalize_german_text(text: str) -> str:
         raw = _normalized_quantity(match.group(1))
         if raw is None:
             return match.group(0)
-        prefix = "minus " if raw.startswith("-") else ""
-        value = decimal_to_words(raw.lstrip("-"))
+        value = _number_word_with_gender(raw, None)
         unit = "Grad Celsius" if match.group(2) else "Grad"
-        return _after_number(match, f"{prefix}{value} {unit}{_per_unit_words(match)}")
+        return _after_number(match, f"{value} {unit}{_per_unit_words(match)}")
 
     def replace_numeric_date(match: re.Match[str]) -> str:
         prefix = match.group(1) or ""
@@ -574,10 +688,11 @@ def normalize_german_text(text: str) -> str:
         if not _is_calendar_date(day, month, year or match.group(5)):
             return match.group(0)
 
-        result = f"{prefix}{ordinal_dative(day)} {ordinal_dative(month)}"
+        ordinal = ordinal_weak if prefix.strip().lower() == "der" else ordinal_dative
+        result = f"{prefix}{ordinal(day)} {ordinal(month)}"
         if year:
             result += f" {year_to_words(year)}"
-        return result
+        return _keep_full_stop(match, result)
 
     def replace_text_date(match: re.Match[str]) -> str:
         prefix_full = match.group("date_prefix") or ""
@@ -598,6 +713,10 @@ def normalize_german_text(text: str) -> str:
         hour = int(match.group(1))
         minute = int(match.group(2))
         if hour >= 24 or minute >= 60:
+            return match.group(0)
+        if match.group("bracket") is not None and not CLOCK_PREPOSITION_RE.search(
+            match.string, max(0, match.start() - 10), match.start()
+        ):
             return match.group(0)
         hour_word = "ein" if hour == 1 else number_to_words(hour)
         if minute == 0:
@@ -650,7 +769,8 @@ def normalize_german_text(text: str) -> str:
 
     text = DEGREE_QUANTITY_RE.sub(replace_degree, text)
     text = re.sub(
-        r"(?i)(?<!\w)(?<!\d[.:])(am\s+|den\s+|zum\s+|vom\s+|bis\s+zum\s+|jeden\s+)?"
+        r"(?i)(?<!\w)(?<!\d[.:])(am\s+|der\s+|den\s+|zum\s+|vom\s+|bis\s+zum\s+|"
+        r"jeden\s+)?"
         # Only 20xx years are spoken; another four-digit year stays literal
         # but still decides whether the day exists.
         r"(\d{1,2})\.(\d{1,2})\.(?:\s*(20\d{2})|(?=\s*(\d{4})(?!\w)))?"
@@ -659,10 +779,14 @@ def normalize_german_text(text: str) -> str:
         text,
     )
     text = re.sub(
-        r"(?<!\w)(?<!\d:)(\d{1,2}):(\d{2})(?:\s*[Uu]hr)?(?!\.\d)(?=\s|[.,!?]|$)",
+        # Not the start of "1:02:03", "12:30.5" or "16:10-Format", nor "3:45 Minuten" or
+        # "1:30 bis 2 Stunden".
+        r"(?<!\w)(?<!\d:)(\d{1,2}):(\d{2})(?:\s*(?:[Uu]hr|h)\b|"
+        rf"(?!\.\d|(?:\s+bis\s+\S+)?\s*(?:{UNIT_WORDS}|Std|Sek)\b)(?=[\s.,!?;]|$|(?P<bracket>\))))",
         replace_time,
         text,
     )
+    text = _normalize_plain_numbers(text)
     text = re.sub(
         r"(?i)(?<!\w)(?<!\d[.:])(?:"
         r"(?P<date_prefix>am\s+|der\s+|des\s+|die\s+|das\s+|den\s+|zum\s+|vom\s+|dem\s+|"
@@ -676,7 +800,7 @@ def normalize_german_text(text: str) -> str:
         replace_text_date_or_ordinal,
         text,
     )
-    text = re.sub(r"(?i)\bHbf\b\.?", "Hauptbahnhof", text)
+    text = re.sub(r"(?i)\bHbf\b\.?", lambda match: _keep_full_stop(match, "Hauptbahnhof"), text)
     text = re.sub(r"(?i)\bEUR\b", "Euro", text)
 
     return text

@@ -452,7 +452,7 @@ def test_unicode_minus_outside_admitted_quantities_remains_literal() -> None:
         ("80 m² und 1 m2", "achtzig Quadratmeter und ein Quadratmeter"),
         ("11 kW, 2 l, 5 mg", "elf Kilowatt, zwei Liter, fünf Milligramm"),
         # Calendar week, size and carat.
-        ("2 KW Urlaub, 5 L, 0,5 ct", "2 KW Urlaub, 5 L, 0,5 ct"),
+        ("2 KW Urlaub, 5 L, 0,5 ct", "2 KW Urlaub, 5 L, 0 Komma 5 ct"),
         # Millions and billions.
         ("1 Mio. Euro", "eine Million Euro"),
         ("1 Mrd. Dollar", "eine Milliarde Dollar"),
@@ -463,7 +463,7 @@ def test_unicode_minus_outside_admitted_quantities_remains_literal() -> None:
         ("2 Mio. Euro", "zwei Millionen Euro"),
         ("1,5 Mrd. Euro", "eins komma fünf Milliarden Euro"),
         # Only a page number makes "S." a page.
-        ("In 9,58 s. gelaufen", "In 9,58 s. gelaufen"),
+        ("In 9,58 s. gelaufen", "In 9 Komma 5 8 s. gelaufen"),
         ("die U.S. Army", "die U.S. Army"),
         ("siehe S. 12.", "siehe Seite zwölf."),
         ("(S. 5 f.)", "(Seite 5 f.)"),
@@ -553,4 +553,151 @@ def test_compound_units_are_read_as_per(text: str, expected: str) -> None:
     ],
 )
 def test_second_date_is_inflected_like_the_first(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1.500 Menschen kamen.", "1500 Menschen kamen."),
+        ("1.234.567 Zeilen", "1234567 Zeilen"),
+        ("1,5 % mehr", "1 Komma 5 % mehr"),
+        ("1.234,56 Punkte", "1234 Komma 5 6 Punkte"),
+        ("-1,5 bis −2,5", "-1 Komma 5 bis -2 Komma 5"),
+        ("Es waren 2.500. Danach mehr.", "Es waren zweitausendfünfhundert. Danach mehr."),
+        ("Er kam auf 1,5. Danach nichts.", "Er kam auf 1 Komma fünf. Danach nichts."),
+        ("Zum 1.500. Mal", "Zum eintausendfünfhundertsten Mal"),
+        ("Python 3.14. Danach", "Python 3 Punkt vierzehn. Danach"),
+        ("1,5-fach, 4,5GB, 1.500er", "1 Komma 5-fach, 4 Komma 5GB, 1500er"),
+        # Two decimals of a currency are cents.
+        ("3,50 Dollar, $3,50, CHF 12,50", "3,50 Dollar, $3,50, CHF 12,50"),
+        ("3,50 US-Dollar", "3,50 US-Dollar"),
+        # Groups with spaces belong together before a unit.
+        ("50 000 Euro, 1 000 000 €", "fünfzigtausend Euro, 1000000 Euro"),
+        (
+            "250\u00a0000,50 € und 3 100 m",
+            "zweihundertfünfzigtausend Euro fünfzig und dreitausendeinhundert Meter",
+        ),
+        ("Tel. 0221 123 456", "Tel. 0221 123 456"),
+        ("1.234,56 $ und 1,5 $", "1234,56 $ und 1 Komma 5 $"),
+        ("12,50 €", "zwölf Euro fünfzig"),
+        ("1,50 Euro, 1 Euro", "ein Euro fünfzig, ein Euro"),
+        ("0,30 €/kWh", "null Euro dreißig pro Kilowattstunde"),
+        # Versions, addresses, lists and full dates are not one number.
+        ("Version 3.14.2, 192.168.1.100", "Version 3.14.2, 192.168.1.100"),
+        ("5,6,7 und v3.14", "5,6,7 und v3.14"),
+        ("Am 24.12.1999 war es.", "Am 24.12.1999 war es."),
+    ],
+)
+def test_plain_numbers_lose_their_separators(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("5-10 °C", "5 bis zehn Grad Celsius"),
+        ("-5–10 °C", "-5 bis zehn Grad Celsius"),
+        ("20-30 % oder 20–30%", "20 bis 30 % oder 20 bis 30%"),
+        ("1,5-2 Mio. Euro", "1 Komma 5 bis zwei Millionen Euro"),
+        ("1-2 Std., 10-15 Minuten", "1 bis zwei Stunden, 10 bis 15 Minuten"),
+        ("5-10 €", "5 bis zehn Euro"),
+        ("8-10 Uhr", "8 bis 10 Uhr"),
+        ("8.30-10.30 Uhr", "acht Uhr dreißig bis zehn Uhr dreißig"),
+        ("18:00–20:00", "achtzehn Uhr bis zwanzig Uhr"),
+        # Not a range, or none that a unit makes certain.
+        ("2020-2024, 0221-123456", "2020-2024, 0221-123456"),
+        ("2020-05-10 Uhr", "2020-05-10 Uhr"),
+        ("Zimmer 5 - 10 Minuten entfernt", "Zimmer 5 - 10 Minuten entfernt"),
+        ("Es stand 3-2 zur Pause.", "Es stand 3-2 zur Pause."),
+    ],
+)
+def test_ranges_with_a_unit_are_read_with_bis(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("(14:30 Uhr)", "(vierzehn Uhr dreißig)"),
+        ("Um 18:00; (ab 20:00)", "Um achtzehn Uhr; (ab zwanzig Uhr)"),
+        ("Einlass 18:30 h, 20.15 h", "Einlass achtzehn Uhr dreißig, zwanzig Uhr fünfzehn"),
+        ("Von 9.30 bis 18.00 Uhr", "Von neun Uhr dreißig bis achtzehn Uhr"),
+        (
+            "Um 9.30, 11.00 und 14.30 Uhr",
+            "Um neun Uhr dreißig, elf Uhr und vierzehn Uhr dreißig",
+        ),
+        (
+            "9.30-12.00 und 14-18.30 Uhr",
+            "neun Uhr dreißig bis zwölf Uhr und 14 bis achtzehn Uhr dreißig",
+        ),
+        # Scores, durations and impossible times.
+        ("28:25 (14:12)", "28:25 (14:12)"),
+        ("Dauer 2:05:30 h", "Dauer 2:05:30 h"),
+        ("1:30 Std. und 3:45 Min. lang", "1:30 Stunden und 3:45 Minuten lang"),
+        ("Es dauert 3:45 min. Danach Ruhe.", "Es dauert 3:45 Minuten. Danach Ruhe."),
+        ("1:30-2 Stunden, 1:30-2 Std.", "1:30 bis 2 Stunden, 1:30 bis zwei Stunden"),
+        ("Tempo 5:30-5:45 min/km", "Tempo 5:30 bis 5:45 Minuten pro Kilometer"),
+        ("Von 18:00 bis 20:00 Uhr", "Von achtzehn Uhr bis zwanzig Uhr"),
+        ("Tempo 5:30 min/km", "Tempo 5:30 Minuten pro Kilometer"),
+        ("Maßstab 1:50 m, 1:10 l", "Maßstab 1:50 Meter, 1:10 Liter"),
+        ("Am 3.10, 18.30 Uhr", "Am 3 Punkt 10, achtzehn Uhr dreißig"),
+        ("In 45:30 oder 3:45 Minuten", "In 45:30 oder 3:45 Minuten"),
+        ("Um 24.00 Uhr", "Um 24.00 Uhr"),
+        ("Um 14.30 Uhr.", "Um vierzehn Uhr dreißig."),
+        ("Um 14.75 Uhr.", "Um 14.75 Uhr."),
+        ("Im 16:10-Format", "Im 16:10-Format"),
+    ],
+)
+def test_clock_times_beside_other_characters(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Der 1.5. ist frei.", "Der erste fünfte ist frei."),
+        (
+            "Dienstag, der 29.12.2026",
+            "Dienstag, der neunundzwanzigste zwölfte zweitausendsechsundzwanzig",
+        ),
+        ("Am 29.12. war es.", "Am neunundzwanzigsten zwölften war es."),
+    ],
+)
+def test_numeric_date_after_der_is_nominative(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Es dauert 5 min. Dann ist es gut.", "Es dauert fünf Minuten. Dann ist es gut."),
+        ("Es sind 3 Mio. Der Rest fehlt.", "Es sind drei Millionen. Der Rest fehlt."),
+        ("Äpfel usw. Danach Birnen.", "Äpfel und so weiter. Danach Birnen."),
+        ("Er steht am Hbf. Dort wartet sie.", "Er steht am Hauptbahnhof. Dort wartet sie."),
+        ("Er kam am 3.4. Danach nichts.", "Er kam am dritten vierten. Danach nichts."),
+        # The sentence goes on.
+        ("3 Mio. Euro", "drei Millionen Euro"),
+        ("z. B. Die Zeit", "zum Beispiel Die Zeit"),
+        ("Hbf. Köln", "Hauptbahnhof Köln"),
+    ],
+)
+def test_abbreviation_keeps_the_end_of_the_sentence(text: str, expected: str) -> None:
+    assert normalize_german_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2 h 30 min", "zwei Stunden dreißig Minuten"),
+        ("Vor 1 h.", "Vor einer Stunde."),
+        ("1 °C und -1 °C", "ein Grad Celsius und minus ein Grad Celsius"),
+        ("bzw. vgl. evtl. inkl.", "beziehungsweise vergleiche eventuell inklusive"),
+        ("max. 5 Tage", "maximal 5 Tage"),
+        ("Er heißt Max. Sie auch.", "Er heißt Max. Sie auch."),
+        ("In St. Pauli", "In Sankt Pauli"),
+        ("Es sind 5 St. Pro Tisch", "Es sind 5 St. Pro Tisch"),
+    ],
+)
+def test_common_units_and_abbreviations(text: str, expected: str) -> None:
     assert normalize_german_text(text) == expected

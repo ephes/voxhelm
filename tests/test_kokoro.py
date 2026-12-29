@@ -463,6 +463,25 @@ def test_language_marks_of_foreign_words_are_not_spoken() -> None:
     assert _espeak_tokens("Ein Test (kurz) hier.").count("(") == 1
 
 
+@pytest.mark.parametrize(
+    ("language", "text", "spoken"),
+    [("de", "1.500 und 1,5", "1500 und 1 Komma 5"), ("en-us", "1,500 or 1.5", "1500 or 1 point 5")],
+)
+def test_numbers_are_not_cut_at_their_separators(
+    monkeypatch, tmp_path, language: str, text: str, spoken: str
+) -> None:
+    backend, _session = _stub_backend(monkeypatch, tmp_path, language)
+    phonemized: list[str] = []
+
+    def tokens(sentence: str, _language: str) -> list[int]:
+        phonemized.append(sentence)
+        return [KOKORO_VOCAB["a"]]
+
+    monkeypatch.setattr(backend, "_phonemize_to_tokens", tokens)
+    backend.synthesize(text, _params())
+    assert phonemized == [spoken]
+
+
 def test_synthesize_two_sentences_cross_budget_concatenates(monkeypatch, tmp_path) -> None:
     backend, session = _stub_backend(monkeypatch, tmp_path)
     text = "a" * 300 + ". " + "b" * 300 + "."  # two ~301-token sentences

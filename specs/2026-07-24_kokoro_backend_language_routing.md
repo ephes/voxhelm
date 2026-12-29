@@ -226,6 +226,20 @@ One new backend, one routing layer, minimal surgery elsewhere:
     where `s.` and `min.` can be abbreviations (`10 m / s. Abb. 3`).
   - Ambiguous units stay literal: `KW` (calendar week), `L` (size) and `ct`
     (carat) other than in `ct/kWh`.
+  - Numbers no other rule reads lose their separators (2026-12): `1.500`,
+    `1 Komma 5`, `3 Punkt 14`; English likewise (`english_text_rules.py`).
+    `preserve_punctuation` makes the phonemizer cut the text at every `.`
+    and `,`, so "1.500" was spoken "eins. fünfhundert". Numbers with several
+    dots that are no thousands groups stay literal, and so do two decimals of
+    the other listed currencies (`CURRENCY`). Groups with spaces ("50 000
+    Euro") are joined only before a unit.
+  - A clock time before a closing bracket needs "Uhr" or a preposition
+    ("(ab 20:00)"), because "28:25 (14:12)" is a score.
+  - "bis" replaces a hyphen or dash between two numbers only before a unit or
+    between two clock times (2026-12); `5 - 10 Minuten` with spaces stays,
+    because the dash can separate ("Zimmer 5 - 10 Minuten entfernt").
+  - Abbreviations with a full stop keep it before `SENTENCE_STARTERS`, like
+    prefixed ordinals.
   - Cardinal labels (`Kapitel 2.`, `Seite 4.`, etc.) emit their spoken number
     and dot directly; subsequent ordinal rules cannot match the words. No
     reserved sentinel or global restoration is used, so literal marker-looking

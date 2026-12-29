@@ -362,6 +362,17 @@ an ending they do so only before a noun in `-tag` (`sein 50. Geburtstag`); `mein
 Auto` stays a cardinal, because the ending depends on the gender of the noun. `ab`,
 `bis` and `seit` before a named date give `-en` (`ab 1. Januar`), and `vor 1 Std.` is
 `vor einer Stunde`.
+Numbers without a known unit lose their separators, because the phonemizer cuts the
+text there: `1.500` becomes `1500`, `1,5 %` becomes `1 Komma 5 %` and `3.14` becomes
+`3 Punkt 14`. `€` and `Euro` work like `EUR`. Two decimals before or
+after `$`, `£`, `CHF`, `Dollar`, `Franken`, `Pfund` or `Kronen`, versions such as `3.14.2`, addresses and dates such as `24.12.1999`
+stay as they are. English voices get the same for `1,250` and `72.5` (`72 point 5`).
+A hyphen or dash without spaces between two numbers is `bis` when a unit, `%`, `€`,
+`Uhr` or a word such as `Minuten` follows (`5-10 °C`) or both are clock times;
+`2020-2024` and `0221-123456` stay. Clock times are `18:00`, `(14:30 Uhr)`,
+`18:30 h` and, only with `Uhr` after the last one, `9.30 bis 14.30 Uhr`; `(14:12)` can
+be a score and stays. `50 000 Euro` is one number, because a unit follows. Units, `usw.`, `etc.`, `Hbf.` and dates without a year keep
+their full stop before a word that starts a sentence (`5 Min. Danach`).
 Cardinal labels such as `Kapitel 2.` become `Kapitel zwei.` and keep their
 sentence punctuation without reserving internal marker text; literal input such
 as `__GODE_CARDINAL_DOT__` and its surrounding whitespace survives unchanged.
@@ -887,7 +898,7 @@ level and finite numbers. Malformed UTF-8, parser resource failures and invalid 
 return a fixed 400 before media fetching. URL media suffixes come from the path, so
 signed query strings and fragments neither remove nor confer an audio suffix;
 uploaded filenames keep their existing behavior. The same holds for batch job and
-reference URLs. Non-ASCII characters and spaces in a URL are percent-encoded before the
+reference URLs. Non-ASCII characters and spaces in a URL's path and query are percent-encoded before the
 download.
 
 JSON URL input:
