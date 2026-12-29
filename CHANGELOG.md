@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Updated dependencies.
+- Operator console: long file names, URLs and transcripts without spaces wrap instead of making the page scroll sideways. On a phone, opening a job, filtering and paging lead to the result or the list instead of the top of the page, and the automatic refresh of a pending job keeps the scroll position.
+- Operator console: a second click on "Run transcript" while the first is still running no longer starts a second job. A file above the upload limit is refused in the browser with the form intact; it used to end on a page with raw JSON. Field errors are linked to their inputs for screen readers, and muted text has enough contrast.
 - A hanging whisper.cpp process no longer blocks its worker for good. It is stopped after twice the audio's duration, but never before `VOXHELM_WHISPERCPP_MIN_TIMEOUT_SECONDS` (default 1800 s), and a remote job goes back into the queue. Real jobs stay far below that: the slowest long one took 0.74 times its audio's duration. Remote workers get this with their next update.
 - A remote job with anonymous diarization whose recording has no speakers to label (for example no speech at all) fails after one transcription instead of three. Remote workers get this with their next update.
 - Known-speaker jobs load the reference recordings before the transcription, so a dead reference URL fails the attempt at once instead of after a full transcription. Remote workers get this with their next update.

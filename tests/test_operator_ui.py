@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import re
 import tempfile
 from datetime import UTC, datetime, timedelta
 from io import StringIO
@@ -111,7 +112,7 @@ def test_uploaded_audio_submission_runs_sync_path(client, monkeypatch):
 
     assert response.status_code == 200
     job = Job.objects.get(operator=user)
-    assert response.redirect_chain == [(f"/?job={job.id}", 302)]
+    assert response.redirect_chain == [(f"/?job={job.id}#selected-result", 302)]
     assert job.dispatch_mode == Job.DispatchMode.SYNC
     assert job.input_data["kind"] == "upload"
     body = response.content.decode()
@@ -136,7 +137,7 @@ def test_operator_submission_redirects_without_reading_back_succeeded_job(client
 
     job = Job.objects.get(operator=operator)
     assert job.state == Job.State.SUCCEEDED
-    assert response.redirect_chain == [(f"/?job={job.pk}", 302)]
+    assert response.redirect_chain == [(f"/?job={job.pk}#selected-result", 302)]
     assert "Operator transcript" in response.content.decode()
     assert f"/transcripts/{job.pk}/artifacts/by-name/transcript.txt" in response.content.decode()
 
@@ -213,7 +214,7 @@ def test_sync_submission_preserves_outcome_when_temp_cleanup_fails(
     else:
         assert job.state == Job.State.SUCCEEDED
         assert response.status_code == 302
-        assert response.headers["Location"] == f"/?job={job.id}"
+        assert response.headers["Location"] == f"/?job={job.id}#selected-result"
     assert temp_audio.exists()
     assert [
         record.getMessage() for record in caplog.records if record.name == "operators.views"
@@ -434,7 +435,7 @@ def test_successful_operator_submission_skips_selected_job_artifacts(
 
     job = Job.objects.exclude(pk=selected_operator_job.pk).get()
     assert response.status_code == 302
-    assert response.url == f"/?job={job.pk}"
+    assert response.url == f"/?job={job.pk}#selected-result"
     assert not [query for query in queries if 'FROM "jobs_jobartifact"' in query["sql"]]
 
 
@@ -947,7 +948,7 @@ def test_terminal_unsuccessful_job_shows_its_state_without_refresh(
     assert "not finished yet" not in body
     assert "hidden detail" not in body
     assert response.context["auto_refresh_seconds"] is None
-    assert "location.replace" not in body
+    assert "location.reload" not in body
 
 
 @pytest.mark.django_db
@@ -967,6 +968,9 @@ def test_pending_job_refreshes_on_get(client, staff_operator, state):
         "This page refreshes every 15 seconds while the job is pending.</span>"
     ) in body
     assert "note.hidden = false;" in body
+    # A navigation to the same job would jump to the top; a reload keeps the scroll position.
+    assert "window.location.reload();" in body
+    assert "location.replace(" not in body
 
 
 @pytest.mark.django_db
@@ -986,7 +990,7 @@ def test_succeeded_job_does_not_refresh(client, staff_operator):
     response = client.get(f"/?job={job.pk}")
 
     assert response.context["auto_refresh_seconds"] is None
-    assert "location.replace" not in response.content.decode()
+    assert "location.reload" not in response.content.decode()
 
 
 @pytest.mark.django_db
@@ -1000,8 +1004,10 @@ def test_rejected_post_keeps_form_errors_without_refresh(client, staff_operator)
     assert response.context["selected_job"] == job
     assert response.context["form"].errors
     assert response.context["auto_refresh_seconds"] is None
-    assert "location.replace" not in body
+    assert "location.reload" not in body
     assert 'http-equiv="refresh"' not in body
+    # With a fragment this link would only scroll, because the page already has its URL.
+    assert f'href="/?job={job.pk}" aria-current="true"' in body
     assert "Reload the page to see progress." in body
     assert "Reload this job" not in body
 
@@ -1068,8 +1074,9 @@ def test_recent_list_shows_creation_time_and_marks_selected_job(client, staff_op
     body = response.content.decode()
     assert "Created 2026-12-01 08:30:05 UTC" in body
     assert body.count('aria-current="true"') == 1
-    assert f'href="/?job={older.pk}" aria-current="true"' in body
-    assert f'href="/?job={newer.pk}" aria-current' not in body
+    assert f'href="/?job={older.pk}#selected-result" aria-current="true"' in body
+    assert f'href="/?job={newer.pk}#selected-result" aria-current' not in body
+    assert f'href="/?job={newer.pk}#selected-result">' in body
     assert body.count('class="badge">Selected<') == 1
 
 
@@ -1097,7 +1104,8 @@ def test_history_pages_search_and_selection(client, staff_operator):
     assert response.context["recent_jobs"] == own[4::-1]
     assert response.context["selected_job"] == own[4]
     assert len([q for q in queries if 'FROM "jobs_job"' in q["sql"]]) <= 3
-    assert 'href="?state=failed&amp;q=show+%26+talk&amp;page=2"' in response.content.decode()
+    previous = "?state=failed&amp;q=show+%26+talk&amp;page=2#recent-transcripts"
+    assert f'href="{previous}"' in response.content.decode()
     assert str(foreign.pk) not in response.content.decode()
     response = client.get("/", {"q": "no match", "job": off_page.pk})
     assert response.context["selected_job"] == off_page
@@ -1107,3 +1115,70 @@ def test_history_pages_search_and_selection(client, staff_operator):
     assert response.context["history_params"].dict() == {"q": "x" * 128}
     response = client.get("/", {"q": "x" * 127 + " y"})
     assert response.context["history_params"].dict() == {"q": "x" * 127}
+
+
+@pytest.mark.django_db
+def test_links_and_forms_lead_to_existing_page_sections(client, staff_operator):
+    for _ in range(11):
+        create_operator_job(staff_operator, state=Job.State.SUCCEEDED)
+
+    body = client.get("/").content.decode()
+
+    ids = re.findall(r'id="([^"]+)"', body)
+    assert len(ids) == len(set(ids))
+    targets = set(re.findall(r'(?:href|action)="[^"#]*#([^"]+)"', body))
+    # The sections are below each other on a phone, far below the top of the page.
+    assert targets == {"submit-transcript", "selected-result", "recent-transcripts"}
+    assert targets <= set(ids)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("audio_url", "not a url"),
+        ("video_url", "not a url"),
+        ("audio_file", SimpleUploadedFile("notes.txt", b"x", content_type="text/plain")),
+    ],
+)
+def test_field_error_is_linked_to_its_input(client, staff_operator, field, value):
+    body = client.post("/", {field: value}).content.decode()
+
+    described_by = re.findall(r'aria-describedby="([^"]+)"', body)
+    assert described_by == [f"id_{field}_error"]
+    assert body.count(f'id="{described_by[0]}"') == 1
+
+
+@pytest.mark.django_db
+def test_submit_form_blocks_repeated_and_oversized_submissions(client, staff_operator, settings):
+    settings.VOXHELM_MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+
+    body = client.get("/").content.decode()
+
+    assert 'form.addEventListener("submit", function () { setBusy(true); });' in body
+    assert "file.files[0].size > 5242880;" in body
+    assert "Uploaded file exceeded 5 MiB transcription limit." in body
+
+
+@pytest.mark.django_db
+def test_long_names_wrap_and_muted_text_is_readable(client, staff_operator):
+    body = client.get("/").content.decode()
+
+    panel = re.search(r"\.panel \{(.*?)\}", body, re.DOTALL)
+    assert panel and "overflow-wrap: anywhere;" in panel[1]
+
+    def luminance(rgb: list[float]) -> float:
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    def color(name: str) -> list[float]:
+        match = re.search(rf"--{name}: #([0-9a-f]{{6}});", body)
+        assert match
+        return [int(match[1][i : i + 2], 16) / 255 for i in (0, 2, 4)]
+
+    # The darkest backgrounds under muted text: the page's end and its tinted corner.
+    top = [0xFB / 255, 0xF7 / 255, 0xEF / 255]
+    corner = [0.12 * a + 0.88 * t for a, t in zip(color("accent"), top, strict=True)]
+    for background in (color("bg"), corner):
+        contrast = (luminance(background) + 0.05) / (luminance(color("muted")) + 0.05)
+        assert contrast >= 4.5

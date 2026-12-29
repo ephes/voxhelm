@@ -36,6 +36,7 @@ from transcriptions.errors import ApiError
 from transcriptions.input_media import (
     detect_suffix,
     download_allowed_url_to_tempfile,
+    upload_limit_message,
     write_upload_to_tempfile,
 )
 
@@ -106,7 +107,8 @@ def operator_home(request: HttpRequest) -> HttpResponse:
             except (ApiError, RuntimeError) as exc:
                 form.add_error(None, str(exc))
             else:
-                return HttpResponseRedirect(f"{reverse('root')}?job={submitted_job.id}")
+                url = f"{reverse('root')}?job={submitted_job.id}#selected-result"
+                return HttpResponseRedirect(url)
 
     jobs = Job.objects.filter(operator=operator, job_type=Job.JobType.TRANSCRIBE)
     state = request.GET.get("state", "")
@@ -141,6 +143,8 @@ def operator_home(request: HttpRequest) -> HttpResponse:
 
     context = {
         "form": form,
+        "max_upload_bytes": settings.VOXHELM_MAX_UPLOAD_BYTES,
+        "upload_limit_message": upload_limit_message(),
         "selected_job": selected_job,
         "selected_job_artifacts": selected_job_artifacts,
         "selected_job_error": build_error_summary(selected_job),

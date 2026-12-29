@@ -23,6 +23,10 @@ that fail validation. A single invalid input shows its field error. Multiple
 inputs show the one-input message alongside any field errors. The file
 widget's clear checkbox alone does not count as an uploaded file.
 
+With JavaScript, the submit button stays disabled while a submission runs, until an input
+changes, and a file above `VOXHELM_MAX_UPLOAD_BYTES` is refused before it is sent.
+Without JavaScript, a request above the body limit gets the JSON 413 answer.
+
 The operator console lists the signed-in operator’s transcription jobs ten per
 page, newest first, breaking creation-time ties by descending job ID. Use the
 state filter or search filenames and URLs by substring (up to 128 characters).
@@ -43,7 +47,7 @@ URLs or paths. Operators only ever see their own jobs. Canceled and expired
 jobs say so. While the selected job is queued or running, a plain `GET` of the
 page reloads that job about every 15 seconds; the reload waits while the
 submission form has focus or input, and a re-rendered form after a rejected
-`POST` never reloads. Without JavaScript the page offers a reload link
+`POST` never reloads. The reload keeps the scroll position. Without JavaScript the page offers a reload link
 instead, so a half-filled form is never lost. Remote jobs also show the
 worker's last reported phase and message. The recent list shows each job's creation time and marks the
 selected job.
