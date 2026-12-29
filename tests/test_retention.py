@@ -39,7 +39,6 @@ from jobs.retention import (
     object_location,
     prune_artifact,
     prune_job_artifacts,
-    prune_job_metadata,
     queue_replaced_intermediate_objects,
 )
 from transcriptions.profiles import AD_ANALYSIS_V1
@@ -892,8 +891,7 @@ def test_pending_deletion_lookups_use_job_index(settings, monkeypatch):
     )
 
     plans = {"metadata pruning": expired_job_metadata().explain()}
-    assert [job.pk for job in prune_job_metadata()] == [old.pk]
-    assert Job.objects.filter(pk=guarded.pk).exists()
+    assert [job.pk for job in expired_job_metadata()] == [old.pk]
 
     def explain_drain(selection):
         plans["explicit job deletion"] = selection.explain()
@@ -948,7 +946,7 @@ def test_job_metadata_falls_back_to_updated_at(settings):
     fresh = make_job(state=Job.State.CANCELED, finished_ago=None)
     Job.objects.filter(pk=legacy.pk).update(updated_at=timezone.now() - timedelta(days=91))
 
-    assert [job.pk for job in prune_job_metadata()] == [legacy.pk]
+    assert [job.pk for job in prune_job_artifacts().jobs_deleted] == [legacy.pk]
     assert Job.objects.filter(pk=fresh.pk).exists()
 
 
@@ -1074,7 +1072,15 @@ def test_job_metadata_pruning_runs_in_batches(settings):
     settings.VOXHELM_JOB_METADATA_RETENTION_SECONDS = int(METADATA_RETENTION.total_seconds())
     jobs = [make_job(state=Job.State.FAILED, finished_ago=timedelta(days=100)) for _ in range(5)]
 
-    deleted = prune_job_metadata(batch_size=2)
+    deleted: list[Job] = []
+    cursor: dict[str, str | None] = {}
+    while True:
+        result = prune_job_artifacts(batch_size=2, cursor=cursor)
+        assert len(result.jobs_deleted) <= 2
+        deleted += result.jobs_deleted
+        cursor = result.next_cursor
+        if not cursor:
+            break
 
     assert {job.pk for job in deleted} == {job.pk for job in jobs}
     assert not Job.objects.exists()

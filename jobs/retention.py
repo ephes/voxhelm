@@ -1012,36 +1012,6 @@ def expired_job_metadata(
     )
 
 
-def prune_job_metadata(
-    *, now: datetime | None = None, batch_size: int = 500, max_items: int = 500
-) -> list[Job]:
-    """Delete expired job rows (D-09); returns the deleted jobs.
-
-    Each batch re-evaluates eligibility under the database write lock inside its
-    own transaction, so a job that gained an artifact, a queued deletion or a
-    staged-upload claim meanwhile, or left its terminal state, is kept.
-    """
-    if batch_size < 1 or max_items < 1:
-        raise ValueError("Metadata batch limits must be positive.")
-    deleted: list[Job] = []
-    while len(deleted) < max_items:
-        with transaction.atomic():
-            acquire_sqlite_write_lock()
-            batch = list(
-                expired_job_metadata(now=now).select_for_update()[
-                    : min(batch_size, max_items - len(deleted))
-                ]
-            )
-            if not batch:
-                return deleted
-            delete_profile_task_results(batch)
-            Job.objects.filter(pk__in=[job.pk for job in batch]).delete()
-        deleted.extend(batch)
-        if len(batch) < batch_size:
-            return deleted
-    return deleted
-
-
 class JobNotDeletable(Exception):
     """The job cannot be deleted by its producer (not a profile job, or not finished)."""
 

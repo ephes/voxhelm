@@ -225,28 +225,18 @@ def validate_remote_pull_s3_configuration(
         )
 
 
-def accepted_stt_models(
-    *,
-    mlx_model: str,
-    whispercpp_model: str,
-    whisperkit_enabled: bool,
-    whisperkit_model: str,
-) -> set[str]:
-    models = {"gpt-4o-mini-transcribe", "whisper-1", mlx_model, whispercpp_model}
-    if whisperkit_enabled:
-        models.update({"whisperkit", whisperkit_model})
-    return models
-
-
 def get_accepted_stt_models() -> set[str]:
     from django.conf import settings as django_settings
 
-    return accepted_stt_models(
-        mlx_model=django_settings.VOXHELM_MLX_MODEL,
-        whispercpp_model=django_settings.VOXHELM_WHISPERCPP_MODEL,
-        whisperkit_enabled=django_settings.VOXHELM_WHISPERKIT_ENABLED,
-        whisperkit_model=django_settings.VOXHELM_WHISPERKIT_MODEL,
-    )
+    models = {
+        "gpt-4o-mini-transcribe",
+        "whisper-1",
+        django_settings.VOXHELM_MLX_MODEL,
+        django_settings.VOXHELM_WHISPERCPP_MODEL,
+    }
+    if django_settings.VOXHELM_WHISPERKIT_ENABLED:
+        models.update({"whisperkit", django_settings.VOXHELM_WHISPERKIT_MODEL})
+    return models
 
 
 def get_sync_parakeet_model_names() -> set[str]:
@@ -714,14 +704,6 @@ VOXHELM_TRUSTED_HTTP_HOSTS = set(env_list("VOXHELM_TRUSTED_HTTP_HOSTS"))
 # CGNAT/Tailscale, IPv6 ULA). Trusted HTTP hosts are implicitly included.
 # Link-local/metadata, multicast and reserved addresses are always refused.
 VOXHELM_PRIVATE_URL_HOSTS = set(env_list("VOXHELM_PRIVATE_URL_HOSTS"))
-# Computed from this module's values rather than django.conf.settings so the
-# module also imports cleanly when wrapped by another settings module (tests).
-VOXHELM_ACCEPTED_MODELS = accepted_stt_models(
-    mlx_model=VOXHELM_MLX_MODEL,
-    whispercpp_model=VOXHELM_WHISPERCPP_MODEL,
-    whisperkit_enabled=VOXHELM_WHISPERKIT_ENABLED,
-    whisperkit_model=VOXHELM_WHISPERKIT_MODEL,
-)
 VOXHELM_TTS_BACKEND = os.getenv("VOXHELM_TTS_BACKEND", "piper").strip()
 if VOXHELM_TTS_BACKEND not in {"piper", "kokoro"}:
     raise ValueError("VOXHELM_TTS_BACKEND must be 'piper' or 'kokoro'.")
