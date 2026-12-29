@@ -8,6 +8,7 @@ possibly overlapping turns. Both use the transcript's ``Speaker N`` labels.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from typing import Any, TypeGuard
@@ -19,9 +20,11 @@ from transcriptions.diarization import (
     speaker_labels,
 )
 
-# A producer reads the job, transcript text included, with a 1 MiB limit (django-cast and
-# the remote worker do). This many turns take at most about 520 KB of it; a list that is
-# longer is left out as a whole.
+# django-cast and the remote worker read at most 1 MiB of a job response, which also holds
+# the transcript text (JSON writes a non-ASCII letter in 6 bytes). Turns that would take
+# text and turns beyond this are left out; the rest stays for the other metadata.
+MAX_TEXT_AND_TURNS_BYTES = 900 * 1024
+# The control plane's bound on a worker's list, at most about 520 KB.
 MAX_EXCLUSIVE_TURNS = 8000
 # A label with less of the speech than this is usually noise or a split-off voice, while
 # two people may share another label (specs/diarization-quality-research.md).
@@ -35,9 +38,12 @@ SPEAKER_LABEL_RE = re.compile(r"Speaker [1-9][0-9]{0,2}")
 
 
 def build_diarization_report(
-    diarization: Diarization, params: DiarizationParams | None = None
+    diarization: Diarization, params: DiarizationParams, *, text: str
 ) -> dict[str, Any]:
-    """The metadata fields of one diarization; empty when it has no usable turn."""
+    """The metadata fields of one diarization; empty when it has no usable turn.
+
+    ``text`` is the transcript that shares the job response with them.
+    """
     turns = normalize_speaker_turns(diarization.turns)
     if not turns:
         return {}
@@ -54,13 +60,12 @@ def build_diarization_report(
                 for label, speaker in speakers.items()
             },
             "warnings": quality_warnings(
-                [speaker["seconds"] for speaker in speakers.values()],
-                params or DiarizationParams(),
+                [speaker["seconds"] for speaker in speakers.values()], params
             ),
         }
     }
     exclusive = exclusive_turns(diarization)
-    if exclusive is not None:
+    if exclusive is not None and _fits_response(text, exclusive):
         report["exclusive_turns"] = exclusive
     return report
 
@@ -80,7 +85,7 @@ def quality_warnings(seconds: list[float], params: DiarizationParams) -> list[st
 
 
 def exclusive_turns(diarization: Diarization) -> list[dict[str, Any]] | None:
-    """Ordered turns that never overlap, or None without them or with too many."""
+    """Ordered turns that never overlap, or None when the backend has none."""
     if diarization.exclusive_turns is None:
         return None
     # The labels are numbered by the regular turns, as in the transcript.
@@ -96,7 +101,14 @@ def exclusive_turns(diarization: Diarization) -> list[dict[str, Any]] | None:
             continue
         turns.append({"start": start, "end": end, "speaker": label})
         previous_end = end
-    return turns if len(turns) <= MAX_EXCLUSIVE_TURNS else None
+    return turns
+
+
+def _fits_response(text: str, turns: list[dict[str, Any]]) -> bool:
+    return (
+        len(turns) <= MAX_EXCLUSIVE_TURNS
+        and len(json.dumps(text)) + len(json.dumps(turns)) <= MAX_TEXT_AND_TURNS_BYTES
+    )
 
 
 def sanitize_diarization_report(value: object) -> dict[str, Any]:

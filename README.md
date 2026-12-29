@@ -1799,9 +1799,9 @@ known-speaker jobs alike:
   consumers must ignore codes they do not know.
 
 Consumers must expect either field to be missing: jobs from older workers have
-neither, `exclusive_turns` is left out when pyannote does not return it or when
-there are more than 8000 turns (a job response has to stay below the 1 MiB that
-clients read), and a known-speaker job whose additional anonymous diarization
+neither, `exclusive_turns` is left out when pyannote does not return it, when
+there are more than 8000 turns or when transcript text and turns together exceed
+900 KiB of JSON (clients read at most 1 MiB of a job response), and a known-speaker job whose additional anonymous diarization
 failed has neither.
 
 ## Remote Pull Transcription Workers

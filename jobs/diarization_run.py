@@ -155,7 +155,7 @@ def run_diarization(
             diarization = diarize_audio(audio_path, params)
             return DiarizationOutcome(
                 apply_speaker_labels(result, diarization.turns),
-                report=build_diarization_report(diarization, params),
+                report=build_diarization_report(diarization, params, text=result.text),
             )
     raise KnownSpeakerConfigurationError(f"Unsupported diarization strategy '{strategy}'.")
 
@@ -185,7 +185,9 @@ def _run_known_speaker(
     return DiarizationOutcome(
         outcome.result,
         speakers=build_speakers_artifact(outcome),
-        report=build_diarization_report(diarization, diarization_params(option)),
+        report=build_diarization_report(
+            diarization, diarization_params(option), text=outcome.result.text
+        ),
     )
 
 

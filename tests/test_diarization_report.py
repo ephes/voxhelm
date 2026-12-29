@@ -15,18 +15,27 @@ from transcriptions.diarization_report import (
 )
 
 
-def warnings(turns: list[SpeakerTurn], **params: int) -> list[str]:
-    report = build_diarization_report(Diarization(turns), DiarizationParams(**params))
-    return report["quality"]["warnings"]
+def build_report(
+    turns: list[SpeakerTurn],
+    exclusive: list[SpeakerTurn] | None = None,
+    *,
+    text: str = "",
+    **params: Any,
+) -> dict[str, Any]:
+    return build_diarization_report(
+        Diarization(turns, exclusive), DiarizationParams(**params), text=text
+    )
+
+
+def warnings(turns: list[SpeakerTurn], **params: Any) -> list[str]:
+    return build_report(turns, **params)["quality"]["warnings"]
 
 
 def test_exclusive_turns_use_the_labels_of_the_transcript() -> None:
     # The first speaker of the exclusive turns is not the first of the regular ones.
-    report = build_diarization_report(
-        Diarization(
-            [SpeakerTurn(0.0, 3.0, "B"), SpeakerTurn(0.5, 4.0, "A")],
-            exclusive_turns=[SpeakerTurn(2.0, 4.0, "B"), SpeakerTurn(0.5, 2.0, "A")],
-        )
+    report = build_report(
+        [SpeakerTurn(0.0, 3.0, "B"), SpeakerTurn(0.5, 4.0, "A")],
+        [SpeakerTurn(2.0, 4.0, "B"), SpeakerTurn(0.5, 2.0, "A")],
     )
     assert report["exclusive_turns"] == [
         {"start": 0.5, "end": 2.0, "speaker": "Speaker 2"},
@@ -35,18 +44,16 @@ def test_exclusive_turns_use_the_labels_of_the_transcript() -> None:
 
 
 def test_exclusive_turns_never_overlap_and_survive_the_control_plane() -> None:
-    report = build_diarization_report(
-        Diarization(
-            [SpeakerTurn(0.0, 9.0, "A"), SpeakerTurn(1.0, 9.0, "B")],
-            exclusive_turns=[
-                SpeakerTurn(-0.01, 1.00049, "A"),
-                SpeakerTurn(1.0002, 2.0, "B"),
-                SpeakerTurn(2.0, 2.0001, "A"),
-                SpeakerTurn(1.5, 3.0, "A"),
-                SpeakerTurn(4.0, math.nan, "A"),
-                SpeakerTurn(5.0, 6.0, "unknown"),
-            ],
-        )
+    report = build_report(
+        [SpeakerTurn(0.0, 9.0, "A"), SpeakerTurn(1.0, 9.0, "B")],
+        [
+            SpeakerTurn(-0.01, 1.00049, "A"),
+            SpeakerTurn(1.0002, 2.0, "B"),
+            SpeakerTurn(2.0, 2.0001, "A"),
+            SpeakerTurn(1.5, 3.0, "A"),
+            SpeakerTurn(4.0, math.nan, "A"),
+            SpeakerTurn(5.0, 6.0, "unknown"),
+        ],
     )
     assert report["exclusive_turns"] == [
         {"start": 0.0, "end": 1.0, "speaker": "Speaker 1"},
@@ -56,17 +63,24 @@ def test_exclusive_turns_never_overlap_and_survive_the_control_plane() -> None:
     assert sanitize_diarization_report(json.loads(json.dumps(report))) == report
 
 
-def test_too_many_exclusive_turns_are_left_out_and_the_limit_fits_a_response() -> None:
-    def report(count: int) -> dict[str, Any]:
-        start = 14_399 - count
-        turns = [SpeakerTurn(start + i + 0.001, start + i + 0.999, "A") for i in range(count)]
-        return build_diarization_report(Diarization(turns, exclusive_turns=turns))
+@pytest.mark.parametrize(
+    ("count", "text", "published"),
+    [
+        (MAX_EXCLUSIVE_TURNS, "Hallo Welt! " * 20_000, True),
+        (MAX_EXCLUSIVE_TURNS + 1, "", False),
+        # About 3.5 hours of Russian: 6 bytes per letter in the job response.
+        (1700, "\u0444" * 160_000, False),
+    ],
+)
+def test_exclusive_turns_never_push_a_job_response_over_the_client_limit(
+    count: int, text: str, published: bool
+) -> None:
+    turns = [SpeakerTurn(6000 + i + 0.001, 6000 + i + 0.999, "A") for i in range(count)]
+    report = build_report(turns, turns, text=text)
 
-    assert "exclusive_turns" not in report(MAX_EXCLUSIVE_TURNS + 1)
-    largest = report(MAX_EXCLUSIVE_TURNS)
-    assert len(largest["exclusive_turns"]) == MAX_EXCLUSIVE_TURNS
-    # Half of the 1 MiB that django-cast reads stays for the transcript text.
-    assert len(json.dumps(largest)) < 600 * 1024
+    assert ("exclusive_turns" in report) is published
+    assert report["quality"]["speakers"]["Speaker 1"]["turns"] == count
+    assert len(json.dumps({"text": text, "metadata": report})) < 1000 * 1024
 
 
 def test_a_label_with_hardly_any_speech_is_a_warning() -> None:
@@ -96,13 +110,13 @@ def test_another_speaker_count_than_requested_is_a_warning(
 
 
 def test_no_usable_turns_give_no_report() -> None:
-    assert build_diarization_report(Diarization([])) == {}
-    assert build_diarization_report(Diarization([SpeakerTurn(1, 1, "A")], [])) == {}
+    assert build_report([]) == {}
+    assert build_report([SpeakerTurn(1, 1, "A")], []) == {}
 
 
 def valid_report() -> dict[str, Any]:
     turns = [SpeakerTurn(0.0, 2.0, "A"), SpeakerTurn(2.0, 4.0, "B")]
-    return build_diarization_report(Diarization(turns, turns), DiarizationParams(num_speakers=3))
+    return build_report(turns, turns, num_speakers=3)
 
 
 def test_sanitizer_drops_foreign_keys_and_unknown_warnings() -> None:
