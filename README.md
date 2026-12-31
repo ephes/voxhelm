@@ -8,6 +8,7 @@ Archive:
 - `GET /v1/health` (also says whether queued jobs move, see [Queue health](#queue-health))
 - `GET /v1/models`
 - `POST /v1/audio/transcriptions`
+- `POST /v1/audio/text-scores`
 
 The current slice also adds the first Voxhelm-owned operator UI:
 
@@ -1103,13 +1104,26 @@ replacements never apply to jobs.
   the Studio: a worker-like process with the model loaded 5.3 GB footprint,
   after the release 0.11-0.17 GB.
 
+mlx-audio decodes a long recording in windows of at most 35 s without overlap,
+cut at a quiet point. Next to a cut a word has context on one side only, and
+there words are doubled, lost or misheard several times as often as elsewhere.
+So every cut is decoded once more with 12 s of audio on each side, and the words
+within about 2 s of the cut are taken from that second hearing
+(`transcriptions/backends/cohere_seams.py`). The text changes over at two
+neighbouring words that both hearings have alike; without such a place the first
+hearing stays. Farther from a cut the two hearings differ only by chance, so a
+second pass over the whole recording gained nothing. On eight German episodes
+the second hearing took away 8 % of all wrong words. The price is about 70 % more
+time: 87 s instead of 50 s for a 74 minute episode on an M4 Max (2026-12-31).
+
 Remote workers read their own `VOXHELM_COHERE_TRANSCRIPT_MODE`; `clean` suits
 published transcripts (it drops fillers and repetitions much as Whisper does),
 while the control process keeps `verbatim` for dictation.
 
 Measured on the Studio (M4 Max, 2026-12-14; ops-meta
 `reviews/cohere-batch-20261214.md`) on three episodes (Django Chat, English,
-56 min; two Python Podcast episodes, German, 70 and 43 min): Cohere with word
+56 min; two Python Podcast episodes, German, 70 and 43 min), before the second
+hearing at the cuts existed: Cohere with word
 timings took 42-73 s per episode against 194-307 s for whisper.cpp large-v3 on
 one processor (what the workers run for `auto` jobs) and 127-213 s for
 mlx-whisper large-v3. Its word starts lie within 0.07-0.08 s (median) and
@@ -1120,6 +1134,38 @@ fillers (verbatim) and, in German, clearly better technical terms (PyPy,
 mypy, Pyrefly, "Bill of Materials" where Whisper wrote "pipi", "mypi", "pi
 refly", "bildung mit t reels"); Cohere hyphenates German compounds less
 ("Frozen Dict").
+
+### Checking a correction at the sound
+
+A correction made from the text alone, by a person or a language model, may be
+plausible and still not what was said. `POST /v1/audio/text-scores` asks
+Cohere's decoder how well given texts fit a short clip:
+
+```bash
+curl -X POST http://127.0.0.1:8000/v1/audio/text-scores \
+  -H "Authorization: Bearer $VOXHELM_TOKEN" \
+  -F file=@clip.wav -F language=de \
+  -F 'texts=["Das ist ein Symphony Projekt.", "Das ist ein Symfony Projekt."]'
+```
+
+The answer is `{"scores": [...]}`, one log-probability per text in the order of
+the request. A score alone says little; compare texts that differ only in the
+word in question, with about ten seconds of the transcript on each side of it,
+cut where the clip is cut. A difference near zero or above means that the sound
+supports the new text as well as the old one. Measured on German podcasts
+(ops-meta `reviews/transkript-qualitaet-20261231.md`): of a language model's
+proposals for misheard words, two judging language models called 191 of 215
+better when the new text scored at most 6 below the old one (20 for words from
+the show notes), and 11 no better.
+
+- `file`: at most 35 seconds, the model's window. The whole request may be 3 MiB,
+  so send 16 kHz mono (35 s are 1.1 MB as WAV). `texts`: a JSON list of 1 to
+  32 strings of at most 2,000 characters. `language`: required, one that Cohere
+  knows.
+- The service process answers with its resident Cohere model. Without one
+  (`VOXHELM_COHERE_MODEL_DIR` empty, or not installed) the answer is HTTP 503;
+  there is no fallback, because the Whisper backends cannot do this.
+- One request with two texts takes about 0.15 s on an M4 Max.
 
 ### Dictation replacements
 

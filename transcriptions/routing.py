@@ -192,12 +192,16 @@ def build_backend_service(*, backend_name: str, model_name: str) -> BackendProto
             model_name=model_name,
         )
     if backend_name == COHERE_BACKEND_NAME:
-        return CohereBackend(
-            model_dir=settings.VOXHELM_COHERE_MODEL_DIR,
-            model_name=model_name,
-            transcript_mode=settings.VOXHELM_COHERE_TRANSCRIPT_MODE,
-        )
+        return cohere_backend(model_name)
     raise RuntimeError(f"Unsupported STT backend '{backend_name}'.")
+
+
+def cohere_backend(model_name: str) -> CohereBackend:
+    return CohereBackend(
+        model_dir=settings.VOXHELM_COHERE_MODEL_DIR,
+        model_name=model_name,
+        transcript_mode=settings.VOXHELM_COHERE_TRANSCRIPT_MODE,
+    )
 
 
 def resolve_backend_name_for_model(request_model: str) -> str:

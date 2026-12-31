@@ -6,13 +6,17 @@ import gc
 import logging
 import re
 import sys
+import threading
 import unicodedata
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from itertools import groupby
 from pathlib import Path
 from typing import Any
 
 from transcriptions.audio_decode import normalize_audio_to_wav_16k_mono
+from transcriptions.backends.cohere_scores import read_clip, score_texts
+from transcriptions.backends.cohere_seams import splice_seam, window_cuts, write_seam_audio
 from transcriptions.backends.mlx import MLX_LOCK
 from transcriptions.cancellation import raise_if_cancelled
 from transcriptions.languages import COHERE_LANGUAGES, normalize_language_code
@@ -105,10 +109,8 @@ class CohereBackend:
         self.model_name = model_name
         self.transcript_mode = transcript_mode
 
-    def transcribe(self, audio_path: Path, params: TranscribeParams) -> TranscriptionResult:
-        language = normalize_language_code(params.language) or "auto"
-        if language != "auto" and language not in COHERE_LANGUAGES:
-            raise BackendUnavailableError(f"Cohere does not support language '{params.language}'.")
+    def _configured_loader(self) -> tuple[Path, Callable[[Path], Any]]:
+        """The model directory and what loads it; raises when Cohere cannot run here."""
         try:
             from mlx_audio.stt import load
         except ModuleNotFoundError as exc:
@@ -119,7 +121,6 @@ class CohereBackend:
             raise BackendUnavailableError(
                 "Cohere is not configured. Set VOXHELM_COHERE_MODEL_DIR to the deployed model."
             )
-        configured = Path(self.model_dir).expanduser().absolute()
 
         def load_model(directory: Path) -> Any:
             try:
@@ -134,6 +135,35 @@ class CohereBackend:
                     f"Cohere model could not be loaded: {type(exc).__name__}."
                 ) from exc
 
+        return Path(self.model_dir).expanduser().absolute(), load_model
+
+    def score_texts(
+        self,
+        audio_path: Path,
+        language: str,
+        texts: Sequence[str],
+        cancel_event: threading.Event | None = None,
+    ) -> list[float]:
+        """How well each text fits a short clip, both in ``language`` (see ``cohere_scores``)."""
+        configured, load_model = self._configured_loader()
+        with process_output_directory(prefix="voxhelm-cohere-") as temp_dir:
+            normalized_audio_path = Path(temp_dir) / "input.wav"
+            normalize_audio_to_wav_16k_mono(
+                input_path=audio_path, output_path=normalized_audio_path
+            )
+            samples = read_clip(normalized_audio_path)
+            with MLX_LOCK:
+                raise_if_cancelled(cancel_event)
+                model = COHERE_MODELS.get(configured, load_model)
+                raise_if_cancelled(cancel_event)
+                return score_texts(model, samples, language, texts)
+
+    def transcribe(self, audio_path: Path, params: TranscribeParams) -> TranscriptionResult:
+        language = normalize_language_code(params.language) or "auto"
+        if language != "auto" and language not in COHERE_LANGUAGES:
+            raise BackendUnavailableError(f"Cohere does not support language '{params.language}'.")
+        configured, load_model = self._configured_loader()
+
         with process_output_directory(prefix="voxhelm-cohere-") as temp_dir:
             # mlx-audio decodes only WAV, FLAC, MP3 and Vorbis; ffmpeg takes the rest (m4a).
             normalized_audio_path = Path(temp_dir) / "input.wav"
@@ -145,6 +175,7 @@ class CohereBackend:
                 model = COHERE_MODELS.get(configured, load_model)
                 raise_if_cancelled(params.cancel_event)
                 output = None
+                seams: list[tuple[float, object]] = []
                 if params.segment_timings or params.word_timestamps:
                     try:
                         # Word timings from the checkpoint's alignment heads cut
@@ -155,6 +186,9 @@ class CohereBackend:
                             language=language,
                             transcript_mode=self.transcript_mode,
                             word_timestamps=True,
+                        )
+                        seams = self._hear_seams(
+                            model, output, normalized_audio_path, language, params
                         )
                     except ValueError as exc:
                         # A checkpoint without the heads, or a window the aligner
@@ -173,11 +207,61 @@ class CohereBackend:
             language=language if language != "auto" else None,
             model_name=self.model_name,
             include_words=params.word_timestamps,
+            seams=seams,
         )
+
+    def _hear_seams(
+        self,
+        model: Any,
+        output: object,
+        audio_path: Path,
+        language: str,
+        params: TranscribeParams,
+    ) -> list[tuple[float, object]]:
+        """Decode the audio around every window cut again (see ``cohere_seams``)."""
+        seams: list[tuple[float, object]] = []
+        seam_path = audio_path.with_name("seam.wav")
+        for cut in window_cuts(getattr(output, "segments", None)):
+            raise_if_cancelled(params.cancel_event)
+            offset = write_seam_audio(audio_path, seam_path, cut)
+            try:
+                heard = model.generate(
+                    str(seam_path),
+                    language=language,
+                    transcript_mode=self.transcript_mode,
+                    word_timestamps=True,
+                )
+            except ValueError as exc:
+                # The aligner cannot place this one: the first hearing stays.
+                _LOGGER.warning("cohere second hearing at %.1f s failed: %s", cut, exc)
+                continue
+            seams.append((cut, _shifted_segment(heard, offset)))
+        return seams
+
+
+def _shifted_segment(output: object, offset: float) -> object:
+    """The only window of a short decode, its word times moved by ``offset``."""
+    raw_segments = getattr(output, "segments", None)
+    if not isinstance(raw_segments, list) or len(raw_segments) != 1:
+        return None
+    segment = raw_segments[0]
+    words = cohere_window_words(segment.get("words")) if isinstance(segment, dict) else []
+    return {
+        "text": segment.get("text") if isinstance(segment, dict) else None,
+        "words": [
+            {"text": word.text, "start": word.start + offset, "end": word.end + offset}
+            for word in words
+        ],
+    }
 
 
 def normalize_cohere_output(
-    output: object, *, language: str | None, model_name: str, include_words: bool = False
+    output: object,
+    *,
+    language: str | None,
+    model_name: str,
+    include_words: bool = False,
+    seams: Sequence[tuple[float, object]] = (),
 ) -> TranscriptionResult:
     """Sentence segments from Cohere's word timings.
 
@@ -186,7 +270,8 @@ def normalize_cohere_output(
     window without them stays one segment. A sentence's text is cut from the
     decoded window text, so punctuation the aligner leaves out and the spacing
     stay as decoded. The words stay on the segments only when asked for
-    (``include_words``), as for the other backends.
+    (``include_words``), as for the other backends. ``seams`` holds the second
+    hearing of the audio around window cuts; it replaces the words there.
     """
     raw_text = getattr(output, "text", None)
     text = " ".join(raw_text.split()) if isinstance(raw_text, str) else ""
@@ -194,9 +279,30 @@ def normalize_cohere_output(
     separator = "" if no_space else " "
     segments: list[TranscriptionSegment] = []
     pending: list[_CohereWord] = []
+    heard_again: list[tuple[float, list[_CohereWord]]] = []
+    for number, (cut, seam) in enumerate(seams, start=1):
+        if not isinstance(seam, dict) or not isinstance(seam.get("text"), str):
+            continue
+        # Negative window numbers keep these words apart from the first hearing's.
+        heard_again.append(
+            (
+                cut,
+                cohere_word_spans(
+                    -number, seam["text"].strip(), cohere_window_words(seam["words"])
+                ),
+            )
+        )
+
+    repaired = False
 
     def flush() -> None:
-        for sentence in cohere_sentences(pending):
+        nonlocal repaired
+        words = list(pending)
+        for cut, heard in heard_again:
+            spliced = splice_seam(words, heard, cut)
+            repaired = repaired or spliced != words
+            words = spliced
+        for sentence in cohere_sentences(words):
             pieces: list[str] = []
             for _window, group in groupby(sentence, key=lambda item: item.window):
                 items = list(group)
@@ -237,7 +343,7 @@ def normalize_cohere_output(
                 )
             )
     flush()
-    if not text:
+    if not text or repaired:
         text = separator.join(segment.text for segment in segments)
     return TranscriptionResult(
         text=text,

@@ -53,6 +53,8 @@ GENERATION_SETTINGS = (
 CAPTURE_CODE = (
     "audio_decode.py",
     "backends/cohere.py",
+    "backends/cohere_scores.py",
+    "backends/cohere_seams.py",
     "backends/mlx.py",
     "backends/parakeet.py",
     "backends/whisper_json.py",

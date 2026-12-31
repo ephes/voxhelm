@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import types
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,15 @@ class FakeCohereModel:
         )
 
 
+def write_silence(path: Path, seconds: float) -> None:
+    """16 kHz mono PCM, as ffmpeg hands it to mlx-audio."""
+    with wave.open(str(path), "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(16000)
+        writer.writeframes(bytes(2 * int(seconds * 16000)))
+
+
 @pytest.fixture
 def fake_cohere(monkeypatch, tmp_path: Path) -> dict[str, Any]:
     loads: list[Path] = []
@@ -73,7 +83,7 @@ def fake_cohere(monkeypatch, tmp_path: Path) -> dict[str, Any]:
     (model_dir / "tokenizer.json").write_text("{}")
     (model_dir / "processor_config.json").write_text("{}")
     audio = tmp_path / "dictation.m4a"
-    audio.write_bytes(b"m4a")
+    write_silence(audio, 3.0)
     return {"loads": loads, "model": model, "dir": model_dir, "audio": audio}
 
 
