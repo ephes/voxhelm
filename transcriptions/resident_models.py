@@ -1,4 +1,4 @@
-"""Models kept loaded in this process for calls that cannot wait for a load."""
+"""MLX models kept loaded in this process for calls that cannot wait for a load."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from stat import S_ISREG
 from time import monotonic
 from typing import Any
 
+from transcriptions.mlx_memory import limit_mlx_cache
 from transcriptions.native_output import file_generation
 from transcriptions.types import BackendUnavailableError
 
@@ -53,6 +54,7 @@ class ResidentModels:
         # Free the outdated model before the next one takes its memory.
         del resident
         self._loaded.pop(configured, None)
+        limit_mlx_cache()
         started = monotonic()
         model = load(generation[0])
         if self.installed_generation(configured) != generation:

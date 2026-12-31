@@ -65,6 +65,7 @@ CAPTURE_CODE = (
     "formats.py",
     "json_input.py",
     "languages.py",
+    "mlx_memory.py",
     "native_output.py",
     "owned_process.py",
     "resident_models.py",

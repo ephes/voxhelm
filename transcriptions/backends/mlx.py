@@ -8,6 +8,7 @@ from threading import Lock
 from transcriptions.backends.whisper_json import normalize_transcription_payload
 from transcriptions.cancellation import raise_if_cancelled
 from transcriptions.languages import normalize_language_code
+from transcriptions.mlx_memory import limit_mlx_cache
 from transcriptions.types import BackendUnavailableError, TranscribeParams, TranscriptionResult
 
 
@@ -28,6 +29,7 @@ class MlxWhisperBackend:
         # not safe here. Other processes (Wyoming sidecar) have their own lock.
         with MLX_LOCK:
             raise_if_cancelled(params.cancel_event)
+            limit_mlx_cache()
             payload = mlx_whisper.transcribe(
                 str(audio_path),
                 path_or_hf_repo=self.model_name,

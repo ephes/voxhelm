@@ -543,6 +543,7 @@ def fake_mlx_core(monkeypatch) -> list[bool]:
     cleared: list[bool] = []
     core = types.ModuleType("mlx.core")
     core.clear_cache = lambda: cleared.append(True)  # type: ignore[attr-defined]
+    core.set_cache_limit = lambda limit: None  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "mlx", types.ModuleType("mlx"))
     monkeypatch.setitem(sys.modules, "mlx.core", core)
     return cleared
@@ -571,12 +572,11 @@ def test_releasing_empties_the_mlx_cache_without_a_resident_model(monkeypatch) -
     assert cleared == [True]
 
 
-def test_releasing_without_mlx_loaded_never_imports_it(fake_cohere, monkeypatch) -> None:
+def test_releasing_without_mlx_loaded_never_imports_it(monkeypatch) -> None:
     monkeypatch.delitem(sys.modules, "mlx.core", raising=False)
-    backend_for(fake_cohere["dir"]).transcribe(fake_cohere["audio"], params())
+    cohere.COHERE_MODELS.clear()
 
-    assert cohere.release_cohere_models() is True
-    assert not cohere.COHERE_MODELS
+    assert cohere.release_cohere_models() is False
     assert "mlx.core" not in sys.modules
 
 

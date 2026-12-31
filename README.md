@@ -1031,6 +1031,21 @@ files at that path makes the next request load them again. One MLX model runs
 at a time in the control process: Cohere and the mlx-whisper fallback share a
 lock.
 
+MLX keeps freed buffers for reuse, by default up to nearly the whole memory.
+With Cohere a long recording leaves buffers of another size with almost every
+decode window, so the cache grew with the length of the recording. Before a model
+loads, Voxhelm therefore caps this cache at 1 GiB for the whole process
+(`transcriptions/mlx_memory.py`). That covers every model Voxhelm runs through
+MLX in its own process: Cohere and mlx-whisper in the control process, the
+Wyoming sidecar (Parakeet included) and the remote workers. The model itself is
+in use, not cached, and comes on top. Measured 2026-12-31 on the Studio with a
+101 min episode and word timings: without the cap the process reached 12 GB
+after 36 s and was stopped there; with it the whole episode took 104 s, the
+process stayed below 6.7 GB, and the text was the same as from an uncapped run.
+A 10 s dictation keeps 0.07 GB in the cache, so the cap does not touch it.
+mlx-whisper pads every window to 30 s and levelled off at about 2.2 GB of cache
+without the cap.
+
 Cohere knows 14 languages (ar de el en es fr it ja ko nl pl pt vi zh). A
 request for another `language`, a missing extra or an empty or incomplete model
 directory falls back to the default Whisper chain, logged like the Parakeet
